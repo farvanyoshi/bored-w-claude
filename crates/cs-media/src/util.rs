@@ -1,4 +1,5 @@
-//! Byte and bit readers.
+//! Byte and bit readers. The larger functions are kept from being copied
+//! into their many callers, which would double what those take.
 
 use crate::{Error, Result};
 
@@ -24,6 +25,7 @@ impl<'a> Bytes<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Bytes { data }
     }
+    #[inline(never)]
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if n > self.data.len() {
             return Err(Error::Eof);
@@ -75,7 +77,7 @@ impl<'a> BitsMsb<'a> {
         ((v << (self.pos & 7)) >> 32) as u32
     }
     /// Up to 32 bits.
-    #[inline]
+    #[inline(never)]
     pub fn get(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
@@ -125,7 +127,7 @@ impl<'a> BitsLsb<'a> {
         };
         (v >> (self.pos & 7)) as u32
     }
-    #[inline]
+    #[inline(never)]
     pub fn get(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;

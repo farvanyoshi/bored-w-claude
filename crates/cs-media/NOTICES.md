@@ -1,14 +1,15 @@
 # Notices for cs-media
 
-Everything in this crate is Rust written for cellsurf. Its tables, and the
-structure of some of its decoders, come from the reference decoders below,
-which their licences allow with these notices:
+Everything in this crate and in `cs-video` is Rust written for cellsurf. The
+tables, and the structure of some of the decoders, come from the reference
+decoders below, which their licences allow with these notices:
 
 | Part | From | Licence |
 |---|---|---|
 | `src/audio/opus/` | libopus 1.4 | BSD, below |
 | `src/audio/vorbis.rs` | libvorbis 1.3.7 (two tables) | BSD, below |
-| `src/video/` and the `vp8-*`/`vp9-*` files in `tests/fixtures/media` | libvpx 1.14.0 and its test vectors | BSD, below |
+| `../cs-video/src/av1/` | the AV1 Bitstream & Decoding Process Specification (its tables), Copyright 2018, The Alliance for Open Media | <https://aomedia.org/license/> |
+| the rest of `../cs-video/src/`, and the `vp8-*`/`vp9-*` files in `tests/fixtures/media` | libvpx 1.14.0 and its test vectors | BSD, below |
 | `src/audio/mp3*.rs` | minimp3 | CC0 (public domain) |
 
 ## libopus

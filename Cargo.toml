@@ -15,6 +15,7 @@ cs-block = { path = "crates/cs-block" }
 cs-mem = { path = "crates/cs-mem" }
 cs-codec = { path = "crates/cs-codec" }
 cs-media = { path = "crates/cs-media" }
+cs-video = { path = "crates/cs-video" }
 cs-audio = { path = "crates/cs-audio" }
 cs-player = { path = "crates/cs-player" }
 cs-term = { path = "crates/cs-term" }
@@ -46,6 +47,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.cs-media]
 opt-level = 3
+[profile.dev.package.cs-video]
+opt-level = 3
 [profile.dev.package.cs-audio]
 opt-level = 3
 [profile.dev.package.cs-player]
@@ -68,15 +71,29 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-opt-level = 3
+opt-level = 2
 # makes the binary a tenth smaller (its size has a budget)
 codegen-units = 1
 debug = 1
 
+# Video decoding is up to a third slower at 2.
+[profile.release.package.cs-video]
+opt-level = 3
+
 # Small instead of fast: no slower on pages that build elements, run React or
-# lay out long documents. Not for cs-media, where "s" makes video decoding 4
-# times slower.
+# lay out long documents. Not for cs-video, whose decoders get 3 to 4 times
+# slower; sound takes a third longer, but is 250 times faster than it plays.
+[profile.release.package.cs-media]
+opt-level = "s"
 [profile.release.package.cs-native]
+opt-level = "s"
+[profile.release.package.cs-html]
+opt-level = "s"
+[profile.release.package.cs-dom]
+opt-level = "s"
+[profile.release.package.cs-term]
+opt-level = "s"
+[profile.release.package.cs-paint]
 opt-level = "s"
 [profile.release.package.cs-layout]
 opt-level = "s"

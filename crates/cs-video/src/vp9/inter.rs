@@ -1,8 +1,8 @@
 //! Prediction from pictures of another size than the current one. Those of
 //! the same size use `mc`.
 
-use super::super::mc::{self, Block, Filter};
-use super::super::Plane;
+use crate::mc::{self, Block, Filter};
+use crate::Plane;
 
 /// How positions map to a picture of another size, in 14-bit fractions.
 #[derive(Clone, Copy)]

@@ -29,6 +29,7 @@ mod lists;
 mod media;
 mod messaging;
 pub(crate) mod modules;
+mod motion;
 mod natives;
 pub(crate) mod net;
 mod ranges;
@@ -54,7 +55,7 @@ use cs_dom::NodeId;
 use cs_font::FontDb;
 use cs_net::fetch::Fetcher;
 use cs_net::http::Client;
-use kelp::{ObjRef, Value, Vm};
+use kelp::{lean_js, ObjRef, Value, Vm};
 
 use crate::page::Page;
 
@@ -72,24 +73,25 @@ const JOBS_PER_TURN: Duration = Duration::from_millis(100);
 /// Promise jobs that lead to each other may take this many task budgets.
 const JOBS_BUDGETS: u32 = 5;
 
-const DOM_JS: &str = include_str!("dom.js");
-const NET_JS: &str = include_str!("net.js");
-const CANVAS_JS: &str = include_str!("canvas.js");
-const MEDIA_JS: &str = include_str!("media.js");
-const MEDIA_SOURCE_JS: &str = include_str!("media-source.js");
-const RECORD_JS: &str = include_str!("record.js");
-const STREAMS_JS: &str = include_str!("streams.js");
-const FRAMES_JS: &str = include_str!("frames.js");
-const ASKING_JS: &str = include_str!("asking.js");
-const CRYPTO_JS: &str = include_str!("crypto.js");
-const RANGE_JS: &str = include_str!("range.js");
-const EDIT_JS: &str = include_str!("edit.js");
-const IDB_JS: &str = include_str!("idb.js");
-const MESSAGING_JS: &str = include_str!("messaging.js");
-const WEBSOCKET_JS: &str = include_str!("websocket.js");
-const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
-const WORKER_JS: &str = include_str!("worker.js");
-const SHADOW_JS: &str = include_str!("shadow.js");
+const DOM_JS: &str = lean_js!("dom.js");
+const NET_JS: &str = lean_js!("net.js");
+const CANVAS_JS: &str = lean_js!("canvas.js");
+const MEDIA_JS: &str = lean_js!("media.js");
+const MEDIA_SOURCE_JS: &str = lean_js!("media-source.js");
+const RECORD_JS: &str = lean_js!("record.js");
+const STREAMS_JS: &str = lean_js!("streams.js");
+const FRAMES_JS: &str = lean_js!("frames.js");
+const ASKING_JS: &str = lean_js!("asking.js");
+const CRYPTO_JS: &str = lean_js!("crypto.js");
+const RANGE_JS: &str = lean_js!("range.js");
+const EDIT_JS: &str = lean_js!("edit.js");
+const ANIMATE_JS: &str = lean_js!("animate.js");
+const IDB_JS: &str = lean_js!("idb.js");
+const MESSAGING_JS: &str = lean_js!("messaging.js");
+const WEBSOCKET_JS: &str = lean_js!("websocket.js");
+const EVENTSOURCE_JS: &str = lean_js!("eventsource.js");
+const WORKER_JS: &str = lean_js!("worker.js");
+const SHADOW_JS: &str = lean_js!("shadow.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -308,6 +310,11 @@ struct Hooks {
     focus: ObjRef,
     /// `(element, type)`
     media: ObjRef,
+    /// `(element, type, name, seconds, pseudo)`: an animation or a
+    /// transition started or ended
+    motion: ObjRef,
+    /// `(id)`: an `element.animate()` animation reached its end
+    animation_done: ObjRef,
     /// `(target, type, bubbles, cancelable) -> notCanceled`; `target`
     /// null means window
     simple: ObjRef,
@@ -412,6 +419,7 @@ type CodeCell = RefCell<Option<Rc<kelp::bytecode::Code>>>;
 thread_local! {
     static DOM_CODE: CodeCell = const { RefCell::new(None) };
     static EDIT_CODE: CodeCell = const { RefCell::new(None) };
+    static ANIMATE_CODE: CodeCell = const { RefCell::new(None) };
 }
 
 fn compiled(source: &str, name: &str) -> Result<Rc<kelp::bytecode::Code>, String> {
@@ -430,6 +438,19 @@ fn edit_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         }
         let source = format!("(function () {{ {EDIT_JS}\nreturn installEdit; }})()");
         let code = compiled(&source, "edit.js")?;
+        *c.borrow_mut() = Some(code.clone());
+        Ok(code)
+    })
+}
+
+/// `installAnimations` of animate.js, apart from dom.js like edit.js.
+fn animate_code() -> Result<Rc<kelp::bytecode::Code>, String> {
+    ANIMATE_CODE.with(|c| {
+        if let Some(code) = c.borrow().as_ref() {
+            return Ok(code.clone());
+        }
+        let source = format!("(function () {{ {ANIMATE_JS}\nreturn installAnimations; }})()");
+        let code = compiled(&source, "animate.js")?;
         *c.borrow_mut() = Some(code.clone());
         Ok(code)
     })
@@ -557,6 +578,8 @@ impl Js {
             focus: get("focus")?,
             simple: get("simple")?,
             media: get("media")?,
+            motion: get("motion")?,
+            animation_done: get("animationDone")?,
             wheel: get("wheel")?,
             input: get("input")?,
             edit: get("edit")?,
@@ -972,6 +995,26 @@ impl Js {
             ),
             Some(Value::Bool(false))
         )
+    }
+
+    /// A CSS animation or transition on `n` started, repeated or ended.
+    pub fn motion_event(&mut self, n: NodeId, ty: &str, name: &str, seconds: f64, pseudo: &str) {
+        let t = self.node(Some(n));
+        let f = Value::Obj(self.hooks.motion);
+        let args = [
+            t,
+            Value::str(ty),
+            Value::str(name),
+            Value::Num(seconds),
+            Value::str(pseudo),
+        ];
+        self.call_hook(f, &args, ty);
+    }
+
+    /// The `element.animate()` animation `id` reached its end.
+    pub fn animation_finished(&mut self, id: u32) {
+        let f = Value::Obj(self.hooks.animation_done);
+        self.call_hook(f, &[Value::Num(id as f64)], "finish");
     }
 
     /// Something happened to a media element: an event for its listeners,

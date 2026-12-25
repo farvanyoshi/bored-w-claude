@@ -127,15 +127,15 @@ fn filter<const AVG: bool>(
     dst: &mut [u8],
     stride: usize,
 ) {
-    let f = match b.w {
-        4 => filter_width::<AVG, 4>,
-        8 => filter_width::<AVG, 8>,
-        16 => filter_width::<AVG, 16>,
-        32 => filter_width::<AVG, 32>,
-        64 => filter_width::<AVG, 64>,
-        w => unreachable!("block width {w}"),
-    };
-    f(s, ss, b.h, fx, fy, dst, stride);
+    match b.w {
+        4 => filter_width::<AVG, 4>(s, ss, b.h, fx, fy, dst, stride),
+        8 => filter_width::<AVG, 8>(s, ss, b.h, fx, fy, dst, stride),
+        w => {
+            for x in (0..w).step_by(16) {
+                filter_width::<AVG, 16>(&s[x..], ss, b.h, fx, fy, &mut dst[x..], stride);
+            }
+        }
+    }
 }
 
 fn filter_width<const AVG: bool, const W: usize>(

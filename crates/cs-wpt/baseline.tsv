@@ -96,13 +96,13 @@ css/css-flexbox/alignment/flex-align-baseline-overflow-003.html	3
 css/css-flexbox/alignment/flex-align-baseline-table-001.html	5
 css/css-flexbox/alignment/flow-start-flow-end-reverse-abspos.html	1
 css/css-flexbox/alignment/multiline-align-self.html	4
-css/css-flexbox/animation/discrete-no-interpolation.html	56
+css/css-flexbox/animation/discrete-no-interpolation.html	64
 css/css-flexbox/animation/flex-basis-composition.html	50
 css/css-flexbox/animation/flex-basis-content-crash.html	1
 css/css-flexbox/animation/flex-basis-interpolation.html	180
-css/css-flexbox/animation/flex-grow-interpolation.html	18
-css/css-flexbox/animation/flex-shrink-interpolation.html	18
-css/css-flexbox/animation/order-interpolation.html	16
+css/css-flexbox/animation/flex-grow-interpolation.html	117
+css/css-flexbox/animation/flex-shrink-interpolation.html	117
+css/css-flexbox/animation/order-interpolation.html	128
 css/css-flexbox/anonymous-block.html	1
 css/css-flexbox/anonymous-flex-item-001.html	1
 css/css-flexbox/anonymous-flex-item-002.html	1
@@ -1690,7 +1690,7 @@ dom/events/Event-dispatch-listener-order.window.html	1
 dom/events/Event-dispatch-multiple-cancelBubble.html	1
 dom/events/Event-dispatch-multiple-stopPropagation.html	1
 dom/events/Event-dispatch-omitted-capture.html	1
-dom/events/Event-dispatch-on-disabled-elements.html	4
+dom/events/Event-dispatch-on-disabled-elements.html	8
 dom/events/Event-dispatch-order-at-target.html	5
 dom/events/Event-dispatch-order.html	1
 dom/events/Event-dispatch-other-document.html	1
@@ -1710,6 +1710,7 @@ dom/events/Event-type-empty.html	2
 dom/events/Event-type.html	3
 dom/events/EventListener-addEventListener.sub.window.html	1
 dom/events/EventListener-handleEvent.html	3
+dom/events/EventListener-invoke-legacy.html	3
 dom/events/EventListenerOptions-capture.html	2
 dom/events/EventTarget-add-listener-platform-object.html	1
 dom/events/EventTarget-add-remove-listener.any.html	1
@@ -1745,6 +1746,10 @@ dom/events/scrolling/scroll-events-fired-once-per-frame-across-display-none.html
 dom/events/scrolling/scrollend-event-for-user-scroll.html	2
 dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html	2
 dom/events/shadow-relatedTarget.html	2
+dom/events/webkit-animation-end-event.html	4
+dom/events/webkit-animation-iteration-event.html	4
+dom/events/webkit-animation-start-event.html	4
+dom/events/webkit-transition-end-event.html	4
 dom/events/window-composed-path.html	1
 dom/historical-mutation-events.html	10
 dom/historical.html	80

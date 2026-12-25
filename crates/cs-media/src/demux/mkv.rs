@@ -353,7 +353,7 @@ impl Mkv {
             _ if odd => Codec::Other("this track's compression".into()),
             "V_VP8" => Codec::Vp8,
             "V_VP9" => Codec::Vp9,
-            "V_AV1" => Codec::Other("AV1".into()),
+            "V_AV1" => Codec::Av1,
             "V_MPEG4/ISO/AVC" => Codec::Other("H.264".into()),
             "V_MPEGH/ISO/HEVC" => Codec::Other("H.265".into()),
             "A_OPUS" => Codec::Opus,

@@ -50,7 +50,7 @@ impl Mat {
     }
     /// Rotation by `r` radians, clockwise on screen (y points down).
     pub fn rotate(r: f32) -> Mat {
-        let (s, c) = r.sin_cos();
+        let (s, c) = (r % std::f32::consts::TAU).sin_cos();
         Mat {
             a: c,
             b: s,
@@ -247,8 +247,14 @@ fn angle(cv: &Cv) -> Option<f32> {
         _ => crate::values::parse_angle(cv)?.to_radians() as f64,
     };
     let v = v as f32;
-    // a huge angle is only its remainder (and keeps sin/cos exact enough)
-    v.is_finite().then(|| v % std::f32::consts::TAU)
+    // whole turns are kept (`rotate(0)` to `rotate(360deg)` turns once when
+    // animated); a huge angle is only its remainder, so sin/cos stay exact
+    let v = if v.abs() > 1000.0 * std::f32::consts::TAU {
+        v % std::f32::consts::TAU
+    } else {
+        v
+    };
+    v.is_finite().then_some(v)
 }
 
 fn num(cv: &Cv) -> Option<f32> {

@@ -314,11 +314,13 @@ impl Probs {
 // Adapting
 
 /// `old`, moved by `factor` / 256 towards the share of `no` in what was read.
+#[inline(never)]
 fn blend(old: u8, no: u32, total: u32, factor: u32) -> u8 {
     let new = ((no as u64 * 256 + (total as u64 >> 1)) / total as u64).clamp(1, 255) as u32;
     ((old as u32 * (256 - factor) + new * factor + 128) >> 8) as u8
 }
 
+#[inline(never)]
 fn merge(old: u8, [no, yes]: [u32; 2]) -> u8 {
     let total = no + yes;
     if total == 0 {

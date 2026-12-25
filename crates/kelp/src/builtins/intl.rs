@@ -22,7 +22,7 @@ fn compiled() -> Rc<Code> {
     CODE.with(|c| {
         c.borrow_mut()
             .get_or_insert_with(|| {
-                let prog = crate::parser::parse(include_str!("../intl.js"))
+                let prog = crate::parser::parse(crate::lean_js!("../intl.js"))
                     .unwrap_or_else(|e| panic!("kelp intl: {}:{}: {}", e.line, e.col, e.msg));
                 // The prelude's file name: these print as native code.
                 crate::compiler::compile_program(&prog, crate::prelude::FILE, true)

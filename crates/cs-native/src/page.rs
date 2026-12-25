@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use cs_api::{Frame, Rect as IRect, TextCells, TextRun};
 use cs_block::Kind;
 use cs_css::cascade::{supports_condition, SheetSource};
+use cs_css::interpolate::Prop;
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::{BgImage, Content, ContentItem};
 use cs_css::{Cascade, ElementState, MediaContext, ParsedSheet, StyleMap};
@@ -324,6 +325,8 @@ pub(crate) struct Page {
     pub images: HashMap<String, Img>,
     /// Animated images by URL: one player for every use of the image.
     pub anims: HashMap<String, Player>,
+    /// CSS animations, transitions and `element.animate()`.
+    pub motion: crate::css_anim::Motion,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
     pub img_loads: crate::images::ImageLoads,
     /// A script waits for `document.fonts.ready`.
@@ -646,10 +649,14 @@ impl Page {
             csp_changed: true,
             sandbox: init.sandbox,
             doc,
-            cascade: if scripting {
-                Cascade::with_scripting()
-            } else {
-                Cascade::new()
+            cascade: {
+                let mut c = if scripting {
+                    Cascade::with_scripting()
+                } else {
+                    Cascade::new()
+                };
+                c.set_playing(true);
+                c
             },
             sheets: Vec::new(),
             sheets_dirty: true,
@@ -663,6 +670,7 @@ impl Page {
             linked: HashSet::new(),
             images: HashMap::new(),
             anims: HashMap::new(),
+            motion: crate::css_anim::Motion::new(Arc::new(crate::anim::SystemClock::new())),
             img_nodes: HashMap::new(),
             img_loads: Default::default(),
             fonts_awaited: false,
@@ -743,7 +751,11 @@ impl Page {
     /// Are the styles out of date?
     pub fn needs_style(&self) -> bool {
         let sheets = self.sheets_dirty || self.shadow_styles.dirty;
-        self.style_dirty || self.dom_dirty || sheets || self.styles.is_none()
+        self.style_dirty
+            || self.dom_dirty
+            || sheets
+            || self.styles.is_none()
+            || self.cascade.effects_changed()
     }
 
     /// May this page load `u`, as far as its origin ([`cors::may_load`])
@@ -1632,6 +1644,53 @@ impl Page {
         changed
     }
 
+    /// Move CSS animations and transitions on to the clock's time. Only
+    /// what shows in the viewport of an `active` tab gets frames.
+    pub fn motion_tick(&mut self, active: bool, vw: f32, vh: f32) {
+        if self.motion.is_idle() || self.styles.is_none() {
+            return;
+        }
+        self.geometry();
+        let Some(styles) = &self.styles else { return };
+        let (geometry, layout, doc) = (&self.geometry, &self.layout, &self.doc);
+        let (x0, y0) = (self.scroll_x, self.scroll_y);
+        let mut in_view = |t: cs_css::cascade::Target, props: &[Prop]| {
+            if !active {
+                return false;
+            }
+            let Some(style) = crate::css_anim::style_of(styles, t) else {
+                return false;
+            };
+            if style.display == cs_css::style::Display::None
+                || (!style.visible && !props.contains(&Prop::Visibility))
+            {
+                return false;
+            }
+            // nothing shows through an element that is fully transparent
+            let clear = |n: NodeId| styles.get(n).is_some_and(|s| s.opacity <= 0.0);
+            if (!props.contains(&Prop::Opacity) && clear(t.0)) || doc.flat_ancestors(t.0).any(clear)
+            {
+                return false;
+            }
+            let Some(f) = geometry.first_box(layout, t.0) else {
+                return true;
+            };
+            let r = f.rect;
+            let inside = |x0f: f32, y0f: f32, x1f: f32, y1f: f32| {
+                x0f <= x0 + vw && x1f >= x0 && y0f <= y0 + vh && y1f >= y0
+            };
+            // where it is laid out, or where a transform puts it (a
+            // pseudo-element may stick out of its element)
+            inside(r.x, r.y, r.x + r.w, r.y + r.h)
+                || style.transform.matrix(r.w, r.h).is_some_and(|m| {
+                    let b = m.bounds(0.0, 0.0, r.w, r.h);
+                    inside(r.x + b.0, r.y + b.1, r.x + b.2, r.y + b.3)
+                })
+        };
+        self.motion
+            .sample(&mut self.cascade, styles, Some(&mut in_view));
+    }
+
     /// When (on the frame clock) an animation needs the next repaint. None
     /// for static images, hidden or off-screen ones and finished ones.
     pub fn anim_next_due(&self) -> Option<u64> {
@@ -1718,6 +1777,20 @@ impl Page {
 
     /// Recompute styles; queues background images.
     pub fn restyle(&mut self, state: &ElementState, media: &MediaContext, fetcher: &Fetcher) {
+        self.style_pass(state, media, fetcher);
+        // animations that the new styles start show their first frame at
+        // once, not the style they lead to
+        if !self.motion.is_idle() {
+            if let Some(styles) = &self.styles {
+                self.motion.sample(&mut self.cascade, styles, None);
+            }
+            if self.cascade.effects_changed() {
+                self.style_pass(state, media, fetcher);
+            }
+        }
+    }
+
+    fn style_pass(&mut self, state: &ElementState, media: &MediaContext, fetcher: &Fetcher) {
         let start = Instant::now();
         let nodes = self.doc.nodes.len();
         let mut all = self.style_dirty;
@@ -1748,6 +1821,19 @@ impl Page {
             drop(styling);
             timed(start, || format!("restyle of some of {nodes} nodes"));
             let boxes = !u.changed.is_empty();
+            if let Some(styles) = &self.styles {
+                for (t, old) in &u.moving {
+                    let (map, doc) = (styles, &self.doc);
+                    self.motion.reconcile(
+                        &mut self.cascade,
+                        doc,
+                        map,
+                        *t,
+                        old.as_ref(),
+                        self.rendered,
+                    );
+                }
+            }
             self.stale_after(&changes, u.changed, true);
             if boxes {
                 self.want_backgrounds(fetcher);
@@ -1760,6 +1846,13 @@ impl Page {
             format!("restyle of all {nodes} nodes: {}", why.unwrap_or_default())
         });
         let old = self.styles.replace(styles);
+        if let Some(new) = &self.styles {
+            for t in self.motion.candidates(new) {
+                let was = old.as_ref().and_then(|m| crate::css_anim::style_of(m, t));
+                self.motion
+                    .reconcile(&mut self.cascade, &self.doc, new, t, was, self.rendered);
+            }
+        }
         match (old, &self.styles) {
             (Some(old), Some(new)) if !self.layout_dirty => {
                 self.stale_after(&changes, stale::differing(&old, new), false);

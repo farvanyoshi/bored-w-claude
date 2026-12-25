@@ -1,12 +1,43 @@
-//! Video decoders. All of them produce 8-bit planar YUV [`Frame`]s.
+//! # cs-video — video codecs written from scratch
+//!
+//! Decoders of VP8, VP9 and AV1 and an encoder of VP8. All of them have
+//! 8-bit planar YUV [`Frame`]s. `cs-media` reads the files packets come
+//! from. This is a crate of its own because its loops over pixels are made
+//! to be fast, and all else about media to be small.
+//!
+//! Packets are hostile input: no `unsafe`, sizes are checked before
+//! anything is allocated, and the work for a packet is bounded.
+#![forbid(unsafe_code)]
 
+pub mod av1;
 mod edge;
 mod mc;
 pub mod vp8;
 pub mod vp9;
 
-use crate::{Codec, Error, Kind, Result, Track};
 use std::sync::Arc;
+
+/// Why something could not be decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Structurally invalid data, with a short reason.
+    Invalid(&'static str),
+    /// Valid, but uses something we do not implement.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Invalid(s) => write!(f, "invalid data: {s}"),
+            Error::Unsupported(s) => write!(f, "unsupported: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
 
 /// Pictures larger than this (in either direction) are refused.
 pub const MAX_SIDE: u32 = 8192;
@@ -62,22 +93,6 @@ pub trait Decoder: Send {
     fn decode(&mut self, packet: &[u8], out: &mut Vec<Arc<Frame>>) -> Result<()>;
     /// Forget the past (after a seek).
     fn reset(&mut self);
-}
-
-/// The decoder for a track.
-pub fn open(track: &Track) -> Result<Box<dyn Decoder>> {
-    if !matches!(track.kind, Kind::Video { .. }) {
-        return Err(Error::Invalid("not a video track"));
-    }
-    for_codec(track.codec.clone())
-}
-
-pub fn for_codec(codec: Codec) -> Result<Box<dyn Decoder>> {
-    Ok(match codec {
-        Codec::Vp8 => Box::new(vp8::Vp8Decoder::default()),
-        Codec::Vp9 => Box::new(vp9::Vp9Decoder::default()),
-        c => return Err(Error::Unsupported(c.name().into())),
-    })
 }
 
 impl Frame {

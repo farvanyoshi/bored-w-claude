@@ -17,7 +17,7 @@ const PACKETS: usize = 400;
 /// run of huge blank pictures from looking like a hang.
 const PIXELS: usize = 60_000_000;
 
-const CODECS: [Codec; 8] = [
+const CODECS: [Codec; 9] = [
     Codec::Pcm(Pcm::Int {
         bytes: 3,
         big_endian: false,
@@ -29,6 +29,7 @@ const CODECS: [Codec; 8] = [
     Codec::Opus,
     Codec::Vp8,
     Codec::Vp9,
+    Codec::Av1,
 ];
 
 /// A track taken out of its file.
@@ -114,7 +115,11 @@ fn clips() -> &'static Vec<Clip> {
                     rest = next;
                 }
                 out.push(Clip {
-                    codec: if f[8..12] == *b"VP90" { 7 } else { 6 },
+                    codec: match &f[8..12] {
+                        b"AV01" => 8,
+                        b"VP90" => 7,
+                        _ => 6,
+                    },
                     channels: 0,
                     rate: 0,
                     extra: Vec::new(),

@@ -217,6 +217,10 @@ struct Scope {
     _sheets: Vec<Arc<ParsedSheet>>,
 }
 
+/// The shadow rules with `@keyframes` an element can use: those of the tree
+/// it is in, and of its own tree (which `:host` rules come from).
+type Trees<'a> = [Option<&'a Compiled>; 2];
+
 #[derive(Default)]
 struct Shadows {
     /// The sheets of each shadow root, in cascade order.
@@ -228,6 +232,17 @@ struct Shadows {
     dirty: Vec<NodeId>,
     next_id: u32,
 }
+
+impl Shadows {
+    fn keyframe_trees(&self, doc: &Document, el: NodeId) -> Trees<'_> {
+        [doc.containing_shadow_root(el), doc.shadow_root(el)]
+            .map(|r| self.roots.get(&r?).map(|s| &s.rules))
+    }
+}
+
+mod playback;
+
+pub use playback::{Effects, Frames, Sample, Target, Transit};
 
 /// Cascade ranks (the first sort key), lowest first.
 mod rank {
@@ -400,6 +415,7 @@ pub struct Cascade {
     pass: u32,
     /// The size of `shared` after the last [`Cascade::compute`].
     kept: usize,
+    play: playback::Playback,
     shadows: Shadows,
     /// The custom properties last made for an element. Equal ones are kept,
     /// as comparing them for each element below takes long.
@@ -413,6 +429,9 @@ pub struct Updated {
     /// The elements with boxes, now or before, whose styles changed or
     /// that came or went. Without any the layout is still right.
     pub changed: HashSet<NodeId>,
+    /// Elements and pseudo-elements whose animations or transitions may
+    /// have to start or stop, with the style they had.
+    pub moving: Vec<(Target, Option<Arc<ComputedStyle>>)>,
 }
 
 fn put<V>(map: &mut HashMap<NodeId, V>, n: NodeId, v: Option<V>) {
@@ -926,6 +945,7 @@ impl Cascade {
             shared: HashMap::new(),
             pass: 0,
             kept: 0,
+            play: Default::default(),
             shadows: Shadows::default(),
             customs: HashMap::new(),
             features: Features::default(),
@@ -1113,6 +1133,7 @@ impl Cascade {
         self.sheets_changed = false;
         self.gather_features();
         self.shared.clear();
+        self.play.frames.clear();
     }
 
     fn gather_features(&mut self) {
@@ -1172,6 +1193,8 @@ impl Cascade {
             self.gather_features();
         }
         crate::selector::reset_has_budget();
+        self.play.touched.clear();
+        self.play.targets.clear();
         // the answers of `:has()` that `update` remembers
         self.features.refresh(doc, state);
         crate::selector::reset_has_budget();
@@ -1285,6 +1308,9 @@ impl Cascade {
         // (what matched a rule that went, and no longer would, is known to
         // the old rules)
         let mut stale = self.features.stale(doc, changes, state)?;
+        // `@keyframes` that came or went leave the styles that name them as
+        // they were, but what plays may be another
+        let other_rules = self.sheets_changed || !self.shadows.dirty.is_empty();
         if self.sheets_changed {
             let new = self.compile_sheets(ctx);
             let old = self.compiled.take();
@@ -1321,6 +1347,18 @@ impl Cascade {
             }
         }
         map.forget_containers();
+        // elements to style again only because their animations moved on
+        let mut ticked = HashSet::new();
+        for n in std::mem::take(&mut self.play.touched) {
+            if !doc.is_connected(n) || stale.deep.contains(&n) {
+                continue;
+            }
+            if stale.own.insert(n) {
+                ticked.insert(n);
+            }
+            stale.above.extend(doc.flat_ancestors(n));
+        }
+        let mut moving = Vec::new();
         self.pass = self.pass.wrapping_add(1);
         struct Visit {
             el: NodeId,
@@ -1348,6 +1386,7 @@ impl Cascade {
             let Some(e) = doc.element(el) else { continue };
             let mut deep = v.deep || stale.deep.contains(&el);
             let old = map.get(el).cloned();
+            let mut quiet = false;
             let (style, changed) = match old {
                 Some(s) if !(deep || v.own || stale.own.contains(&el)) => (s, false),
                 old => {
@@ -1379,6 +1418,37 @@ impl Cascade {
                     let changed = !same(old.as_ref(), Some(&new.own));
                     let around = !same(map.before.get(&el), new.before.as_ref())
                         || !same(map.after.get(&el), new.after.as_ref());
+                    let moves = |target: Target,
+                                 old: Option<&Arc<ComputedStyle>>,
+                                 new: Option<&Arc<ComputedStyle>>| {
+                        let has =
+                            |s: Option<&Arc<ComputedStyle>>| s.is_some_and(|s| s.motion.is_some());
+                        ((other_rules || !same(old, new)) && (has(old) || has(new)))
+                            || self.play.targets.contains_key(&target)
+                    };
+                    if moves((el, None), old.as_ref(), Some(&new.own)) {
+                        moving.push(((el, None), old.clone()));
+                    }
+                    for (which, was, now) in [
+                        (
+                            PseudoElement::Before,
+                            map.before.get(&el),
+                            new.before.as_ref(),
+                        ),
+                        (PseudoElement::After, map.after.get(&el), new.after.as_ref()),
+                    ] {
+                        if moves((el, Some(which)), was, now) {
+                            moving.push(((el, Some(which)), was.cloned()));
+                        }
+                    }
+                    // a tick that changes nothing children take over
+                    // leaves them as they are
+                    quiet = ticked.contains(&el)
+                        && old.as_ref().is_some_and(|o| {
+                            o.display == new.own.display
+                                && ComputedStyle::inherit_from(o)
+                                    == ComputedStyle::inherit_from(&new.own)
+                        });
                     if around {
                         put(&mut map.before, el, new.before);
                         put(&mut map.after, el, new.after);
@@ -1406,7 +1476,8 @@ impl Cascade {
             if el == root {
                 root_font = style.font_size;
             }
-            let inside = deep || changed || stale.above.contains(&el);
+            let spread = changed && !quiet;
+            let inside = deep || spread || stale.above.contains(&el);
             if style.display == Display::None {
                 let in_svg = inside && e.ns == cs_dom::Namespace::Svg;
                 let old: Vec<_> = match in_svg {
@@ -1455,7 +1526,7 @@ impl Cascade {
             stack.extend(
                 doc.flat_element_children(el)
                     .filter(|k| {
-                        deep || changed
+                        deep || spread
                             || stale.own.contains(k)
                             || stale.deep.contains(k)
                             || stale.above.contains(k)
@@ -1468,14 +1539,17 @@ impl Cascade {
                         depth: v.depth + 1,
                         filter,
                         item,
-                        own: changed,
+                        own: spread,
                         deep,
                     }),
             );
             stack[first..].reverse();
         }
         map.forget_containers();
-        Ok(Updated { changed: boxes })
+        Ok(Updated {
+            changed: boxes,
+            moving,
+        })
     }
 
     /// Style what is in the SVG element `top`, which has `display: none`,
@@ -1648,8 +1722,11 @@ impl Cascade {
             e.name.as_str(),
             "img" | "input" | "br" | "hr" | "textarea" | "select" | "iframe" | "video" | "canvas"
         );
-        // `@container` and `@scope` rules depend on more than the key has
-        let key = matched.iter().all(|m| m.cond.is_none()).then(|| StyleKey {
+        // `@container` and `@scope` rules depend on more than the key has,
+        // as do elements that are animating
+        let animating = self.play.has(el);
+        let shareable = !animating && matched.iter().all(|m| m.cond.is_none());
+        let key = shareable.then(|| StyleKey {
             parent: Arc::as_ptr(parent),
             inline: inline.as_ref().map(Arc::as_ptr),
             rules,
@@ -1703,11 +1780,18 @@ impl Cascade {
             hits
         };
         // the animations of the element's own shadow tree come first
-        let own_tree = doc.containing_shadow_root(el);
-        let local = own_tree
-            .and_then(|r| self.shadows.roots.get(&r))
-            .map(|s| &s.rules);
-        let mut style = compiled.style_from(hits_of(None, None), parent, &units, local);
+        let trees = self.shadows.keyframe_trees(doc, el);
+        let play = &self.play;
+        let effects = |which| play.on.then(|| play.effects.get(&(el, which)));
+        let mut targets = Vec::new();
+        let (mut style, target) =
+            compiled.style_from(hits_of(None, None), parent, &units, trees, effects(None));
+        if let Some(mut t) = target {
+            if item {
+                t.display = t.display.blockify();
+            }
+            targets.push(((el, None), Arc::new(t)));
+        }
         if item {
             style.display = style.display.blockify();
         }
@@ -1721,7 +1805,7 @@ impl Cascade {
         }
         crate::stats::style_built();
         // generated content
-        let pseudo = |which: PseudoElement| -> Option<ComputedStyle> {
+        let mut pseudo = |which: PseudoElement| -> Option<ComputedStyle> {
             if !generates || !matched.iter().any(|m| m.pseudo == Some(which)) {
                 return None;
             }
@@ -1737,7 +1821,11 @@ impl Cascade {
             }
             let mut units = units;
             (units.cqw, units.cqh) = around.unit_sizes();
-            let ps = compiled.style_from(hits, &style, &units, local);
+            let (ps, target) =
+                compiled.style_from(hits, &style, &units, trees, effects(Some(which)));
+            if let Some(t) = target {
+                targets.push(((el, Some(which)), Arc::new(t)));
+            }
             match &ps.content {
                 crate::style::Content::Items(v)
                     if !v.is_empty() || ps.display != Display::Inline => {}
@@ -1752,6 +1840,7 @@ impl Cascade {
             before,
             after,
         };
+        self.play.targets.extend(targets);
         if let Some(key) = key {
             let entry = Shared {
                 styled: styled.clone(),
@@ -2482,17 +2571,24 @@ pub fn supports_condition(cond: &[Cv]) -> bool {
 
 impl Compiled {
     /// The style `hits` (in cascade order) give an element or
-    /// pseudo-element, with its animations at rest.
+    /// pseudo-element. `playing`: what its animations and transitions do
+    /// now; when nothing plays yet, animations are shown at rest. With
+    /// transitions, also returns the style they lead to.
     fn style_from(
         &self,
         hits: Vec<Hit>,
         parent: &ComputedStyle,
         base: &UnitCtx,
-        local: Option<&Compiled>,
-    ) -> ComputedStyle {
+        trees: Trees,
+        playing: Option<Option<&Effects>>,
+    ) -> (ComputedStyle, Option<ComputedStyle>) {
         let mut style = ComputedStyle::inherit_from(parent);
         self.apply_decls(&mut style, parent, &hits, base);
-        let frames = self.resting_frames(&style, local);
+        if let Some(effects) = playing {
+            let target = effects.and_then(|fx| self.play(&mut style, parent, &hits, base, fx));
+            return (style, target);
+        }
+        let frames = self.resting_frames(&style, trees);
         if !frames.is_empty() {
             let mut hits: Vec<Hit> = hits.clone();
             let at = hits.partition_point(|h| h.rank < rank::ANIMATION);
@@ -2515,26 +2611,36 @@ impl Compiled {
             style = ComputedStyle::inherit_from(parent);
             self.apply_decls(&mut style, parent, &hits, base);
         }
-        style
+        (style, None)
+    }
+
+    /// The `@keyframes` called `name` of these rules, the document's, or of
+    /// the shadow trees around an element.
+    fn find_keyframes<'a>(
+        &'a self,
+        [local, hosted]: Trees<'a>,
+        name: &str,
+    ) -> Option<&'a Arc<Keyframes>> {
+        let local = local.and_then(|c| c.keyframes.get(name));
+        local
+            .or_else(|| self.keyframes.get(name))
+            .or_else(|| hosted?.keyframes.get(name))
     }
 
     /// The keyframe declarations the element's animations come to rest at
     /// (nothing plays yet). Between two keyframes, the earlier one counts.
-    fn resting_frames(
-        &self,
-        style: &ComputedStyle,
-        local: Option<&Compiled>,
-    ) -> Vec<Arc<Vec<Declaration>>> {
+    fn resting_frames(&self, style: &ComputedStyle, trees: Trees) -> Vec<Arc<Vec<Declaration>>> {
         let mut out = Vec::new();
-        let none = self.keyframes.is_empty() && local.is_none_or(|l| l.keyframes.is_empty());
+        let mut all = trees.iter().flatten().copied().chain([self]);
+        let none = all.all(|c| c.keyframes.is_empty());
         if none || !style.motion().is_animated() {
             return out;
         }
         for a in style.motion().animations() {
-            let k = a.name.as_deref().and_then(|n| {
-                let own = local.and_then(|l| l.keyframes.get(n));
-                own.or_else(|| self.keyframes.get(n))
-            });
+            let k = a
+                .name
+                .as_deref()
+                .and_then(|n| self.find_keyframes(trees, n));
             let (Some(k), Some(p)) = (k, a.resting_progress()) else {
                 continue;
             };

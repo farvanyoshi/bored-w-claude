@@ -1,8 +1,6 @@
 //! Blocks: how a picture is split into them, how each was predicted, and
 //! putting the pixels together.
 
-use super::super::mc::{self, Block, Filter};
-use super::super::{Frame, Plane};
 use super::header::{Feature, Header, Kept, SWITCHABLE};
 use super::inter::{self, Scale};
 use super::intra::{self, Edges};
@@ -10,7 +8,9 @@ use super::probs::*;
 use super::tables as t;
 use super::token::{self, Coefs, SCANS};
 use super::transform::{self, DCT, LOSSLESS};
+use crate::mc::{self, Block, Filter};
 use crate::{Error, Result};
+use crate::{Frame, Plane};
 use cs_codec::webp::lossy::BoolDecoder;
 use std::sync::Arc;
 

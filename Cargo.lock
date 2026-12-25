@@ -402,6 +402,7 @@ name = "cs-media"
 version = "0.1.0"
 dependencies = [
  "cs-codec",
+ "cs-video",
 ]
 
 [[package]]
@@ -469,6 +470,13 @@ dependencies = [
  "cs-codec",
  "cs-font",
  "libc",
+]
+
+[[package]]
+name = "cs-video"
+version = "0.1.0"
+dependencies = [
+ "cs-codec",
 ]
 
 [[package]]

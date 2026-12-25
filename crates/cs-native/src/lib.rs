@@ -11,6 +11,7 @@
 mod anim;
 mod cors;
 mod csp;
+mod css_anim;
 mod fetch;
 mod fields;
 mod forms;

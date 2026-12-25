@@ -26,6 +26,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
+| `src/css_anim.rs`, `src/js/motion.rs`, `src/js/animate.js` | CSS animations, transitions and `element.animate()`: timing, events and frame pacing; only elements in view ask for frames, and `animate.js` is compiled when a page first uses it. `getAnimations()` lists only `animate()` ones |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
 | `src/stale.rs`, `src/geometry.rs` | which elements to lay out again after a change; where each element's fragments are, for scripts |
 | `src/js/mod.rs` | `Js`: the VM per document, `HostState` (what natives can reach), `Env` (tab facts), `Action` (effects outside the page), task budget, event hooks into dom.js |
@@ -220,10 +221,9 @@ itself.
   sign-in, `beforeunload`.
 
 **Video and audio.** `<video>`, `<audio>` and `new Audio()` play WebM, MP4,
-Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, Opus, Vorbis, FLAC and MP3
-(cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
-H.265 and AAC, which are patented, nor AV1, HLS, subtitles
-or DRM. Until the user has clicked or typed in the page it may
+Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, AV1, Opus, Vorbis, FLAC
+and MP3 (cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
+H.265 and AAC, which are patented, nor HLS, subtitles or DRM. Until the user has clicked or typed in the page it may
 start only what is muted or has no sound; else `play()` rejects with
 `NotAllowedError`. `controls` are drawn by cs-paint, in text mode with
 characters; with the focus, Space or `k` plays and pauses, the arrows skip

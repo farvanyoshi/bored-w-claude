@@ -34,6 +34,8 @@ fn site(body: &str) -> (u16, Seen) {
         ("/a.webm", "clip-vp9.webm", "video/webm"),
         ("/b.webm", "clip-vp8.webm", "video/webm"),
         ("/a.mp4", "clip-vp9.mp4", "video/mp4"),
+        ("/c.webm", "clip-av1.webm", "video/webm"),
+        ("/c.mp4", "clip-av1.mp4", "video/mp4"),
         ("/a.mp3", "stereo.mp3", "audio/mpeg"),
         ("/bad.webm", "s16.wav", "video/webm"),
     ] {
@@ -91,6 +93,23 @@ fn a_muted_video_plays_by_itself() {
     h.js("log.length = 0; report(v.play())");
     h.play_until("!v.ended && v.currentTime > 0.2");
     assert_eq!(h.js("result"), "ok");
+}
+
+#[test]
+fn av1_looks_like_the_same_in_vp9() {
+    let shown = |name: &str| {
+        let mut h = open(&format!("<video src={name} autoplay muted></video>"));
+        h.play_until("v.ended");
+        assert_eq!(h.js("[v.videoWidth, v.videoHeight].join()"), "96,64");
+        [(8, 8), (30, 20), (48, 32), (80, 50)].map(|(x, y)| h.pixel(x, y))
+    };
+    let vp9 = shown("a.webm");
+    for name in ["c.webm", "c.mp4"] {
+        for (a, b) in shown(name).into_iter().zip(vp9) {
+            let near = a.into_iter().zip(b).all(|(a, b)| a.abs_diff(b) < 40);
+            assert!(near, "{name}: {a:?}, not {b:?}");
+        }
+    }
 }
 
 #[test]
@@ -176,6 +195,9 @@ fn what_can_be_played() {
         ("video/webm; codecs=\"vp9, opus\"", "probably"),
         ("video/webm; codecs=vp09.00.10.08", "probably"),
         ("video/webm; codecs=vp09.02.10.10", ""),
+        ("video/webm; codecs=\"av01.0.04M.08, opus\"", "probably"),
+        ("video/mp4; codecs=av01.0.08M.10.0.110.09", "probably"),
+        ("video/mp4; codecs=av01.2.08M.12", ""),
         ("video/webm", "maybe"),
         ("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"", ""),
         ("audio/mpeg", "probably"),
