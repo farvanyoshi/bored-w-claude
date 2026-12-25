@@ -700,6 +700,102 @@ fn entries(vm: &mut Vm, c: &Call) -> JsResult {
     iter_of(vm, c, IterKind::Entries)
 }
 
+/// Returns `Ok(Some(v))` if element `i` exists on `a`, `Ok(None)` if it is a
+/// hole. Fast-paths dense `Kind::Array` slots without `has_property` or key
+/// conversion.
+fn elem_if_present(vm: &mut Vm, o: &Value, a: ObjRef, i: usize) -> Result<Option<Value>, Value> {
+    if let Kind::Array(el) = &vm.heap.get(a).kind {
+        if let Some(v) = el.get(i) {
+            if !matches!(v, Value::Empty) {
+                return Ok(Some(v.clone()));
+            }
+        }
+    }
+    if vm.has_property(a, &key(i))? {
+        Ok(Some(vm.get_elem(o, &idx(i))?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn reduce_impl(vm: &mut Vm, c: &Call, right: bool) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let a = o.as_obj().unwrap();
+    let len = vm.length_of(&o)?;
+    let cb = c.arg(0);
+    if !vm.is_callable(&cb) {
+        let d = vm.describe(&cb);
+        return vm.type_error(format!("{d} is not a function"));
+    }
+    let has_init = c.args.len() > 1;
+    let mut k = len;
+    let mut acc = if has_init {
+        c.arg(1)
+    } else {
+        let mut init = None;
+        if right {
+            while k > 0 {
+                vm.tick()?;
+                k -= 1;
+                if let Some(v) = elem_if_present(vm, &o, a, k)? {
+                    init = Some(v);
+                    break;
+                }
+            }
+        } else {
+            k = 0;
+            while k < len {
+                vm.tick()?;
+                if let Some(v) = elem_if_present(vm, &o, a, k)? {
+                    init = Some(v);
+                    k += 1;
+                    break;
+                }
+                k += 1;
+            }
+        }
+        match init {
+            Some(v) => v,
+            None => return vm.type_error("Reduce of empty array with no initial value"),
+        }
+    };
+    if !has_init {
+        // `k` already points to the next index to process.
+    } else if right {
+        k = len;
+    } else {
+        k = 0;
+    }
+    if right {
+        while k > 0 {
+            vm.tick()?;
+            k -= 1;
+            if let Some(v) = elem_if_present(vm, &o, a, k)? {
+                let args = [acc, v, Value::Num(k as f64), o.clone()];
+                acc = vm.call(&cb, Value::Undefined, &args)?;
+            }
+        }
+    } else {
+        while k < len {
+            vm.tick()?;
+            if let Some(v) = elem_if_present(vm, &o, a, k)? {
+                let args = [acc, v, Value::Num(k as f64), o.clone()];
+                acc = vm.call(&cb, Value::Undefined, &args)?;
+            }
+            k += 1;
+        }
+    }
+    Ok(acc)
+}
+
+fn reduce(vm: &mut Vm, c: &Call) -> JsResult {
+    reduce_impl(vm, c, false)
+}
+
+fn reduce_right(vm: &mut Vm, c: &Call) -> JsResult {
+    reduce_impl(vm, c, true)
+}
+
 pub fn install(vm: &mut Vm) {
     let ap = vm.realm.array_proto;
     let ctor = vm.make_ctor("Array", 1, array_ctor, ap);
@@ -720,6 +816,8 @@ pub fn install(vm: &mut Vm) {
     vm.method(ap, "indexOf", 1, index_of);
     vm.method(ap, "lastIndexOf", 1, last_index_of);
     vm.method(ap, "includes", 1, includes);
+    vm.method(ap, "reduce", 1, reduce);
+    vm.method(ap, "reduceRight", 1, reduce_right);
     vm.method(ap, "fill", 1, fill);
     vm.method(ap, "at", 1, at);
     vm.method(ap, "copyWithin", 2, copy_within);

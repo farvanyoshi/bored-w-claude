@@ -212,44 +212,6 @@
       return A;
     },
 
-    reduce(callbackfn, ...initial) {
-      const O = toObject(this);
-      const len = toLength(O);
-      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
-      let k = 0;
-      let acc;
-      if (initial.length > 0) {
-        acc = initial[0];
-      } else {
-        while (k < len && !(k in O)) k++;
-        if (k >= len) throw new TypeError_("Reduce of empty array with no initial value");
-        acc = O[k++];
-      }
-      for (; k < len; k++) {
-        if (k in O) acc = call(callbackfn, undefined, acc, O[k], k, O);
-      }
-      return acc;
-    },
-
-    reduceRight(callbackfn, ...initial) {
-      const O = toObject(this);
-      const len = toLength(O);
-      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
-      let k = len - 1;
-      let acc;
-      if (initial.length > 0) {
-        acc = initial[0];
-      } else {
-        while (k >= 0 && !(k in O)) k--;
-        if (k < 0) throw new TypeError_("Reduce of empty array with no initial value");
-        acc = O[k--];
-      }
-      for (; k >= 0; k--) {
-        if (k in O) acc = call(callbackfn, undefined, acc, O[k], k, O);
-      }
-      return acc;
-    },
-
     some(callbackfn, thisArg = undefined) {
       const O = toObject(this);
       const len = toLength(O);
