@@ -492,6 +492,10 @@ fn search_array(
         Value::Num(v) => Some(*v),
         _ => None,
     };
+    let str_eq = match x {
+        Value::Str(s) => Some(s.units()),
+        _ => None,
+    };
     while i < n {
         let hit = match &vm.heap.get(a).kind {
             Kind::Array(el) if i < el.len() => {
@@ -523,6 +527,19 @@ fn search_array(
                             }
                             j += 1;
                         }
+                    }
+                } else if let Some(needle) = str_eq {
+                    let nlen = needle.len();
+                    while j < end {
+                        match &el[j] {
+                            Value::Empty => break,
+                            Value::Str(s) if s.len() == nlen && s.units() == needle => {
+                                found = Some(j);
+                                break;
+                            }
+                            _ => {}
+                        }
+                        j += 1;
                     }
                 } else {
                     while j < end {
@@ -799,21 +816,35 @@ fn reduce_impl(vm: &mut Vm, c: &Call, right: bool) -> JsResult {
     } else {
         k = 0;
     }
+    let wants_meta = !matches!(
+        cb.as_obj().map(|r| &vm.heap.get(r).kind),
+        Some(Kind::Closure(c)) if !c.code.needs_args && c.code.nparams <= 2
+    );
     if right {
         while k > 0 {
             vm.tick()?;
             k -= 1;
             if let Some(v) = elem_if_present(vm, &o, a, k)? {
-                let args = [acc, v, Value::Num(k as f64), o.clone()];
-                acc = vm.call(&cb, Value::Undefined, &args)?;
+                acc = if wants_meta {
+                    let args = [acc, v, Value::Num(k as f64), o.clone()];
+                    vm.call(&cb, Value::Undefined, &args)?
+                } else {
+                    let args = [acc, v];
+                    vm.call(&cb, Value::Undefined, &args)?
+                };
             }
         }
     } else {
         while k < len {
             vm.tick()?;
             if let Some(v) = elem_if_present(vm, &o, a, k)? {
-                let args = [acc, v, Value::Num(k as f64), o.clone()];
-                acc = vm.call(&cb, Value::Undefined, &args)?;
+                acc = if wants_meta {
+                    let args = [acc, v, Value::Num(k as f64), o.clone()];
+                    vm.call(&cb, Value::Undefined, &args)?
+                } else {
+                    let args = [acc, v];
+                    vm.call(&cb, Value::Undefined, &args)?
+                };
             }
             k += 1;
         }
