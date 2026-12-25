@@ -128,6 +128,29 @@ test("sort", () => {
   }
   ok(okOrder, "large stable sort");
   eq(["b", "a", "C", "á"].sort(), ["C", "a", "b", "á"]);
+  eq(Array.prototype.sort.length, 1);
+  eq(Array.prototype.toSorted.length, 1);
+  eq([3, , 1, undefined].toSorted(), [1, 3, undefined, undefined]);
+  eq(Array.prototype.toSorted.call({ length: 3, 0: "c", 1: "a", 2: "b" }), ["a", "b", "c"]);
+  throws(TypeError, () => [].toSorted(5));
+  throws(RangeError, () => Array.prototype.toSorted.call({ length: 4294967296 }));
+  // Comparator mutating receiver into accessor falls back to spec write-back
+  const mut = [3, 1, 2];
+  let setHits = 0;
+  mut.sort((a, b) => {
+    if (setHits === 0) {
+      setHits = -1;
+      Object.defineProperty(mut, 0, {
+        get() { return 0; },
+        set() { setHits++; },
+        configurable: true,
+      });
+    }
+    return a - b;
+  });
+  ok(setHits >= 0, "accessor write-back invoked");
+  eq([3, 1, 2].sort(() => NaN), [3, 1, 2], "NaN comparator preserves order");
+  eq([...new Int32Array([5, 1, 4, 2, 3]).sort((a, b) => b - a)], [5, 4, 3, 2, 1]);
 });
 
 test("copying methods", () => {

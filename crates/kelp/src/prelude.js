@@ -23,7 +23,7 @@
     isPromise,
     createDataProperty,
     arraySpeciesCreate,
-    sortDefault,
+    mergeSort,
     taValidate,
     taSpeciesCreate,
     taCreateSameType,
@@ -90,62 +90,6 @@
   }
 
   // ---------------------------------------------------------------- sorting
-
-  // Stable bottom-up merge sort with insertion-sorted runs. Uses only
-  // `cmp(earlier, later) > 0` so boolean comparators still sort.
-  function mergeSort(a, cmp) {
-    const n = a.length;
-    const RUN = 8;
-    for (let lo = 0; lo < n; lo += RUN) {
-      const hi = min(lo + RUN, n);
-      for (let i = lo + 1; i < hi; i++) {
-        const x = a[i];
-        let j = i - 1;
-        while (j >= lo && call(cmp, undefined, a[j], x) > 0) {
-          a[j + 1] = a[j];
-          j--;
-        }
-        a[j + 1] = x;
-      }
-    }
-    if (n <= RUN) return a;
-    let src = a;
-    let dst = new Array_(n);
-    for (let w = RUN; w < n; w *= 2) {
-      for (let lo = 0; lo < n; lo += 2 * w) {
-        const mid = min(lo + w, n);
-        const hi = min(lo + 2 * w, n);
-        let i = lo;
-        let j = mid;
-        let k = lo;
-        while (i < mid && j < hi) {
-          if (call(cmp, undefined, src[i], src[j]) > 0) dst[k++] = src[j++];
-          else dst[k++] = src[i++];
-        }
-        while (i < mid) dst[k++] = src[i++];
-        while (j < hi) dst[k++] = src[j++];
-      }
-      const t = src;
-      src = dst;
-      dst = t;
-    }
-    return src;
-  }
-
-  // SortIndexedProperties on a list: undefined values go last.
-  function sortList(list, comparefn) {
-    const vals = [];
-    let n = 0;
-    let undefs = 0;
-    for (let i = 0; i < list.length; i++) {
-      const v = list[i];
-      if (v === undefined) undefs++;
-      else vals[n++] = v;
-    }
-    const out = comparefn === undefined ? sortDefault(vals) : mergeSort(vals, comparefn);
-    for (let i = 0; i < undefs; i++) out[n++] = undefined;
-    return out;
-  }
 
   function checkComparator(comparefn) {
     if (comparefn !== undefined && typeof comparefn !== "function") {
@@ -294,35 +238,6 @@
       const A = arraySpeciesCreate(O, 0);
       flattenIntoArray(A, O, sourceLen, 0, 1, mapper, thisArg);
       return A;
-    },
-
-    sort(comparefn) {
-      checkComparator(comparefn);
-      const O = toObject(this);
-      const len = toLength(O);
-      const items = [];
-      let n = 0;
-      for (let k = 0; k < len; k++) {
-        if (k in O) items[n++] = O[k];
-      }
-      const sorted = sortList(items, comparefn);
-      let k = 0;
-      for (; k < n; k++) O[k] = sorted[k];
-      // the holes move to the end
-      for (; k < len; k++) {
-        if (k in O) delete O[k];
-      }
-      return O;
-    },
-
-    toSorted(comparefn) {
-      checkComparator(comparefn);
-      const O = toObject(this);
-      const len = toLength(O);
-      checkCopyLength(len);
-      const items = new Array_(len);
-      for (let k = 0; k < len; k++) items[k] = O[k];
-      return sortList(items, comparefn);
     },
 
     toReversed() {
