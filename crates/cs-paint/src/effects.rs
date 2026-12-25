@@ -330,7 +330,6 @@ impl Painter<'_, '_> {
             || cost > self.budget
             || self.depth >= MAX_GROUP_DEPTH
             || cs_mem::would_exceed(pixels * 16)
-            || self.canvas.lose_layer(pixels)
         {
             // too much: paint it plain
             match m {
@@ -351,8 +350,20 @@ impl Painter<'_, '_> {
             self.off.0 - region.x as f32 / s,
             self.off.1 - region.y as f32 / s,
         );
+        // a filter needs all of the layer, the rest only what is painted now
+        let part = match filters.is_empty() {
+            true => {
+                let c = self.canvas.clip();
+                IRect::new(c.x - region.x, c.y - region.y, c.w, c.h)
+            }
+            false => layer.frame.bounds(),
+        };
+        let mut trace = self.canvas.traces().then(|| layer.trace());
         let mut p = Painter {
-            canvas: layer.canvas(),
+            canvas: match &mut trace {
+                Some(t) => Canvas::tracing(&mut layer.frame, t),
+                None => Canvas::within(&mut layer.frame, part),
+            },
             o: self.o,
             bg_node: self.bg_node,
             canvas_bg: self.canvas_bg,
@@ -375,7 +386,9 @@ impl Painter<'_, '_> {
         self.budget = p.budget;
         drop(p);
 
-        filter::apply(&mut layer.frame, &filters, Edge::Transparent);
+        if trace.is_none() {
+            filter::apply(&mut layer.frame, &filters, Edge::Transparent);
+        }
         let mut mask = shape.map(|g| g.mask(layer.rect));
         if let Some(image) = gradient {
             let alpha = match &**image {
@@ -392,6 +405,20 @@ impl Painter<'_, '_> {
         } else {
             BlendOp::SourceOver
         };
+        if let Some(t) = trace {
+            let key = |k: &mut Key| {
+                k.n(op as u64).f(&[opacity]);
+                k.bytes(format!("{filters:?}").as_bytes());
+                if let Some(m) = &mask {
+                    for v in [m.rect.x, m.rect.y, m.rect.w] {
+                        k.n(v as u64);
+                    }
+                    k.bytes(&m.cov);
+                }
+            };
+            let mixed = !filters.is_empty();
+            return self.canvas.note_layer(layer.rect, &t, mixed, key);
+        }
         self.canvas
             .composite_blend(&layer, opacity, mask.as_ref(), op);
     }
@@ -413,12 +440,32 @@ impl Painter<'_, '_> {
         (rx, ry): ([f32; 4], [f32; 4]),
         shape: Option<&Geometry>,
     ) {
-        let area = border.round_out().intersect(&self.canvas.clip());
-        let cost = area.w.max(0) as usize * area.h.max(0) as usize * filters.len();
+        let whole = border.round_out().intersect(&self.canvas.whole_clip());
+        let cost = whole.w.max(0) as usize * whole.h.max(0) as usize * filters.len();
         if cost > self.budget {
             return;
         }
         self.budget -= cost;
+        let area = whole.intersect(&self.canvas.clip());
+        if area.is_empty() {
+            return;
+        }
+        if self.canvas.traces() {
+            self.canvas.note_backdrop(area, |k| {
+                k.bytes(format!("{filters:?}").as_bytes()).f(&[opacity]);
+                k.rect(&border).f(&rx).f(&ry);
+                match shape {
+                    Some(Geometry::Round(r, rx, ry)) => {
+                        k.n(1).rect(r).f(rx).f(ry);
+                    }
+                    Some(Geometry::Poly(polys, rule)) => {
+                        k.n(2 + *rule as u64).polys(polys);
+                    }
+                    None => {}
+                }
+            });
+            return;
+        }
         let Some(mut snap) = self.canvas.snapshot(area) else {
             return;
         };
