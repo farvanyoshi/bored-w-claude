@@ -76,7 +76,38 @@ test("callback methods", () => {
   const ctx = { k: 5 };
   eq([1].map(function (x) { return this.k + x; }, ctx), [6]);
   throws(TypeError, () => [1].map(5));
+  throws(TypeError, () => [1].filter(5));
   eq([1, , 3].map((x) => x * 2), [2, , 6]);
+  eq([1, , 3, 4].filter((x) => x % 2 === 0), [4]);
+  eq(Array.prototype.map.length, 1);
+  eq(Array.prototype.filter.length, 1);
+  class SubArr extends Array {}
+  const subM = new SubArr(1, 2, 3).map((x) => x + 1);
+  ok(subM instanceof SubArr);
+  eq([...subM], [2, 3, 4]);
+  const subF = new SubArr(1, 2, 3).filter((x) => x > 1);
+  ok(subF instanceof SubArr);
+  eq([...subF], [2, 3]);
+  eq([1, 2, 3].filter(function (x) { return x > this.k - 4; }, ctx), [2, 3]);
+  eq([1, 2].map((x, i, a) => { if (i === 0) a.push(99); return x * 2; }), [2, 4]);
+  throws(TypeError, () => [1].forEach(5));
+  eq(Array.prototype.forEach.length, 1);
+  let feSum = 0;
+  [1, , 3].forEach(function (x, i) { feSum += x + i + this.k; }, ctx);
+  eq(feSum, (1 + 0 + 5) + (3 + 2 + 5));
+  for (const m of ["map", "filter"]) {
+    const src = [1];
+    src.constructor = {
+      [Symbol.species]: function (len) {
+        const q = new Array(len);
+        Object.defineProperty(q, 0, { value: 0, writable: false, configurable: true, enumerable: false });
+        return q;
+      },
+    };
+    const r = src[m](() => true);
+    const d = Object.getOwnPropertyDescriptor(r, 0);
+    eq(d.writable && d.configurable && d.enumerable, true, m + " resets descriptor");
+  }
   // reduce / reduceRight edge cases
   eq([].reduce((a, b) => a + b, undefined), undefined);
   eq([].reduceRight((a, b) => a + b, undefined), undefined);
