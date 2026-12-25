@@ -22,6 +22,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 |---|---|
 | [`cellsurf`](cellsurf/) | the binary: browser shell (tabs, URL bar, modes, overlays), CLI, config, headless dumps, `--demo`, pty e2e tests |
 | [`cs-api`](cs-api/) | the `Engine`/`Tab` traits and shared types (frames, input, events) |
+| [`cs-block`](cs-block/) | ad and tracker blocking: filter lists, the per-site switch; both engines ask it |
 | [`cs-term`](cs-term/) | terminal I/O: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders, tile diffing |
 | [`cs-codec`](cs-codec/) | base64, checksums, DEFLATE, zlib/gzip, PNG, JPEG, GIF, BMP, WebP |
 | [`cs-media`](cs-media/) | WebM, MP4, Ogg, FLAC, MP3 and WAV files; PCM, FLAC, MP3, Vorbis and Opus decoders |

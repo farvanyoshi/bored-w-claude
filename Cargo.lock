@@ -152,6 +152,7 @@ name = "cellsurf"
 version = "0.1.0"
 dependencies = [
  "cs-api",
+ "cs-block",
  "cs-cef",
  "cs-codec",
  "cs-dom",
@@ -300,11 +301,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-block"
+version = "0.1.0"
+dependencies = [
+ "cs-net",
+]
+
+[[package]]
 name = "cs-cef"
 version = "0.1.0"
 dependencies = [
  "cef",
  "cs-api",
+ "cs-block",
  "cs-codec",
  "cs-font",
  "cs-net",
@@ -342,6 +351,7 @@ name = "cs-fuzz"
 version = "0.1.0"
 dependencies = [
  "cs-api",
+ "cs-block",
  "cs-codec",
  "cs-css",
  "cs-dom",
@@ -405,6 +415,7 @@ version = "0.1.0"
 dependencies = [
  "cs-api",
  "cs-audio",
+ "cs-block",
  "cs-codec",
  "cs-css",
  "cs-dom",

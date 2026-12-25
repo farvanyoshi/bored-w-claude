@@ -74,6 +74,12 @@ impl Origin {
         }
     }
 
+    /// The address of the tab's page (for a frame, only its origin).
+    pub fn page_url(&self) -> Url {
+        let top = self.top.as_ref().and_then(|(top, _)| Url::parse(top).ok());
+        top.unwrap_or_else(|| self.url.clone())
+    }
+
     /// The same page in a sandbox without `allow-same-origin`.
     pub fn into_opaque(mut self) -> Origin {
         self.opaque = true;

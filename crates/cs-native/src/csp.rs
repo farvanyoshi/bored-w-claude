@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use cs_block::Kind;
 use cs_codec::sha2;
 use cs_net::http::Headers;
 use cs_net::url::Url;
@@ -212,6 +213,7 @@ impl Csp {
         nonce: Option<&str>,
         by_parser: bool,
     ) -> Result<(), String> {
+        unlisted(what, page, url)?;
         // a socket is opened by an ordinary request
         let mut asked = url.clone();
         match url.scheme.as_str() {
@@ -242,6 +244,7 @@ impl Csp {
     /// May a module the page runs import `url`? What a script with a nonce
     /// asks for is trusted as it is.
     pub fn allows_import(&self, page: &Origin, url: &Url, redirected: bool) -> Result<(), String> {
+        unlisted(Use::Script, page, url)?;
         self.check(
             Use::Script.directives(),
             || format!("load '{url}'"),
@@ -442,6 +445,31 @@ fn source(s: &str, own: &Origin, url: &Url, any_path: bool) -> bool {
             url.path == path
         };
     !got.is_empty() && host_ok && port_ok && path_ok
+}
+
+/// The ad and tracker lists have a say over every load a policy is asked
+/// about.
+fn unlisted(what: Use, page: &Origin, url: &Url) -> Result<(), String> {
+    let lists = cs_block::shared();
+    if !lists.is_active() {
+        return Ok(());
+    }
+    let kind = match what {
+        Use::Script | Use::Worker => Kind::Script,
+        Use::Style => Kind::Style,
+        Use::Image => Kind::Image,
+        Use::Font => Kind::Font,
+        Use::Media => Kind::Media,
+        Use::Connect if matches!(&*url.scheme, "ws" | "wss") => Kind::WebSocket,
+        Use::Connect => Kind::Fetch,
+        Use::Frame => Kind::Frame,
+        // where the user goes is not for a list to say
+        Use::Form | Use::Base => return Ok(()),
+    };
+    match lists.blocks(url, kind, &page.url, &page.page_url()) {
+        true => Err(format!("Blocked by the ad and tracker lists: {url}")),
+        false => Ok(()),
+    }
 }
 
 #[cfg(test)]
