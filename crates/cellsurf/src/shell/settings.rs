@@ -47,6 +47,7 @@ const SETTINGS: &[Setting] = &[
     setting("javascript", "scripts (native engine)", &["true", "false"], false),
     setting("protocol", "graphics", &["auto", "kitty", "sixel", "iterm2", "blocks"], true),
     setting("colors", "colours", &["auto", "full", "256", "16"], true),
+    setting("low_data", "low data (auto: over SSH)", &["auto", "on", "off"], true),
     setting("location", "location told to sites", &[], false),
 ];
 
@@ -69,7 +70,7 @@ impl Shell {
             "zoom" => "1",
             "engine" => &self.default_engine,
             "javascript" => "true",
-            "protocol" | "colors" => "auto",
+            "protocol" | "colors" | "low_data" => "auto",
             _ => "",
         }
         .to_string()
@@ -150,6 +151,15 @@ impl Shell {
         match key {
             "search" if search_template(value).is_none() => {
                 return Err("search: a name from :settings, or an address with %s".into());
+            }
+            "low_data" => {
+                let on = match value {
+                    "auto" => crate::session::over_ssh(),
+                    v if yes_no.contains(&v) => matches!(v, "yes" | "true" | "on" | "1"),
+                    _ => return Err("low_data: auto, on or off".into()),
+                };
+                self.session.borrow_mut().low_data = on;
+                self.on_resize();
             }
             "restore" | "javascript" if !yes_no.contains(&value) => {
                 return Err(format!("{key}: yes or no"));

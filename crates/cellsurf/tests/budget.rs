@@ -108,6 +108,8 @@ impl Term {
         .env("TERM", "xterm-256color")
         .env_remove("TERM_PROGRAM")
         .env_remove("TMUX")
+        .env_remove("SSH_TTY")
+        .env_remove("SSH_CONNECTION")
         .stdin(dup())
         .stdout(dup())
         .stderr(dup());

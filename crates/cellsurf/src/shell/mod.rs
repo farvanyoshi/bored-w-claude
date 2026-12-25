@@ -707,7 +707,7 @@ impl Shell {
                     timeout = timeout.min(t.saturating_duration_since(now));
                 }
             }
-            if self.needs_draw() {
+            if self.needs_draw() && !self.session.borrow_mut().behind() {
                 timeout = timeout.min(
                     self.frame_interval
                         .saturating_sub(self.last_frame.elapsed()),
@@ -762,7 +762,10 @@ impl Shell {
                 }
             }
             self.save_session(false);
-            if self.needs_draw() && self.last_frame.elapsed() >= self.frame_interval {
+            if self.needs_draw()
+                && self.last_frame.elapsed() >= self.frame_interval
+                && !self.session.borrow_mut().behind()
+            {
                 self.draw();
             }
         }
@@ -2599,7 +2602,8 @@ impl Shell {
             self.title_sent = title;
         }
         out.extend_from_slice(b"\x1b[?2026l");
-        self.session.borrow().write(&self.colors.convert(out));
+        let out = self.colors.convert(out);
+        self.session.borrow_mut().write_frame(out);
         self.last_frame = Instant::now();
     }
 
@@ -2768,12 +2772,15 @@ impl Shell {
         if (t.zoom - 1.0).abs() > 0.01 {
             right.push_str(&format!("{}%  ", (t.zoom * 100.0).round()));
         }
+        let session = self.session.borrow();
         right.push_str(&format!(
-            "{}  {}/{} ",
-            self.session.borrow().protocol.name(),
+            "{}{}  {}/{} ",
+            session.protocol.name(),
+            if session.low_data { ", low data" } else { "" },
             self.active + 1,
             self.tabs.len()
         ));
+        drop(session);
         let right_w = str_width(&right) as u32;
         let left_w = cols.saturating_sub(right_w + str_width(mode) as u32 + 3 + private_w) as usize;
         let (left, left_style): (String, Style) = match &mut self.prompt {

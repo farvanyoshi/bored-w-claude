@@ -132,7 +132,7 @@ impl Shell {
 /// the terminal is on another computer.
 fn copy_here(text: &str) {
     let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    if set("SSH_TTY") || set("SSH_CONNECTION") {
+    if crate::session::over_ssh() {
         return;
     }
     let tools: &[&[&str]] = if cfg!(target_os = "macos") {
