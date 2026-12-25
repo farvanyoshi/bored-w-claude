@@ -139,10 +139,17 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "video",
-        about: "VP8 and VP9 packets damaged, dropped and mixed after the container is read; every picture has the size it says",
+        about: "VP8, VP9 and AV1 packets damaged, dropped and mixed after the container is read; every picture has the size it says",
         weight: 5,
         generate: gen_video,
         run: run_packets,
+    },
+    Target {
+        name: "vtt",
+        about: "files of subtitles; times and places are in range, and removing tags adds no text",
+        weight: 10,
+        generate: gen_vtt,
+        run: run_vtt,
     },
     Target {
         name: "encode",
@@ -1530,6 +1537,81 @@ fn run_shape(d: &[u8]) -> Result<(), String> {
 }
 
 // --------------------------------------------------------------- network
+
+fn gen_vtt(rng: &mut Rng) -> Vec<u8> {
+    const PARTS: &[&[u8]] = &[
+        b"\n",
+        b"\n\n",
+        b"\r\n",
+        b"\r",
+        b" --> ",
+        b"-->",
+        b"00:01.000",
+        b"00:02.500",
+        b"1:59:59.999",
+        b"99999999999:00:00.000",
+        b"00:60.000",
+        b" line:0",
+        b" line:-1",
+        b" line:50%,end",
+        b" line:1e9",
+        b" position:10%,line-left",
+        b" position:101%",
+        b" size:33.3%",
+        b" align:start",
+        b" vertical:rl",
+        b" region:a",
+        b"NOTE ",
+        b"STYLE",
+        b"<b>",
+        b"</b>",
+        b"<i.loud>",
+        b"<v Bob>",
+        b"<00:01.500>",
+        b"<rt>",
+        b"</rt>",
+        b"</",
+        b"<",
+        b">",
+        b"&amp;",
+        b"&",
+        b"&nbsp;",
+        b"text",
+        "\u{5e9}\u{4e2d}".as_bytes(),
+        b"\0",
+        b"\xff",
+    ];
+    let mut d = b"WEBVTT\n\n".to_vec();
+    for i in 0..rng.below(6) {
+        d.extend(format!("{i}\n00:0{i}.000 --> 00:0{}.000", i + 1).bytes());
+        for _ in 0..rng.below(12) {
+            d.extend(PARTS[rng.below(PARTS.len())]);
+        }
+        d.extend(b"\n\n");
+    }
+    if rng.chance(1, 2) {
+        mutate(&mut d, rng, PARTS, &[]);
+    }
+    d
+}
+
+fn run_vtt(d: &[u8]) -> Result<(), String> {
+    use cs_media::webvtt;
+    let percent = |v: f64| (0.0..=100.0).contains(&v);
+    for c in webvtt::parse(d).unwrap_or_default() {
+        let times = c.start >= 0.0 && c.end >= 0.0 && c.start.is_finite() && c.end.is_finite();
+        let line = c.line.is_none_or(|l| c.snap && l.is_finite() || percent(l));
+        if !times || !line || !percent(c.size) || !c.position.is_none_or(percent) {
+            return Err(format!("out of range: {c:?}"));
+        }
+        let lines = webvtt::spans(&c.text);
+        let shown: usize = lines.iter().flatten().map(|s| s.text.len()).sum();
+        if shown > c.text.len() || lines.len() > 1 + c.text.matches('\n').count() {
+            return Err(format!("more text than there was: {c:?}"));
+        }
+    }
+    Ok(())
+}
 
 fn gen_url(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::url(rng).into_bytes();

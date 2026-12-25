@@ -2916,7 +2916,7 @@
   html("HTMLCanvasElement", ["canvas"]);
   // <video> and <audio>, in media.js
   let mediaSource, mediaSourceApi = null;
-  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, html, reflect, HTMLElement, source: () => mediaSource(), MutationObserver: () => MutationObserver });
+  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, html, reflect, HTMLElement, source: () => mediaSource(), fetchFor: (d, done) => net.fetchFor(d, done), MutationObserver: () => MutationObserver });
   for (const [k, v] of Object.entries(media.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   html("HTMLDetailsElement", ["details"]);
   reflect(G.HTMLDetailsElement.prototype, [["open", "open", "bool"], ["name"]]);

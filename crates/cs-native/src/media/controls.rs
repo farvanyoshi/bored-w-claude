@@ -41,7 +41,9 @@ impl Ui {
     /// When controls hide next.
     pub fn due(&self, all: &Store) -> Option<Instant> {
         let hiding = all.elements.values().filter(|e| e.bar && e.hides());
-        hiding.filter_map(|e| Some(e.pointed? + REST)).min()
+        let hide = hiding.filter_map(|e| Some(e.pointed? + REST));
+        let notices = all.elements.values().filter_map(Element::notice_ends);
+        hide.chain(notices).min()
     }
 }
 
@@ -66,10 +68,13 @@ impl Page {
         let e = self.media.elements.get(&n)?;
         let controls = self.doc.attr(n, "controls").is_some();
         let failed = e.why.is_some() && e.picture.is_none();
-        if !controls && !(failed && e.video) {
+        let captions = e.captions_shown();
+        if !controls && !(failed && e.video) && captions.is_empty() {
             return None;
         }
         Some(MediaControls {
+            captions,
+            tracks: e.captions.tracks,
             shown: controls && e.bar,
             audio: !e.video,
             playing: !e.paused,
@@ -86,6 +91,7 @@ impl Page {
 
     pub(super) fn tick_controls(&mut self, now: Instant) {
         for (n, e) in &mut self.media.elements {
+            self.paint_dirty |= e.drop_notice(now);
             let bar = e.shows_controls(now);
             if bar != e.bar {
                 e.bar = bar;
@@ -206,6 +212,10 @@ impl Page {
         let inside = |r: cs_gfx::RectF| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
         if p.mute.is_some_and(inside) {
             self.media_mute(n, c.volume > 0.0);
+        } else if p.captions.is_some_and(inside) {
+            if let Some(e) = self.media.elements.get_mut(&n) {
+                e.event("\0captions");
+            }
         } else if !inside(p.bar) || inside(p.play) {
             self.media_toggle(n);
         }
@@ -239,6 +249,7 @@ impl Page {
         match k.key {
             Key::Char(' ' | 'k') | Key::Enter => self.media_toggle(n),
             Key::Char('m') => self.media_mute(n, !muted),
+            Key::Char('c') if e.captions.tracks.is_some() => e.event("\0captions"),
             Key::Left | Key::Right | Key::Home | Key::End if e.ready > NOTHING => {
                 let t = match k.key {
                     Key::Left => to(e, -SKIP),

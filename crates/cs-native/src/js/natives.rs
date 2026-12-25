@@ -708,6 +708,9 @@ fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
     super::canvas::attr_changed(vm, n, name);
     custom::form_attribute(vm, n, name);
     page_mut(vm).media_attr_changed(n, name);
+    if name == "src" && doc(vm).is(n, "track") {
+        page_mut(vm).track_changed(n);
+    }
     if matches!(name, "src" | "srcset" | "crossorigin") {
         page_mut(vm).image_source_set(n);
     }

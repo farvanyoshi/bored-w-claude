@@ -110,6 +110,11 @@ huge matrices paint nothing.
 with `controls`: play, time, seek bar, sound. `media_parts` gives the places
 of its parts, for hit testing; in text mode they are characters.
 
+**Subtitles (`src/captions.rs`).** Lines on dark ground over the picture,
+above the bar, a twentieth of its height large, or as text mode's
+characters. Long lines are broken, and captions make way for each other as
+WebVTT says.
+
 **Text mode (`src/text_mode.rs`).** `paint_text_mode` leaves text out of
 the frame and returns it as `cs_api::TextRun`s. Each character marks one
 pixel of the frame, so whatever is painted later hides or tints it as it
