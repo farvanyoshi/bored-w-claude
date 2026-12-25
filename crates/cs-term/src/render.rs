@@ -34,7 +34,7 @@ use crate::iterm2::Iterm2Encoder;
 use crate::kitty::{self, KittyEncoder};
 use crate::probe::Protocol;
 use crate::scroll;
-use crate::sixel::{Scratch, SixelEncoder};
+use crate::sixel::{Palette, Scratch, SixelEncoder};
 
 /// How to scroll what the terminal shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,9 @@ pub struct RenderConfig {
     /// ([`crate::Caps::kitty_keeps_covered`]).
     pub kitty_keeps_covered: bool,
     pub moves: Moves,
+    /// For a slow link: fewer colours (Kitty and iTerm2: 16 levels a
+    /// channel, compressed harder; Sixel: fewer greys).
+    pub low_data: bool,
 }
 
 impl RenderConfig {
@@ -176,14 +179,21 @@ impl Renderer {
             Protocol::Kitty => (MAX_IMAGES + 1) * tiles,
             _ => 0,
         };
+        let level = if cfg.low_data { 4 } else { 1 };
+        let mut sixel = SixelEncoder::new(cfg.color_registers.max(2), cfg.dither);
+        if cfg.low_data {
+            // text is mostly greys: with no more of them than the colour
+            // cube has, it takes half the bytes
+            sixel.palette = Palette::build(sixel.palette.cube, sixel.palette.cube);
+        }
         Renderer {
-            sixel: SixelEncoder::new(cfg.color_registers.max(2), cfg.dither),
+            sixel,
             iterm: Iterm2Encoder {
-                level: 1,
+                level,
                 tmux: false, // the renderer wraps it with its position
             },
             kitty: KittyEncoder {
-                level: 1,
+                level,
                 tmux: cfg.tmux.is_some(),
                 placeholders: cfg.kitty_placeholders,
             },
@@ -445,6 +455,10 @@ impl Renderer {
         let px = self.area(p.column, p.row, p.rows);
         let (row, col) = self.cell(p.column, p.row);
         let (cols, rows) = (self.column(p.column).1, p.rows);
+        let coarse = (self.cfg.low_data
+            && matches!(self.cfg.protocol, Protocol::Kitty | Protocol::Iterm2))
+        .then(|| coarsen(frame, px));
+        let (frame, px) = coarse.as_ref().map_or((frame, px), |c| (c, c.bounds()));
         match self.cfg.protocol {
             Protocol::Sixel | Protocol::Iterm2 => {
                 // tmux doesn't move the outer cursor for a passthrough:
@@ -590,6 +604,16 @@ fn tile_cells(cfg: &RenderConfig) -> (u32, u32) {
     }
 }
 
+/// The part `r` of `frame` in 16 levels a colour, which compresses to half
+/// or less. Black, white and the greys between stay grey.
+fn coarsen(frame: &Frame, r: Rect) -> Frame {
+    let mut f = frame.crop(r);
+    for v in &mut f.pixels {
+        *v = ((*v as u16 + 8) / 17) as u8 * 17;
+    }
+    f
+}
+
 /// Reset the cells of a tile (1-based `row`/`col`) to blanks with the
 /// default background (`ECH` with SGR 0), so a Kitty image under them shows.
 fn erase_cells(out: &mut Vec<u8>, row: u32, col: u32, cols: u32, rows: u32) {
@@ -644,12 +668,52 @@ mod tests {
             kitty_placeholders: false,
             kitty_keeps_covered: true,
             moves: Moves::Lines,
+            low_data: false,
         }
     }
 
     fn whole(r: &mut Renderer) -> Vec<Piece> {
         let want = vec![Some(1); r.strips.len()];
         r.pieces(&want)
+    }
+
+    #[test]
+    fn low_data_sends_coarser_and_smaller_images() {
+        let mut c = cfg(Protocol::Kitty, 10, 20);
+        let (w, h) = c.viewport_px();
+        let mut f = Frame::new(w, h);
+        for (i, px) in f.pixels.chunks_exact_mut(4).enumerate() {
+            let v = (i as u32 % w * 255 / w) as u8;
+            px.copy_from_slice(&[v, v / 2, 255 - v, 255]);
+        }
+        let draw = |c: &RenderConfig| {
+            let mut out = Vec::new();
+            let mut vs = VirtualScreen::new(40, 14, 10, 20);
+            Renderer::new(c.clone()).render(&f, &[f.bounds()], &mut out);
+            vs.feed(&out);
+            (out.len(), vs.pixel(100, 30))
+        };
+        let full = draw(&c);
+        c.low_data = true;
+        let low = draw(&c);
+        assert!(low.0 < full.0, "{} {}", low.0, full.0);
+        assert_eq!(full.1, [63, 31, 192, 255]);
+        assert_eq!(low.1, [68, 34, 187, 255]);
+        // Sixel: fewer greys
+        c.protocol = Protocol::Sixel;
+        for (i, px) in f.pixels.chunks_exact_mut(4).enumerate() {
+            let v = (i as u32 % w * 255 / w) as u8;
+            px.copy_from_slice(&[v, v, v, 255]);
+        }
+        let draw = |c: &RenderConfig| {
+            let mut out = Vec::new();
+            Renderer::new(c.clone()).render(&f, &[f.bounds()], &mut out);
+            out.len()
+        };
+        let low = draw(&c);
+        c.low_data = false;
+        let full = draw(&c);
+        assert!(low < full * 3 / 4, "{low} {full}");
     }
 
     /// Whatever happens to the page, and in whatever order, the terminal

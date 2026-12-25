@@ -4,6 +4,10 @@
 #   CELLSURF_VERSION      release tag to install, e.g. v0.1.0 (default: latest)
 #   CELLSURF_INSTALL_DIR  where the program goes (default: ~/.local/bin)
 #   CELLSURF_BASE_URL     take the files from here instead (tests, mirrors)
+#
+#   --with-chromium       also download the Chromium engine (135 to 431 MB)
+#   --without-chromium    don't, and don't ask
+# Without either, it asks; with nobody to ask, Chromium is left out.
 set -eu
 
 REPO=farvanyoshi/bored-w-claude
@@ -30,6 +34,15 @@ fetch() {
 }
 
 main() {
+    chromium=
+    for arg in "$@"; do
+        case $arg in
+            --with-chromium) chromium=yes ;;
+            --without-chromium) chromium=no ;;
+            *) die "unknown option $arg (--with-chromium or --without-chromium)" ;;
+        esac
+    done
+
     case "$(uname -s) $(uname -m)" in
         "Linux x86_64") target=x86_64-unknown-linux-gnu ;;
         "Linux aarch64" | "Linux arm64") target=aarch64-unknown-linux-gnu ;;
@@ -78,7 +91,26 @@ main() {
         *":$dir:"*) ;;
         *) echo "add it to your PATH: export PATH=\"$dir:\$PATH\"" ;;
     esac
+
+    if [ -z "$chromium" ]; then
+        have=${CELLSURF_CHROMIUM:-${CELLSURF_HOME:-$HOME/.cellsurf}/chromium}
+        if [ -n "$(ls "$have" 2>/dev/null)" ]; then
+            chromium=yes # chosen before: keep it up to date
+        elif (: < /dev/tty) 2>/dev/null; then
+            # standard input is this script under `curl | sh`
+            printf 'Also download the Chromium engine (135 to 431 MB)? [y/N] ' > /dev/tty
+            answer=
+            read -r answer < /dev/tty || true
+            case $answer in [yY] | [yY][eE][sS]) chromium=yes ;; esac
+        fi
+    fi
+    if [ "$chromium" = yes ]; then
+        "$dir/cellsurf" --install-chromium < /dev/null ||
+            die "cellsurf is installed, but Chromium is not; to try again: $dir/cellsurf --install-chromium"
+    else
+        echo "without Chromium; to add it later: $dir/cellsurf --install-chromium"
+    fi
 }
 
 # the whole script is read before anything runs, so a cut-off download does nothing
-main
+main "$@"

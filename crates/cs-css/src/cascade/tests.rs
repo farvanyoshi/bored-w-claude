@@ -570,12 +570,25 @@ fn updates_match_a_full_pass() {
         "p:first-child::after",
         "x-y:not(:defined)",
         ":root > body > .a",
+        ".a p:not(:has(.b)) p",
+        ".b > :has(.a) p",
+        "#x + div > :is(:has(.a), .c) p",
+        ".a:not(.b:not(:has(p))) + * p",
+        ".b ~ div:has([class~=b]) li",
+        "[class^=a] p",
+        "[class*=b] + p",
+        "[title=DE i] p",
+        "[id=y] > .a",
+        "p:not(:empty) + li",
+        ".a:empty ~ p",
         // of use only in the sheets of shadow trees
         ":host",
         ":host(.a)",
         ":host(.b) p",
         ":host([title]) > .a",
         ":host-context(.a) p",
+        ":host > .b:has(.a) p",
+        ":host(.a) > :not(:has(p)) b",
         ":host-context(div)::before",
         "::slotted(.a)",
         "::slotted(p):empty",
@@ -622,6 +635,16 @@ fn updates_match_a_full_pass() {
         "container:n / size",
         "container-name:n",
         "margin:10cqw 0",
+        "animation:k 1s both",
+    ];
+    /// Behind some of the sheets.
+    const MORE: &[&str] = &[
+        "",
+        "",
+        "@keyframes k { from { color: lime } }",
+        "@keyframes k { from { margin: 3px } }",
+        "@property --v { syntax: '*'; inherits: false; initial-value: 1 }",
+        "@layer l { .a { color: lime } }",
     ];
     const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "bdi", "svg", "table"];
     let mut seed = 7u32;
@@ -637,7 +660,7 @@ fn updates_match_a_full_pass() {
                 <div><div class='a b'><p></p><p class=a>5</div><input disabled><p>6</div>\
                 <table><tr><td>7<td class=a>8</table><svg><g class=b><rect/></g></svg>\
                 <svg style=display:none><g id=y><path class=a /></g><b>9</b></svg>";
-    let (mut updates, mut shortcuts) = (0, 0);
+    let (mut updates, mut shortcuts) = ([0; 2], [0; 2]);
     let shadowed = "<div class=a id=x><template shadowrootmode=open><p class=b>\
         <slot></slot></p><slot name=s class=a><i>f</i></slot><x-y part=q><template \
         shadowrootmode=open><b part=q class=a>1</b><slot></slot></template><slot></slot>\
@@ -665,13 +688,25 @@ fn updates_match_a_full_pass() {
                     _ => rule,
                 };
             }
-            css
+            css + MORE[rnd(MORE.len())]
         };
-        let css = sheet(6);
+        let texts = [6, 2, 2, 1].map(&mut sheet);
+        let parsed = texts
+            .each_ref()
+            .map(|css| Arc::new(ParsedSheet::new(css, &|u| u.into())));
+        // some of the document's sheets
+        let style = |c: &mut Cascade, on: &[usize]| {
+            c.clear_author_sheets();
+            for &i in on {
+                c.add_parsed(parsed[i].clone(), SheetSource::default());
+            }
+        };
+        let mut on = vec![0];
+        let mut css = texts[0].clone();
         let parts = [sheet(8), sheet(8), sheet(8)];
         let parts: Vec<_> = parts
             .iter()
-            .map(|css| Arc::new(ShadowSheet::new(css, &|u| u.into())))
+            .map(|css| Arc::new(ParsedSheet::new(css, &|u| u.into())))
             .collect();
         // which of them each shadow root has
         let style_shadows = |c: &mut Cascade, doc: &Document| {
@@ -685,7 +720,7 @@ fn updates_match_a_full_pass() {
         let mut doc = cs_html::parse_document(html, false);
         doc.quirks = rnd(2) == 0;
         let mut c = Cascade::new();
-        c.add_author_sheet(&css, &|u| u.into(), &ctx);
+        style(&mut c, &on);
         let size = |i: u32| ((i * 97 % 500) as f32, (i * 61 % 400) as f32);
         let sizes: HashMap<_, _> = (0..500).map(|i| (NodeId(i), size(i))).collect();
         c.set_container_sizes(sizes.clone());
@@ -746,18 +781,34 @@ fn updates_match_a_full_pass() {
                 }
             }
             let changes = doc.take_changes();
+            let sheets = usize::from(rnd(3) == 0);
+            if sheets == 1 {
+                match rnd(3) {
+                    0 if !on.is_empty() => drop(on.remove(rnd(on.len()))),
+                    _ => {
+                        let i = rnd(4);
+                        on.retain(|&o| o != i);
+                        on.insert(rnd(on.len() + 1), i);
+                    }
+                }
+                css = on
+                    .iter()
+                    .map(|&i| format!("/* {i} */ {}", texts[i]))
+                    .collect();
+                style(&mut c, &on);
+            }
             let mut fresh = Cascade::new();
-            fresh.add_author_sheet(&css, &|u| u.into(), &ctx);
+            style(&mut fresh, &on);
             fresh.set_container_sizes(sizes.clone());
             style_shadows(&mut fresh, &doc);
             style_shadows(&mut c, &doc);
             let mut want = fresh.compute(&doc, &ctx, &state);
-            updates += 1;
+            updates[sheets] += 1;
             let Ok(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
                 map = c.compute(&doc, &ctx, &state);
                 continue;
             };
-            shortcuts += 1;
+            shortcuts[sheets] += 1;
             want.containers.sort();
             map.containers.sort();
             assert_eq!(map.containers, want.containers, "{css} {changes:?}");
@@ -795,7 +846,43 @@ fn updates_match_a_full_pass() {
             );
         }
     }
-    assert!(shortcuts * 2 > updates, "{shortcuts} of {updates}");
+    let enough = shortcuts[0] * 2 > updates[0] && shortcuts[1] * 4 > updates[1];
+    assert!(enough, "{shortcuts:?} of {updates:?}");
+}
+
+/// Selectors that a change can't matter to cost it nothing.
+#[test]
+fn updates_touch_what_changed() {
+    let mut doc = cs_html::parse_document(
+        "<div class=z><section id=s><p>1<p>2</section><section><p>3</section></div>",
+        false,
+    );
+    let css = "[class^=q] p, .off :has(.n) p, .off p:not(:has(:active)) > b, :empty + p,\
+               [data-n='1'] p { color: red } .n { color: blue }";
+    let mut c = Cascade::new();
+    c.add_author_sheet(css, &|u| u.into(), &MediaContext::default());
+    let (ctx, state) = Default::default();
+    let mut map = c.compute(&doc, &ctx, &state);
+    doc.take_changes();
+    let s = doc.get_element_by_id("s").unwrap();
+    let mut styled = |doc: &mut Document| {
+        crate::stats::reset();
+        let changes = doc.take_changes();
+        c.update(doc, &ctx, &state, &mut map, &changes).unwrap();
+        crate::stats::elements_styled()
+    };
+    doc.set_attr(s, "class", "n");
+    doc.set_attr(s, "data-n", "2");
+    assert_eq!(styled(&mut doc), 3, "blue is inherited");
+    doc.set_attr(s, "class", "n m");
+    assert_eq!(styled(&mut doc), 1);
+    let b = doc.create_element("b", cs_dom::Namespace::Html, vec![]);
+    doc.append_child(s, b);
+    // the section, as its last child is another, and what is in it
+    let n = styled(&mut doc);
+    assert!(n <= 4, "{n}");
+    doc.set_attr(s, "data-n", "1");
+    assert_eq!(styled(&mut doc), 4);
 }
 
 #[test]
@@ -823,7 +910,7 @@ fn shadow_trees_are_scoped() {
         #part { color: red }";
     c.set_shadow_sheets(
         root,
-        vec![Arc::new(ShadowSheet::new(shadow, &|u| u.into()))],
+        vec![Arc::new(ParsedSheet::new(shadow, &|u| u.into()))],
     );
     let m = c.compute(&doc, &ctx, &ElementState::default());
     let id = |id: &str| {

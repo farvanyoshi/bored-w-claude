@@ -9,6 +9,8 @@ pub struct Args {
     pub protocol: Option<Protocol>,
     pub cell: Option<(u32, u32)>,
     pub dither: bool,
+    /// `--low-data` or `--no-low-data`; else low data over SSH.
+    pub low_data: Option<bool>,
     pub fps: u32,
     /// `--fps` was given (it then wins over the config file's `fps`).
     pub fps_given: bool,
@@ -45,12 +47,14 @@ cellsurf — a mouse-aware terminal web browser
 
 usage: cellsurf [OPTIONS] [URL]
 
-  --engine cef|native        page engine (default: cef if built in)
+  --engine cef|native        page engine (default: cef if installed, else native)
   --protocol kitty|sixel|iterm2|blocks
                              force the graphics protocol (default: detect;
                              Kitty is preferred when the terminal supports it)
   --cell WxH                 force the terminal cell size in pixels
   --no-dither                disable Sixel ordered dithering
+  --low-data, --no-low-data  send less, and no faster than the link takes it
+                             (default: on over SSH)
   --fps N                    maximum frames per second (default 30)
   --zoom F                   initial page zoom, 0.25 to 5 or 25 to 500 (%)
   --memory-limit MIB         native engine: heap a page may grow the browser to
@@ -61,8 +65,8 @@ usage: cellsurf [OPTIONS] [URL]
   --private                  private browsing: a throw-away profile, no
                              history, no saved tabs, no log
   --no-js                    don't run page JavaScript (native engine)
-  --install-chromium         download the Chromium engine now and exit (it is
-                             otherwise downloaded when it is first used)
+  --install-chromium         download the Chromium engine and exit (nothing else
+                             downloads it)
   --no-sandbox               run unconfined (only for pages you trust)
   --file-access              let pages opened from disk read the files next to them
                              (native engine; for developing one)
@@ -94,6 +98,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         protocol: None,
         cell: None,
         dither: true,
+        low_data: None,
         fps: 30,
         fps_given: false,
         zoom: None,
@@ -131,6 +136,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--cell" => a.cell = Some(pair(&val("--cell")?).ok_or("--cell expects WxH")?),
             "--no-dither" => a.dither = false,
+            "--low-data" => a.low_data = Some(true),
+            "--no-low-data" => a.low_data = Some(false),
             "--fps" => {
                 a.fps = val("--fps")?
                     .parse()

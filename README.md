@@ -52,15 +52,15 @@ cargo build --release
 ./target/release/cellsurf https://example.com
 ```
 
-**The Chromium engine is downloaded the first time it is used** (Linux x86-64
+**The Chromium engine is optional and downloaded only when you ask**, with
+`cellsurf --install-chromium` or when the installer asks (Linux x86-64
 333 MB, Linux arm64 431 MB, macOS about 140 MB; 362 MB on disk on Linux
-x86-64), from the CEF project's server, and
-used only if its SHA-256 is the one built into cellsurf. It goes to
-`~/.cellsurf/chromium`, or the directory `CELLSURF_CHROMIUM` names. An
-interrupted download continues the next time. `cellsurf --install-chromium`
-does it ahead of time; `cellsurf --engine native` never needs it. When
-Chromium can't be downloaded or loaded and you didn't ask for it with
-`--engine cef`, cellsurf starts with the native engine. On Linux, Chromium
+x86-64). It comes from the CEF project's server and is used only if its SHA-256
+is the one built into cellsurf. It goes to `~/.cellsurf/chromium`, or the
+directory `CELLSURF_CHROMIUM` names. An interrupted download continues the next
+time. With it, plain `cellsurf` uses Chromium; without it, the native engine.
+When Chromium can't be loaded and you didn't ask for it with `--engine cef`,
+cellsurf starts with the native engine. On Linux, Chromium
 needs some system libraries (NSS, ATK, libgbm, ALSA, CUPS…): if any is
 missing, cellsurf prints the command that installs them.
 
@@ -383,6 +383,7 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
+low_data = auto       # send less over a slow link: auto (on over SSH), on or off
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -390,7 +391,8 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [--file-access] [URL]
+         [--fps N] [--zoom F] [--low-data | --no-low-data] [--profile DIR | --temp-profile]
+         [--no-js] [--no-sandbox] [--file-access] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree

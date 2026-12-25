@@ -43,6 +43,31 @@ pub struct AttrSel {
     pub case_insensitive: bool,
 }
 
+impl AttrSel {
+    /// Does it match an element whose attribute of that name is `value`?
+    pub(crate) fn matches(&self, value: Option<&str>) -> bool {
+        let Some(v) = value else { return false };
+        let ci = self.case_insensitive || self.name == "type";
+        let (mut v, mut want) = (Cow::from(v), Cow::from(&self.value));
+        if ci && self.op != AttrOp::Exists {
+            v = v.to_ascii_lowercase().into();
+            want = want.to_ascii_lowercase().into();
+        }
+        let (v, want) = (&*v, &*want);
+        match self.op {
+            AttrOp::Exists => true,
+            AttrOp::Equals => v == want,
+            AttrOp::Includes => v.split_ascii_whitespace().any(|w| w == want),
+            AttrOp::DashMatch => v
+                .strip_prefix(want)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+            AttrOp::Prefix => !want.is_empty() && v.starts_with(want),
+            AttrOp::Suffix => !want.is_empty() && v.ends_with(want),
+            AttrOp::Substring => !want.is_empty() && v.contains(want),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,
@@ -1044,31 +1069,8 @@ pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &Elem
             return false;
         }
     }
-    for a in &c.attrs {
-        let Some(v) = e.attr(&a.name) else {
-            return false;
-        };
-        let ci = a.case_insensitive || a.name == "type";
-        let (mut v, mut want) = (Cow::from(v), Cow::from(&a.value));
-        if ci && a.op != AttrOp::Exists {
-            v = v.to_ascii_lowercase().into();
-            want = want.to_ascii_lowercase().into();
-        }
-        let (v, want) = (&*v, &*want);
-        let ok = match a.op {
-            AttrOp::Exists => true,
-            AttrOp::Equals => v == want,
-            AttrOp::Includes => v.split_ascii_whitespace().any(|w| w == want),
-            AttrOp::DashMatch => v
-                .strip_prefix(want)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
-            AttrOp::Prefix => !want.is_empty() && v.starts_with(want),
-            AttrOp::Suffix => !want.is_empty() && v.ends_with(want),
-            AttrOp::Substring => !want.is_empty() && v.contains(want),
-        };
-        if !ok {
-            return false;
-        }
+    if !c.attrs.iter().all(|a| a.matches(e.attr(&a.name))) {
+        return false;
     }
     for p in &c.pseudos {
         let ok = match p {

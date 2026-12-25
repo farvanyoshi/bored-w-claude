@@ -29,7 +29,7 @@ pub mod tokenizer;
 pub mod transform;
 pub mod values;
 
-pub use cascade::{Cascade, ShadowSheet, StyleMap};
+pub use cascade::{Cascade, ParsedSheet, StyleMap};
 pub use media::MediaContext;
 pub use selector::ElementState;
 pub use style::ComputedStyle;

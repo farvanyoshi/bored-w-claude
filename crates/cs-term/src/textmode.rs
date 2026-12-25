@@ -431,6 +431,7 @@ mod tests {
             moves: Moves::Lines,
             kitty_keeps_covered: false,
             kitty_placeholders: false,
+            low_data: false,
         }
     }
 

@@ -16,5 +16,6 @@
 | `hostile-memory.sh` | renders five pages that try to use up memory (F9 in VERIFICATION.md) headlessly under a 4 GiB address-space limit; each must exit 0 with an image. Run by CI after the tests; takes the binary path as its argument (default `target/release/cellsurf`) |
 | `gate.sh` | runs what CI runs (fmt, clippy `-D warnings`, workspace tests, docs, GC stress, test262 `--baseline`) and, with `--push BRANCH`, pushes only if all pass. `TEST262` names the test262 checkout (default `~/tc39/test262`) |
 | `package.sh` | packs a built cellsurf as a release archive (`package.sh TARGET OUTDIR`), for `.github/workflows/release.yml` |
-| `test-install.sh` | tests `install.sh` against the archive in a directory, without the network: install, upgrade, private-repository fallback, tampered and missing checksums |
+| `test-install.sh` | tests `install.sh` against the archive in a directory, without the network: install, upgrade, private-repository fallback, the Chromium choice, tampered and missing checksums |
+| `on-tty.py` | runs a command with a terminal (or none) and types one line, for `test-install.sh` |
 | `sites.py` | loads the 25 popular sites of `sites.tsv` headlessly in either engine and reports which are usable, with screenshots and page text in `target/sites/`. Live network, so it is not part of the gate or CI |

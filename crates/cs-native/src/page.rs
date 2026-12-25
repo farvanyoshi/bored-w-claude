@@ -14,7 +14,7 @@ use cs_block::Kind;
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::{BgImage, Content, ContentItem};
-use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
+use cs_css::{Cascade, ElementState, MediaContext, ParsedSheet, StyleMap};
 use cs_dom::{Changes, Document, Namespace, NodeId, Point, ROOT};
 use cs_font::ttf::Font;
 use cs_font::FontDb;
@@ -59,7 +59,9 @@ pub(crate) enum Res {
 pub(crate) struct Sheet {
     /// Base URL for the sheet's relative references.
     pub base: Url,
-    pub css: Option<String>,
+    pub css: Option<Arc<str>>,
+    /// `css`, parsed when it was first needed.
+    parsed: Option<Parsed>,
     /// `media` attribute / `@import` media list, as `@media` prelude text.
     pub media: Option<String>,
     pub pending: bool,
@@ -70,7 +72,7 @@ pub(crate) struct Sheet {
     /// The `<style>`/`<link>` element (None for `@import`ed sheets).
     pub node: Option<NodeId>,
     /// Inline text or link URL, to notice changes.
-    pub source: String,
+    pub source: Arc<str>,
     /// Replaced or removed from the document.
     pub disabled: bool,
     /// The shadow root it styles; `None`: the document.
@@ -78,6 +80,41 @@ pub(crate) struct Sheet {
     /// A shadow tree's `<link>` to a sheet that was fetched before: the
     /// one with the text.
     pub alias: Option<usize>,
+}
+
+/// A style sheet of the document, parsed.
+struct Parsed {
+    rules: Arc<ParsedSheet>,
+    hover: bool,
+    /// Its `@font-face` rules for `media`.
+    fonts: Vec<webfont::Rule>,
+    media: MediaContext,
+}
+
+impl Parsed {
+    /// `old`, if there is any, for `media`; or `css`, parsed.
+    fn of(old: Option<Parsed>, css: &str, base: &Url, media: &MediaContext) -> Parsed {
+        let (rules, hover) = match old {
+            Some(p) if p.media == *media => return p,
+            Some(p) => (p.rules, p.hover),
+            None => {
+                let resolve = |u: &str| match base.join(u) {
+                    Ok(x) => x.to_string(),
+                    Err(_) => u.to_string(),
+                };
+                let rules = Arc::new(ParsedSheet::new(css, &resolve));
+                (rules, css.contains(":hover"))
+            }
+        };
+        let mut fonts = Vec::new();
+        webfont::collect(css, base, media, &mut fonts);
+        Parsed {
+            rules,
+            hover,
+            fonts,
+            media: *media,
+        }
+    }
 }
 
 /// `document.readyState`.
@@ -999,7 +1036,7 @@ impl Page {
                         let s = &self.sheets[i];
                         s.root == root
                             && s.media.as_deref() == self.doc.attr(n, "media")
-                            && one.and_then(|t| self.doc.text(t)) == Some(&s.source)
+                            && one.and_then(|t| self.doc.text(t)) == Some(&*s.source)
                     });
                     if unchanged {
                         continue;
@@ -1011,7 +1048,7 @@ impl Page {
                     let media = self.doc.attr(n, "media").map(str::to_string);
                     match old {
                         Some(i)
-                            if self.sheets[i].source == css
+                            if *self.sheets[i].source == *css
                                 && self.sheets[i].media == media
                                 && self.sheets[i].root == root => {}
                         old => {
@@ -1020,9 +1057,11 @@ impl Page {
                                 shadow_changed |= self.sheets[i].root.is_some();
                                 changed |= self.sheets[i].root.is_none();
                             }
+                            let css: Arc<str> = css.into();
                             self.sheets.push(Sheet {
                                 base: self.base.clone(),
                                 css: Some(css.clone()),
+                                parsed: None,
                                 media,
                                 pending: false,
                                 imports: Vec::new(),
@@ -1073,7 +1112,7 @@ impl Page {
                     let root = self.doc.containing_shadow_root(n);
                     match by_node.get(&n).copied() {
                         Some(i)
-                            if self.sheets[i].source == key
+                            if *self.sheets[i].source == *key
                                 && self.sheets[i].media == media
                                 && self.sheets[i].root == root => {}
                         old => {
@@ -1088,7 +1127,7 @@ impl Page {
                                 self.sheets.iter().position(|s| {
                                     s.alias.is_none()
                                         && !s.pending
-                                        && s.source == key
+                                        && *s.source == *key
                                         && s.css.is_some()
                                 })
                             });
@@ -1099,13 +1138,14 @@ impl Page {
                             self.sheets.push(Sheet {
                                 base: u.clone(),
                                 css: None,
+                                parsed: None,
                                 media,
                                 pending: true,
                                 imports: Vec::new(),
                                 is_import: false,
                                 layer: Vec::new(),
                                 node: Some(n),
-                                source: key,
+                                source: key.into(),
                                 disabled: false,
                                 root,
                                 alias,
@@ -1163,7 +1203,6 @@ impl Page {
         self.shadow_styles.dirty |= shadow_changed;
         if changed {
             self.sheets_dirty = true;
-            self.style_dirty = true;
         }
     }
 
@@ -1277,13 +1316,14 @@ impl Page {
             self.sheets.push(Sheet {
                 base: u.clone(),
                 css: None,
+                parsed: None,
                 media,
                 pending: true,
                 imports: Vec::new(),
                 is_import: true,
                 layer: path,
                 node: None,
-                source: String::new(),
+                source: "".into(),
                 disabled: false,
                 root: self.sheets[i].root,
                 alias: None,
@@ -1375,7 +1415,8 @@ impl Page {
                     if let Some(n) = s.node.filter(|&n| !s.is_import && self.doc.is(n, "link")) {
                         self.link_events.push((n, css.is_some()));
                     }
-                    s.css = css;
+                    s.css = css.map(Arc::from);
+                    s.parsed = None;
                     s.pending = false;
                     shadow = s.root.is_some();
                 }
@@ -1384,7 +1425,6 @@ impl Page {
                     self.shadow_styles.dirty = true;
                 } else {
                     self.sheets_dirty = true;
-                    self.style_dirty = true;
                 }
             }
             Res::Preload(n) => {
@@ -1646,43 +1686,31 @@ impl Page {
         let mut hover = false;
         let mut font_rules = Vec::new();
         for &(i, leading_layers_only) in order {
-            let s = &self.sheets[i];
+            let s = &mut self.sheets[i];
             let Some(css) = &s.css else { continue };
             if s.root.is_some() || !media_matches(&s.media, media) {
                 continue;
             }
-            hover |= css.contains(":hover");
-            let base = s.base.clone();
+            let parsed = Parsed::of(s.parsed.take(), css, &s.base, media);
+            let parsed = s.parsed.insert(parsed);
+            hover |= parsed.hover;
             if !leading_layers_only {
-                webfont::collect(css, &base, media, &mut font_rules);
+                font_rules.extend(parsed.fonts.iter().cloned());
             }
             let source = SheetSource {
                 layer: s.layer.clone(),
                 scope_root: s.node.and_then(|n| self.doc.parent(n)),
                 leading_layers_only,
             };
-            self.cascade.add_sheet(
-                css,
-                &|u: &str| {
-                    base.join(u)
-                        .map(|x| x.to_string())
-                        .unwrap_or_else(|_| u.to_string())
-                },
-                media,
-                source,
-            );
+            self.cascade.add_parsed(parsed.rules.clone(), source);
         }
         // `document.adoptedStyleSheets` come after the document's own
         for css in self.adopted(ROOT).to_vec() {
-            hover |= css.contains(":hover");
-            let base = self.base.clone();
-            webfont::collect(&css, &base, media, &mut font_rules);
-            let resolve = |u: &str| match base.join(u) {
-                Ok(x) => x.to_string(),
-                Err(_) => u.to_string(),
-            };
+            let parsed = Parsed::of(None, &css, &self.base, media);
+            hover |= parsed.hover;
+            font_rules.extend(parsed.fonts);
             self.cascade
-                .add_sheet(&css, &resolve, media, SheetSource::default());
+                .add_parsed(parsed.rules, SheetSource::default());
         }
         self.has_hover_rules = hover;
         self.fonts.set_rules(font_rules);
@@ -1692,7 +1720,7 @@ impl Page {
     pub fn restyle(&mut self, state: &ElementState, media: &MediaContext, fetcher: &Fetcher) {
         let start = Instant::now();
         let nodes = self.doc.nodes.len();
-        let mut all = self.style_dirty || self.sheets_dirty;
+        let mut all = self.style_dirty;
         if self.sheets_dirty || self.shadow_styles.dirty {
             let order = self.sheet_order();
             if self.sheets_dirty {

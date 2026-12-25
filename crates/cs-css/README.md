@@ -28,9 +28,12 @@ other way round for `!important`. Children inherit along the flat tree.
 document's list of changes and the names the sheets' selectors use, only the
 elements a change can reach are styled. A change that a `:has()` looks for
 asks it again of the elements around, and the answers of those that reach
-further than their element are remembered. A random test compares it with a
-full pass. It returns `None` where a full pass is needed (container queries,
-`rem` after a root font change, conditional sheets).
+further than their element are remembered. When a sheet comes or goes, only
+the elements that match its rules or use its `@keyframes` are styled; sheets
+are parsed once (`ParsedSheet`). A random test compares it with a full pass.
+It fails where a full pass is needed (a container that changed, `rem` after a
+root font change, sheets with `@scope`, other `@property` rules or another
+order).
 
 **Quirks mode** (`src/quirks.rs`, when `Document::quirks`): tables do not
 inherit the font or alignment, lengths may lack a unit and colours their

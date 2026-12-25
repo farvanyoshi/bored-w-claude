@@ -590,6 +590,24 @@ pub struct WidthKw {
     pub max: Option<SizeKw>,
 }
 
+/// The custom properties of an element, most often shared with its parent.
+#[derive(Clone, Debug, Default)]
+pub struct Customs(pub Arc<HashMap<String, Vec<Cv>>>);
+
+impl std::ops::Deref for Customs {
+    type Target = HashMap<String, Vec<Cv>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq for Customs {
+    // (an `Arc` compares what it holds even with itself)
+    fn eq(&self, other: &Customs) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
 /// Values of all supported properties for one element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -776,7 +794,7 @@ pub struct ComputedStyle {
     pub marker_start: Option<Arc<str>>,
     pub marker_mid: Option<Arc<str>>,
     pub marker_end: Option<Arc<str>>,
-    pub custom: Arc<HashMap<String, Vec<Cv>>>,
+    pub custom: Customs,
 }
 
 impl Default for ComputedStyle {
@@ -925,7 +943,7 @@ impl Default for ComputedStyle {
             marker_start: None,
             marker_mid: None,
             marker_end: None,
-            custom: Arc::new(HashMap::new()),
+            custom: Customs::default(),
         }
     }
 }

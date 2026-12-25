@@ -25,7 +25,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/import.rs` | `:import`: bookmarks from another browser |
 | `src/shell/view.rs` | images or text mode: which renderer draws the page (`:protocol blocks` is text mode). The config key `colors = full\|256\|16` overrides the detected number of colours |
 | `src/demo.rs` | `--demo`: terminal self-test without an engine |
-| `src/chromium.rs` | gets Chromium ready: downloads it before the first page, or in the background while browsing |
+| `src/chromium.rs` | loads Chromium, and downloads it for `--install-chromium` |
 | `tests/e2e/dialogs.rs` | the questions to the user, each in both engines |
 | `tests/e2e/sessions.rs` | restored tabs, private tabs, settings, search, import |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
