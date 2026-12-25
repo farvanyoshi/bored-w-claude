@@ -470,12 +470,16 @@ fn sample_entry(d: &[u8], video: bool) -> Result<Option<Track>> {
         let codec = match &kind {
             b"vp08" => Codec::Vp8,
             b"vp09" => Codec::Vp9,
-            b"av01" => Codec::Other("AV1".into()),
+            b"av01" => Codec::Av1,
             b"avc1" | b"avc2" | b"avc3" | b"avc4" => Codec::Other("H.264".into()),
             b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => Codec::Other("H.265".into()),
             b"encv" => Codec::Other("copy-protected video".into()),
             k => Codec::Other(String::from_utf8_lossy(k).into_owned()),
         };
+        if codec == Codec::Av1 {
+            b.skip(50)?;
+            extra = find(b.data, b"av1C").unwrap_or(&[]).to_vec();
+        }
         (Kind::Video { width, height }, codec)
     } else {
         let version = b.be16()?;

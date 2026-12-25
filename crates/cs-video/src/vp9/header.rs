@@ -1,6 +1,6 @@
 //! Frame headers: the plain bits at the start of a frame.
 
-use super::super::{check_size, Matrix};
+use crate::{check_size, Matrix};
 use crate::{Error, Result};
 
 struct Bits<'a> {

@@ -1,0 +1,12 @@
+[package]
+name = "cs-video"
+description = "From-scratch video codecs: VP8, VP9 and AV1 decoders, a VP8 encoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-codec.workspace = true
+
+[lints]
+workspace = true

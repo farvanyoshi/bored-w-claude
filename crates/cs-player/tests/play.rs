@@ -171,11 +171,13 @@ impl Test {
     }
 }
 
-const CLIPS: [&str; 4] = [
+const CLIPS: [&str; 6] = [
     "clip-vp8.webm",
     "clip-vp9.webm",
     "clip-vp9.mp4",
     "clip-vp9-frag.mp4",
+    "clip-av1.webm",
+    "clip-av1-frag.mp4",
 ];
 
 fn loudness(pcm: &[f32]) -> f32 {
@@ -226,7 +228,8 @@ fn without_sound_the_clock_leads() {
 
 #[test]
 fn seeking_finds_the_picture() {
-    for (name, late) in CLIPS.into_iter().zip([0.003, 0.0, 0.007, 0.007]) {
+    let late = [0.003, 0.0, 0.007, 0.007, 0.0, 0.007];
+    for (name, late) in CLIPS.into_iter().zip(late) {
         let mut t = test(Server::new(file(name)));
         t.play_out();
         let all = std::mem::take(&mut t.shown);

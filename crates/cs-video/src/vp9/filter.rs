@@ -1,9 +1,9 @@
 //! The loop filter: smooths the edges of blocks and transforms, more
 //! widely the larger the transform.
 
-use super::super::edge::{self, Limits};
-use super::super::Frame;
 use super::block::{shifts, Cell};
+use crate::edge::{self, Limits};
+use crate::Frame;
 
 /// How wide to filter an edge.
 #[derive(Clone, Copy)]

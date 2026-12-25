@@ -112,6 +112,7 @@ impl<'a> Decoder<'a> {
         b.unwrap_or(0) as u32
     }
 
+    #[inline(never)]
     fn normalize(&mut self) {
         while self.rng <= BOTTOM {
             self.total += 8;
@@ -124,6 +125,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// A symbol from an inverse cumulative table that ends in 0.
+    #[inline(never)]
     pub fn icdf(&mut self, table: &[u8], ftb: u32) -> i32 {
         let r = self.rng >> ftb;
         let mut s = self.rng;
@@ -141,6 +143,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    #[inline(never)]
     fn update(&mut self, fl: u32, fh: u32, ft: u32) {
         let s = self.ext.wrapping_mul(ft - fh);
         self.val = self.val.wrapping_sub(s);
@@ -153,6 +156,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// An energy change, Laplace distributed.
+    #[inline(never)]
     pub fn laplace(&mut self, fs: u32, decay: u32) -> i32 {
         self.ext = self.rng >> 15;
         let fm = 32768 - (self.val / self.ext + 1).min(32768);
@@ -203,6 +207,7 @@ impl Coder for Decoder<'_> {
     fn range(&mut self, fl: u32, fh: u32, ft: u32) {
         self.update(fl, fh, ft);
     }
+    #[inline(never)]
     fn bit_logp(&mut self, _: bool, logp: u32) -> bool {
         let s = self.rng >> logp;
         let bit = self.val < s;
@@ -215,6 +220,7 @@ impl Coder for Decoder<'_> {
         self.normalize();
         bit
     }
+    #[inline(never)]
     fn bits(&mut self, _: u32, n: u32) -> u32 {
         if self.window_bits < n {
             while self.window_bits <= 24 {
@@ -301,6 +307,7 @@ impl Encoder {
         self.rem = Some(c as u8);
     }
 
+    #[inline(never)]
     fn normalize(&mut self) {
         while self.rng <= BOTTOM {
             self.carry(self.val >> 23);
@@ -311,6 +318,7 @@ impl Encoder {
     }
 
     /// Symbol `s` of an inverse cumulative table that ends in 0.
+    #[inline(never)]
     pub fn icdf(&mut self, s: usize, table: &[u8], ftb: u32) {
         let r = self.rng >> ftb;
         if s > 0 {
@@ -324,6 +332,7 @@ impl Encoder {
 
     /// An energy change, Laplace distributed. Returns the one that was
     /// written, which is smaller if there is no code for it.
+    #[inline(never)]
     pub fn laplace(&mut self, value: i32, fs: u32, decay: u32) -> i32 {
         let (negative, size) = (value < 0, value.unsigned_abs());
         let (mut fl, mut fs, mut value) = (0, fs, value);
@@ -409,6 +418,7 @@ impl Coder for Encoder {
         }
         self.normalize();
     }
+    #[inline(never)]
     fn bit_logp(&mut self, bit: bool, logp: u32) -> bool {
         let s = self.rng >> logp;
         if bit {
@@ -420,6 +430,7 @@ impl Coder for Encoder {
         self.normalize();
         bit
     }
+    #[inline(never)]
     fn bits(&mut self, value: u32, n: u32) -> u32 {
         while self.window_bits + n > 32 {
             self.put_end();

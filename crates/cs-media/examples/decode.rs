@@ -80,10 +80,10 @@ fn main() {
 /// An IVF file, the format of the libvpx test vectors. Prints the size of
 /// every picture, as those can change.
 fn ivf(data: &[u8]) {
-    let mut dec = video::for_codec(if data[8..12] == *b"VP90" {
-        Codec::Vp9
-    } else {
-        Codec::Vp8
+    let mut dec = video::for_codec(match &data[8..12] {
+        b"AV01" => Codec::Av1,
+        b"VP90" => Codec::Vp9,
+        _ => Codec::Vp8,
     })
     .expect("decoder");
     let mut out = std::io::stdout().lock();
