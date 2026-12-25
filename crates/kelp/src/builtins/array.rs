@@ -487,22 +487,55 @@ fn search_array(
     skip_holes: bool,
     eq: fn(&Value, &Value) -> bool,
 ) -> Result<Option<usize>, Value> {
+    let num_nan = matches!(x, Value::Num(v) if v.is_nan());
+    let num_eq = match x {
+        Value::Num(v) => Some(*v),
+        _ => None,
+    };
     while i < n {
         let hit = match &vm.heap.get(a).kind {
             Kind::Array(el) if i < el.len() => {
                 let end = n.min(el.len()).min(i + 1024);
                 let mut j = i;
                 let mut found = None;
-                while j < end {
-                    let v = &el[j];
-                    if matches!(v, Value::Empty) {
-                        break;
+                if let Some(needle) = num_eq {
+                    if num_nan {
+                        while j < end {
+                            match el[j] {
+                                Value::Empty => break,
+                                Value::Num(v) if v.is_nan() && eq(&el[j], x) => {
+                                    found = Some(j);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                    } else {
+                        while j < end {
+                            match el[j] {
+                                Value::Empty => break,
+                                Value::Num(v) if v == needle => {
+                                    found = Some(j);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                            j += 1;
+                        }
                     }
-                    if eq(v, x) {
-                        found = Some(j);
-                        break;
+                } else {
+                    while j < end {
+                        let v = &el[j];
+                        if matches!(v, Value::Empty) {
+                            break;
+                        }
+                        if eq(v, x) {
+                            found = Some(j);
+                            break;
+                        }
+                        j += 1;
                     }
-                    j += 1;
                 }
                 let scanned = j - i + usize::from(found.is_some());
                 Some((found, scanned, j, j < end))
@@ -1014,6 +1047,91 @@ fn to_sorted(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Obj(vm.new_array(vals)))
 }
 
+fn check_callable(vm: &mut Vm, cb: &Value) -> Result<(), Value> {
+    if !vm.is_callable(cb) {
+        let d = vm.describe(cb);
+        return vm.type_error(format!("{d} is not a function"));
+    }
+    Ok(())
+}
+
+fn for_each(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let a = o.as_obj().unwrap();
+    let len = vm.length_of(&o)?;
+    let cb = c.arg(0);
+    check_callable(vm, &cb)?;
+    let this_arg = c.arg(1);
+    for k in 0..len {
+        vm.tick()?;
+        if let Some(v) = elem_if_present(vm, &o, a, k)? {
+            let args = [v, Value::Num(k as f64), o.clone()];
+            vm.call(&cb, this_arg.clone(), &args)?;
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+fn map(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let a = o.as_obj().unwrap();
+    let len = vm.length_of(&o)?;
+    let cb = c.arg(0);
+    check_callable(vm, &cb)?;
+    let this_arg = c.arg(1);
+    let target = species(vm, &o, len)?;
+    let to = target.as_obj().unwrap();
+    for k in 0..len {
+        vm.tick()?;
+        if let Some(v) = elem_if_present(vm, &o, a, k)? {
+            let args = [v, Value::Num(k as f64), o.clone()];
+            let r = vm.call(&cb, this_arg.clone(), &args)?;
+            if fast(vm, &target).is_some() {
+                if let Kind::Array(el) = &mut vm.heap.get_mut(to).kind {
+                    if k < el.len() {
+                        el[k] = r;
+                        continue;
+                    }
+                }
+            }
+            cdp(vm, &target, k, r)?;
+        }
+    }
+    Ok(target)
+}
+
+fn filter(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let a = o.as_obj().unwrap();
+    let len = vm.length_of(&o)?;
+    let cb = c.arg(0);
+    check_callable(vm, &cb)?;
+    let this_arg = c.arg(1);
+    let target = species(vm, &o, 0)?;
+    let to = target.as_obj().unwrap();
+    let mut pos = 0;
+    for k in 0..len {
+        vm.tick()?;
+        if let Some(v) = elem_if_present(vm, &o, a, k)? {
+            let args = [v.clone(), Value::Num(k as f64), o.clone()];
+            if truthy(&vm.call(&cb, this_arg.clone(), &args)?) {
+                if fast(vm, &target).is_some() {
+                    if let Kind::Array(el) = &mut vm.heap.get_mut(to).kind {
+                        if pos == el.len() {
+                            el.push(v);
+                            pos += 1;
+                            continue;
+                        }
+                    }
+                }
+                cdp(vm, &target, pos, v)?;
+                pos += 1;
+            }
+        }
+    }
+    Ok(target)
+}
+
 pub fn install(vm: &mut Vm) {
     let ap = vm.realm.array_proto;
     let ctor = vm.make_ctor("Array", 1, array_ctor, ap);
@@ -1034,6 +1152,9 @@ pub fn install(vm: &mut Vm) {
     vm.method(ap, "indexOf", 1, index_of);
     vm.method(ap, "lastIndexOf", 1, last_index_of);
     vm.method(ap, "includes", 1, includes);
+    vm.method(ap, "forEach", 1, for_each);
+    vm.method(ap, "map", 1, map);
+    vm.method(ap, "filter", 1, filter);
     vm.method(ap, "reduce", 1, reduce);
     vm.method(ap, "reduceRight", 1, reduce_right);
     vm.method(ap, "sort", 1, sort);
