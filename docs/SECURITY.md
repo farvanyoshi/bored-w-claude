@@ -69,6 +69,9 @@ terminal emulator, and a hostile certificate authority.
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the
   user can refuse all further ones.
+- **The reader view works inside the page** (`cellsurf/src/shell/reader.js`),
+  with the page's rights and under its address. The shell gets one word back,
+  which only picks a message for the status line.
 - **A page can ask, but not answer** (`cellsurf/src/shell/dialogs.rs`,
   `cs-native/src/tab/asking.rs`): questions are drawn outside the page and
   name the origin that asks. Permissions need https and are refused in frames

@@ -54,6 +54,8 @@ const MAX_COPY: usize = 1 << 20;
 /// through the terminal and may start a program.
 const COPY_PAUSE: Duration = Duration::from_millis(500);
 
+const READER: &str = include_str!("reader.js");
+
 const ZOOM_STEPS: &[f32] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
 ];
@@ -98,6 +100,8 @@ struct TabEntry {
     asked: Rc<RefCell<Asked>>,
     /// What the user let sites use, or not, until the tab leaves the site.
     answers: Vec<(String, Permission, bool)>,
+    /// The script that switches the reader view, until it answers.
+    reader: Option<u64>,
 }
 
 impl TabEntry {
@@ -121,6 +125,7 @@ impl TabEntry {
             asleep: false,
             asked: Rc::default(),
             answers: Vec::new(),
+            reader: None,
         }
     }
 
@@ -163,6 +168,7 @@ enum MenuAction {
     Open(String),
     CopyText(String),
     BookmarkPage,
+    Reader,
     OtherEngine,
     ViewSource,
     /// Of the list that the menu shows.
@@ -961,6 +967,12 @@ impl Shell {
                     self.overlay_dirty = true;
                 }
             }
+            TabEvent::JsResult { id, result } if self.tabs[i].reader == Some(id) => {
+                self.tabs[i].reader = None;
+                if active {
+                    self.reader_answer(result);
+                }
+            }
             TabEvent::JsResult { result, .. } => {
                 match result {
                     Ok(v) => self.tabs[i].log(LogLevel::Debug, format!("← {v}")),
@@ -1236,6 +1248,24 @@ impl Shell {
     fn scroll_pages(&mut self, pages: f32) {
         let n = self.page_notches(pages.abs());
         self.scroll(0, if pages < 0.0 { -n } else { n })
+    }
+
+    /// Show only the page's article, or the page again.
+    fn toggle_reader(&mut self) {
+        let t = self.tab();
+        t.reader = Some(t.tab.eval_js(READER));
+    }
+
+    /// (The page may have made this up. It says nothing about the browser.)
+    fn reader_answer(&mut self, answer: Result<String, String>) {
+        match answer.as_deref().map(|a| a.trim_matches(['"', '\''])) {
+            Ok("open") => self.flash("reader view: once more for the whole page"),
+            Ok("closed") => self.flash("the whole page"),
+            Ok(_) => self.flash("no article found on this page"),
+            Err(_) => {
+                self.flash_error("the reader view needs scripts, which are off or failed here")
+            }
+        }
     }
 
     fn go_up(&mut self) {
@@ -1566,6 +1596,7 @@ impl Shell {
                 self.tab().tab.navigate(&h);
             }
             "parent" => self.go_up(),
+            "reader" => self.toggle_reader(),
             "hint" => self.start_hints(false),
             "hint-tab" => self.start_hints(true),
             "next-tab" => self.next_tab(1),
@@ -1939,6 +1970,7 @@ impl Shell {
             }
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
+            MenuAction::Reader => self.toggle_reader(),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
             MenuAction::ViewSource => {
                 let u = format!("view-source:{}", self.tab().url);
@@ -1997,6 +2029,7 @@ impl Shell {
             MenuAction::CopyText(t.url.clone()),
         ));
         items.push(("Bookmark this page".into(), MenuAction::BookmarkPage));
+        items.push(("Reader view on or off".into(), MenuAction::Reader));
         items.push(("View page source".into(), MenuAction::ViewSource));
         let other = if t.tab.engine_name() == "cef" {
             "native"
@@ -2943,12 +2976,13 @@ NORMAL mode (:keys lists the keys in force, yours too)
   B / b            bookmark page / bookmarks       y  copy selection or URL
   v                select with the keys: move with h j k l w b 0 $ g G,
                    v or Space starts, y copies, Esc leaves
+  gr               reader view: the article only (again: the page)
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab
   :                command (open, tabopen, private, normal, engine, zoom,
                    protocol, js, permissions, block, settings, set,
-                   keys, bind, restore, import, q)
+                   reader, keys, bind, restore, import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

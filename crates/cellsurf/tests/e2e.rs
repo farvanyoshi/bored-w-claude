@@ -42,6 +42,8 @@ mod dialogs;
 mod keys;
 #[path = "e2e/media.rs"]
 mod media;
+#[path = "e2e/reader.rs"]
+mod reader;
 #[path = "e2e/sessions.rs"]
 mod sessions;
 
