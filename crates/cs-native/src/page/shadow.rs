@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cs_css::{MediaContext, ShadowSheet};
+use cs_css::{MediaContext, ParsedSheet};
 use cs_dom::{NodeId, ROOT};
 
 use super::{media_matches, Page};
@@ -19,7 +19,7 @@ pub(crate) struct ShadowStyles {
     adopted: HashMap<NodeId, Vec<Arc<str>>>,
     /// Parsed sheets by text and base URL, so that the instances of a
     /// component share them.
-    parsed: HashMap<(Arc<str>, String), Arc<ShadowSheet>>,
+    parsed: HashMap<(Arc<str>, String), Arc<ParsedSheet>>,
     /// The roots that have sheets in the cascade.
     styled: Vec<NodeId>,
     /// A shadow tree's sheets changed.
@@ -53,7 +53,6 @@ impl Page {
         }
         if root == ROOT {
             self.sheets_dirty = true;
-            self.style_dirty = true;
         } else {
             self.shadow_styles.dirty = true;
         }
@@ -83,7 +82,7 @@ impl Page {
                 continue;
             }
             let list = trees.entry(root).or_default();
-            list.push((Arc::from(css.as_str()), s.base.to_string()));
+            list.push((css.clone(), s.base.to_string()));
         }
         let base = self.base.to_string();
         for (&root, sheets) in &self.shadow_styles.adopted {
@@ -107,7 +106,7 @@ impl Page {
                             Some(Ok(x)) => x.to_string(),
                             _ => u.to_string(),
                         };
-                        Arc::new(ShadowSheet::new(&key.0, &resolve))
+                        Arc::new(ParsedSheet::new(&key.0, &resolve))
                     });
                     hover |= key.0.contains(":hover");
                     used.insert(key, parsed.clone());

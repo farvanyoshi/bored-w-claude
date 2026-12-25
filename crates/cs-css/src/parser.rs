@@ -2,8 +2,9 @@
 //! declaration lists. Also handles CSS nesting (nested style rules inside
 //! a declaration block) by flattening them with `&` substitution.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use crate::cascade::RuleSelector;
 use crate::tokenizer::{tokenize, Token};
 
 /// A component value: a token, a function with its arguments, or a
@@ -39,11 +40,24 @@ pub struct Declaration {
     pub important: bool,
 }
 
+/// The selectors of a style rule, once they were needed: rules that are
+/// compiled again share them.
+#[derive(Clone, Debug, Default)]
+pub struct ParsedOnce(pub(crate) OnceLock<Arc<[RuleSelector]>>);
+
+impl PartialEq for ParsedOnce {
+    // (they follow from the prelude)
+    fn eq(&self, _: &ParsedOnce) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rule {
     Style {
         prelude: Vec<Cv>,
-        decls: Vec<Declaration>,
+        decls: Arc<Vec<Declaration>>,
+        selectors: ParsedOnce,
     },
     Media {
         query: Vec<Cv>,
@@ -219,7 +233,8 @@ fn parse_rule_list(cvs: &[Cv], top: bool) -> Vec<Rule> {
                     let (decls, nested) = parse_block_contents(b);
                     rules.push(Rule::Style {
                         prelude: trim(prelude.clone()),
-                        decls,
+                        decls: Arc::new(decls),
+                        selectors: ParsedOnce::default(),
                     });
                     for n in nested {
                         rules.extend(flatten_nested(&prelude, n));
@@ -327,7 +342,7 @@ fn keyframes(prelude: &[Cv], b: &[Cv]) -> Option<Keyframes> {
     };
     let mut frames = Vec::new();
     for rule in parse_rule_list(b, false) {
-        let Rule::Style { prelude, decls } = rule else {
+        let Rule::Style { prelude, decls, .. } = rule else {
             continue;
         };
         let offsets: Option<Vec<f32>> = split_commas(&prelude)
@@ -342,7 +357,8 @@ fn keyframes(prelude: &[Cv], b: &[Cv]) -> Option<Keyframes> {
             })
             .collect();
         // an invalid selector drops the frame, `!important` the declaration
-        let decls: Vec<Declaration> = decls.into_iter().filter(|d| !d.important).collect();
+        let mut decls = Arc::unwrap_or_clone(decls);
+        decls.retain(|d| !d.important);
         let decls = Arc::new(decls);
         for o in offsets.unwrap_or_default() {
             frames.push((o, decls.clone()));
@@ -501,7 +517,9 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                     // a declaration after a nested rule stays after it
                     match nested.last_mut() {
                         None => decls.push(d),
-                        Some(Rule::Style { prelude, decls }) if is_amp(prelude) => decls.push(d),
+                        Some(Rule::Style { prelude, decls, .. }) if is_amp(prelude) => {
+                            Arc::make_mut(decls).push(d);
+                        }
                         Some(_) => nested.push(amp_rule(vec![d])),
                     }
                 }
@@ -535,7 +553,8 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                     let pre = trim(prelude);
                     nested.push(Rule::Style {
                         prelude: pre.clone(),
-                        decls: d,
+                        decls: Arc::new(d),
+                        selectors: ParsedOnce::default(),
                     });
                     for r in n {
                         nested.extend(flatten_nested(&pre, r));
@@ -551,7 +570,8 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
 fn amp_rule(decls: Vec<Declaration>) -> Rule {
     Rule::Style {
         prelude: vec![Cv::Tok(Token::Delim('&'))],
-        decls,
+        decls: Arc::new(decls),
+        selectors: ParsedOnce::default(),
     }
 }
 
@@ -578,11 +598,12 @@ fn looks_like_nested_rule(cvs: &[Cv]) -> bool {
 fn flatten_nested(parent: &[Cv], rule: Rule) -> Vec<Rule> {
     match rule {
         // the parent's own elements (pseudo-elements too)
-        Rule::Style { prelude, decls } if is_amp(&prelude) => vec![Rule::Style {
+        Rule::Style { prelude, decls, .. } if is_amp(&prelude) => vec![Rule::Style {
             prelude: trim(parent.to_vec()),
             decls,
+            selectors: ParsedOnce::default(),
         }],
-        Rule::Style { prelude, decls } => {
+        Rule::Style { prelude, decls, .. } => {
             let parent = trim(parent.to_vec());
             let parent_is = vec![Cv::Tok(Token::Colon), Cv::Func("is".into(), parent.clone())];
             let mut out = Vec::new();
@@ -603,6 +624,7 @@ fn flatten_nested(parent: &[Cv], rule: Rule) -> Vec<Rule> {
             vec![Rule::Style {
                 prelude: out,
                 decls,
+                selectors: ParsedOnce::default(),
             }]
         }
         Rule::Media { query, rules } => vec![Rule::Media {
