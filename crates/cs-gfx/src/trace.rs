@@ -10,7 +10,7 @@ use crate::{Canvas, Color, RectF};
 const TILE: i32 = 32;
 /// Rectangles that [`Trace::changes`] gives at most.
 const MAX_RECTS: usize = 4;
-/// Layers with more pixels than this are not drawn only to compare them.
+/// Areas with more pixels than this are not drawn only to compare them.
 const MAX_LAYER: usize = 64 << 10;
 
 /// A checksum of drawing operations.
@@ -56,11 +56,14 @@ impl Key {
 }
 
 /// The checksum of everything drawn on each tile, in order.
+#[derive(Clone)]
 pub struct Trace {
     width: u32,
     height: u32,
     cols: i32,
     tiles: Vec<u64>,
+    /// Areas to paint wholly or not at all (see [`Canvas::note_backdrop`]).
+    whole: Vec<Rect>,
     /// Something was drawn that can't be traced.
     lost: bool,
 }
@@ -73,6 +76,7 @@ impl Trace {
             height,
             cols: tiles(width) as i32,
             tiles: vec![0; tiles(width) * tiles(height)],
+            whole: Vec::new(),
             lost: false,
         }
     }
@@ -109,9 +113,38 @@ impl Trace {
                 found.extend(all);
             }
         }
+        let mut found: Vec<Rect> = found.into_iter().map(|r| self.px(r)).collect();
+        while let Some(i) = (0..found.len()).find(|i| self.widen(&mut found, *i)) {
+            // it may have grown over others
+            let mut r = found.swap_remove(i);
+            while let Some(j) = found.iter().position(|f| f.intersects(&r)) {
+                r = r.union(&found.swap_remove(j));
+            }
+            found.push(r);
+        }
+        Some(found)
+    }
+
+    /// Make `found[i]` take in the areas that it has only a part of.
+    fn widen(&self, found: &mut [Rect], i: usize) -> bool {
+        let old = found[i];
+        for w in self.whole.iter().filter(|w| w.intersects(&old)) {
+            found[i] = found[i].union(w);
+        }
+        found[i] != old
+    }
+
+    /// The pixels of some tiles.
+    fn px(&self, r: Rect) -> Rect {
         let frame = Rect::new(0, 0, self.width as i32, self.height as i32);
-        let px = |r: Rect| Rect::new(r.x * TILE, r.y * TILE, r.w * TILE, r.h * TILE);
-        Some(found.into_iter().map(|r| px(r).intersect(&frame)).collect())
+        Rect::new(r.x * TILE, r.y * TILE, r.w * TILE, r.h * TILE).intersect(&frame)
+    }
+
+    /// The tiles that something was drawn on, with their checksums.
+    fn drawn(&self) -> impl Iterator<Item = (Rect, u64)> + '_ {
+        let tile = |i: i32| self.px(Rect::new(i % self.cols, i / self.cols, 1, 1));
+        let tiles = self.tiles.iter().enumerate().filter(|(_, t)| **t != 0);
+        tiles.map(move |(i, t)| (tile(i as i32), *t))
     }
 }
 
@@ -160,6 +193,56 @@ impl<'a> Canvas<'a> {
         true
     }
 
+    /// Does the canvas trace?
+    pub fn traces(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// On a canvas that traces: note a layer over `at`, of which `layer` is
+    /// the trace. `key` is for what else its look depends on. With `mixed`,
+    /// every pixel depends on all of the layer (a blur, say).
+    pub fn note_layer(&mut self, at: Rect, layer: &Trace, mixed: bool, key: impl FnOnce(&mut Key)) {
+        if layer.lost {
+            self.lose();
+            return;
+        }
+        let mut k = Key(0);
+        key(&mut k);
+        if mixed {
+            for (r, t) in layer.drawn() {
+                k.n((r.x as u64) << 32 | r.y as u64).n(t);
+            }
+            self.note(at, |all| {
+                all.n(k.0);
+            });
+            return;
+        }
+        for (r, t) in layer.drawn() {
+            let r = Rect::new(at.x + r.x, at.y + r.y, r.w, r.h).intersect(&at);
+            self.note(r, |one| {
+                one.n(k.0).n(t);
+            });
+        }
+        if let Some(trace) = &mut self.trace {
+            let at = |r: &Rect| Rect::new(at.x + r.x, at.y + r.y, r.w, r.h);
+            trace.whole.extend(layer.whole.iter().map(at));
+        }
+    }
+
+    /// On a canvas that traces: note that what is on it in `area` changes in
+    /// a way that depends on all that is there, and on `key`.
+    pub fn note_backdrop(&mut self, area: Rect, key: impl FnOnce(&mut Key)) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        let mut k = Key(0);
+        for (r, t) in trace.drawn().filter(|(r, _)| r.intersects(&area)) {
+            k.n((r.x as u64) << 32 | r.y as u64).n(t);
+        }
+        trace.whole.push(area);
+        self.note(area, |all| key(all.n(k.0)));
+    }
+
     /// On a canvas that traces: this can't be traced, so what is drawn now
     /// is all new. Returns whether the canvas traces.
     pub fn lose(&mut self) -> bool {
@@ -169,8 +252,8 @@ impl<'a> Canvas<'a> {
         self.trace.is_some()
     }
 
-    /// [`Self::lose`], if a layer of so many `pixels` takes too long to draw
-    /// only to compare it.
+    /// [`Self::lose`], if so many `pixels` take too long to draw only to
+    /// compare them.
     pub fn lose_layer(&mut self, pixels: usize) -> bool {
         pixels > MAX_LAYER && self.lose()
     }
@@ -193,7 +276,7 @@ pub(crate) fn reach(polys: &[Poly]) -> Rect {
 }
 
 impl Key {
-    pub(crate) fn polys(&mut self, polys: &[Poly]) -> &mut Key {
+    pub fn polys(&mut self, polys: &[Poly]) -> &mut Key {
         for p in polys {
             self.n(p.len() as u64);
             for (x, y) in p {
@@ -250,6 +333,11 @@ mod tests {
             changes(&[(5.0, 5.0), (200.0, 100.0), (395.0, 295.0)]),
             [Rect::new(384, 288, 16, 12)]
         );
+        // an area that is painted wholly or not at all
+        let mut new = trace(&[(5.0, 5.0), (201.0, 100.0)]);
+        new.whole = vec![Rect::new(100, 100, 150, 20), Rect::new(240, 90, 9, 99)];
+        let want = Rect::new(100, 90, 150, 99);
+        assert_eq!(new.changes(&old).unwrap(), [want]);
         let mut lost = trace(&[]);
         lost.lost = true;
         assert!(lost.changes(&old).is_none());

@@ -14,7 +14,7 @@ use cs_block::Kind;
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::interpolate::Prop;
 use cs_css::parser::{parse_stylesheet, Rule};
-use cs_css::style::{BgImage, Content, ContentItem};
+use cs_css::style::{BgImage, ComputedStyle, ContainerType, Content, ContentItem};
 use cs_css::{Cascade, ElementState, MediaContext, ParsedSheet, StyleMap};
 use cs_dom::{Changes, Document, Namespace, NodeId, Point, ROOT};
 use cs_font::ttf::Font;
@@ -553,12 +553,15 @@ fn picture_source(doc: &Document, img: NodeId, dpr: f32) -> Option<(String, f32)
 /// The pictures that generated content shows.
 fn content_urls(styles: &StyleMap) -> impl Iterator<Item = &String> {
     let all = styles.before.values().chain(styles.after.values());
-    all.filter_map(|s| match &s.content {
-        Content::Items(items) => Some(items),
-        _ => None,
-    })
-    .flatten()
-    .filter_map(|i| match i {
+    all.flat_map(|s| content_url(s))
+}
+
+fn content_url(s: &ComputedStyle) -> impl Iterator<Item = &String> {
+    let items = match &s.content {
+        Content::Items(items) => &items[..],
+        _ => &[],
+    };
+    items.iter().filter_map(|i| match i {
         ContentItem::Url(u) => Some(u),
         _ => None,
     })
@@ -1575,7 +1578,9 @@ impl Page {
         let mut fonts = std::mem::take(&mut self.fonts);
         let ready = fonts.load_wanted(&mut |u| self.fetch_font(u, fetcher));
         self.fonts = fonts;
-        self.style_dirty |= ready;
+        if ready {
+            self.fonts_arrived();
+        }
     }
 
     fn fetch_font(&mut self, url: &str, fetcher: &Fetcher) -> bool {
@@ -1598,8 +1603,15 @@ impl Page {
         let mut fonts = std::mem::take(&mut self.fonts);
         fonts.file_done(url, font, &mut |u| self.fetch_font(u, fetcher));
         self.fonts = fonts;
-        // sizes in `ex` depend on the font too
-        self.style_dirty = true;
+        self.fonts_arrived();
+    }
+
+    fn fonts_arrived(&mut self) {
+        if cs_css::values::ex_used() {
+            self.style_dirty = true;
+        } else {
+            self.layout_dirty |= self.fonts.take_changed();
+        }
     }
 
     /// Bytes of animation frames held.
@@ -1835,10 +1847,10 @@ impl Page {
                     );
                 }
             }
-            self.stale_after(&changes, u.changed, true);
             if boxes {
-                self.want_backgrounds(fetcher);
+                self.want_backgrounds(Some(&u.changed), fetcher);
             }
+            self.stale_after(&changes, u.changed, true);
             return;
         }
         let styles = self.cascade.compute(&self.doc, media, state);
@@ -1860,7 +1872,7 @@ impl Page {
             }
             _ => self.layout_dirty = true,
         }
-        self.want_backgrounds(fetcher);
+        self.want_backgrounds(None, fetcher);
     }
 
     /// The styles of `changed` are not what the layout was made with.
@@ -1905,27 +1917,37 @@ impl Page {
         self.layout_dirty || self.stale
     }
 
-    /// Fetch the background images of the styles.
-    fn want_backgrounds(&mut self, fetcher: &Fetcher) {
+    /// Fetch the background images of the styles (those of `of`).
+    fn want_backgrounds(&mut self, of: Option<&HashSet<NodeId>>, fetcher: &Fetcher) {
         let Some(styles) = &self.styles else { return };
         let mut bgs: Vec<String> = Vec::new();
-        for s in styles
-            .styles
-            .iter()
-            .flatten()
-            .chain(styles.before.values())
-            .chain(styles.after.values())
-        {
-            for image in [Some(&s.background_image), s.mask_image.as_deref()] {
-                if let Some(BgImage::Url(u)) = image {
-                    if !self.bg_urls.contains_key(u.as_str()) {
-                        bgs.push(u.clone());
-                    }
+        let mut see = |s: &Arc<ComputedStyle>| {
+            let images = [Some(&s.background_image), s.mask_image.as_deref()];
+            let images = images.into_iter().flatten().filter_map(|i| match i {
+                BgImage::Url(u) => Some(u),
+                _ => None,
+            });
+            let new = |u: &&String| !self.bg_urls.contains_key(u.as_str());
+            bgs.extend(images.chain(content_url(s)).filter(new).cloned());
+        };
+        match of {
+            Some(nodes) => {
+                for n in nodes {
+                    let around = [styles.before.get(n), styles.after.get(n)];
+                    let all = [styles.get(*n)].into_iter().chain(around);
+                    all.flatten().for_each(&mut see);
                 }
             }
+            None => {
+                let around = styles.before.values().chain(styles.after.values());
+                styles
+                    .styles
+                    .iter()
+                    .flatten()
+                    .chain(around)
+                    .for_each(&mut see);
+            }
         }
-        let shown = content_urls(styles).filter(|u| !self.bg_urls.contains_key(u.as_str()));
-        bgs.extend(shown.cloned());
         for u in bgs {
             self.want_background(&u, fetcher);
         }
@@ -2015,14 +2037,20 @@ impl Page {
                     let (b, p) = (f.border, f.padding);
                     let w = f.rect.w - b[1] - b[3] - p[1] - p[3];
                     let h = f.rect.h - b[0] - b[2] - p[0] - p[2];
+                    // (no rule can ask for the height of the others)
+                    let size = self.styles.as_ref().and_then(|s| s.get(n));
+                    let size = size.is_some_and(|s| s.container_type == ContainerType::Size);
+                    let h = if size { h } else { 0.0 };
                     sizes.insert(n, (w.max(0.0), h.max(0.0)));
                 }
             });
             if !self.cascade.set_container_sizes(sizes) {
                 return;
             }
-            self.style_dirty = true;
             self.restyle(state, media, fetcher);
+            if !self.needs_layout() {
+                return;
+            }
             self.relayout(fonts, vw, vh);
         }
     }

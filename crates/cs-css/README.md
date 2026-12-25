@@ -33,8 +33,8 @@ asks it again of the elements around, and the answers of those that reach
 further than their element are remembered. When a sheet comes or goes, only
 the elements that match its rules or use its `@keyframes` are styled; sheets
 are parsed once (`ParsedSheet`). A random test compares it with a full pass.
-It fails where a full pass is needed (a container that changed, `rem` after a
-root font change, sheets with `@scope`, other `@property` rules or another
+What is in a query container is styled again when it changes size. It fails
+where a full pass is needed (`rem` after a root font change, sheets with `@scope`, other `@property` rules or another
 order).
 
 **Quirks mode** (`src/quirks.rs`, when `Document::quirks`): tables do not
@@ -57,8 +57,8 @@ is resolved when painting.
 
 **Container queries:** `StyleMap::containers` lists the query containers.
 After layout the embedder passes their content box sizes to
-`Cascade::set_container_sizes` and, if it returns true, computes the styles
-again. `@container` matches nothing until then.
+`Cascade::set_container_sizes` and, if it returns true, updates the styles.
+`@container` matches nothing until then.
 
 **Animations and transitions** play when the embedder asks
 (`Cascade::set_playing`). The embedder keeps time and hands each element's

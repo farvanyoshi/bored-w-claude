@@ -172,11 +172,7 @@ struct Registered {
 #[derive(Default)]
 struct Compiled {
     rules: Vec<CompiledRule>,
-    by_id: HashMap<String, Vec<u32>>,
-    by_class: HashMap<String, Vec<u32>>,
-    by_tag: HashMap<String, Vec<u32>>,
-    by_attr: HashMap<String, Vec<u32>>,
-    universal: Vec<u32>,
+    index: Index,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
     features: Features,
@@ -190,6 +186,41 @@ struct Compiled {
     part: Vec<u32>,
     /// What [`CompiledRule::source`] is in.
     sheets: Vec<Arc<ParsedSheet>>,
+}
+
+/// Rules by something an element must have to match them.
+#[derive(Default)]
+struct Index {
+    by_id: HashMap<String, Vec<u32>>,
+    by_class: HashMap<String, Vec<u32>>,
+    by_tag: HashMap<String, Vec<u32>>,
+    by_attr: HashMap<String, Vec<u32>>,
+    universal: Vec<u32>,
+}
+
+impl Index {
+    /// File rule `i`, which has the selector `s`.
+    fn add(&mut self, s: &Selector, i: u32, quirks: bool) {
+        fn push(map: &mut HashMap<String, Vec<u32>>, key: &str, i: u32) {
+            match map.get_mut(key) {
+                Some(list) => list.push(i),
+                None => drop(map.insert(key.into(), vec![i])),
+            }
+        }
+        for key in bucket_keys(s.key()) {
+            if let Some(id) = &key.id {
+                push(&mut self.by_id, &fold(quirks, id), i);
+            } else if let Some(class) = key.classes.first() {
+                push(&mut self.by_class, &fold(quirks, class), i);
+            } else if let Some(t) = &key.tag {
+                push(&mut self.by_tag, t, i);
+            } else if let Some(a) = key.attrs.first() {
+                push(&mut self.by_attr, &a.name, i);
+            } else {
+                self.universal.push(i);
+            }
+        }
+    }
 }
 
 /// A style sheet, parsed (see [`Cascade::add_parsed`] and
@@ -408,6 +439,8 @@ pub struct Cascade {
     quirks: bool,
     inline_cache: HashMap<String, Arc<Vec<Declaration>>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
+    /// The containers whose size changed since the last pass.
+    resized: HashSet<NodeId>,
     /// The parent style of the root element.
     initial: Arc<ComputedStyle>,
     shared: HashMap<StyleKey, Shared>,
@@ -941,6 +974,7 @@ impl Cascade {
             quirks: false,
             inline_cache: HashMap::new(),
             container_sizes: HashMap::new(),
+            resized: HashSet::new(),
             initial: Arc::default(),
             shared: HashMap::new(),
             pass: 0,
@@ -1083,13 +1117,18 @@ impl Cascade {
 
     /// The content box sizes of the query containers
     /// ([`StyleMap::containers`]), from the last layout. The next
-    /// [`Self::compute`] uses them for `@container` and the `cq*` units. A
+    /// [`Self::compute`] or [`Self::update`] uses them for `@container` and
+    /// the `cq*` units. A
     /// container without a size matches no size query. Returns whether they
     /// changed.
     pub fn set_container_sizes(&mut self, sizes: HashMap<NodeId, (f32, f32)>) -> bool {
-        let changed = sizes != self.container_sizes;
-        self.container_sizes = sizes;
-        changed
+        let old = std::mem::replace(&mut self.container_sizes, sizes);
+        let new = &self.container_sizes;
+        let gone = old.keys().filter(|n| !new.contains_key(n));
+        let other = new.iter().filter(|(n, s)| old.get(n) != Some(s));
+        let before = self.resized.len();
+        self.resized.extend(gone.chain(other.map(|(n, _)| n)));
+        self.resized.len() > before
     }
 
     /// Do the rules see what form controls hold (`:invalid`)?
@@ -1195,6 +1234,7 @@ impl Cascade {
         crate::selector::reset_has_budget();
         self.play.touched.clear();
         self.play.targets.clear();
+        self.resized.clear();
         // the answers of `:has()` that `update` remembers
         self.features.refresh(doc, state);
         crate::selector::reset_has_budget();
@@ -1358,6 +1398,12 @@ impl Cascade {
             }
             stale.above.extend(doc.flat_ancestors(n));
         }
+        for n in std::mem::take(&mut self.resized) {
+            if map.get(n).is_some() {
+                stale.deep.insert(n);
+                stale.above.extend(doc.flat_ancestors(n));
+            }
+        }
         let mut moving = Vec::new();
         self.pass = self.pass.wrapping_add(1);
         struct Visit {
@@ -1403,15 +1449,16 @@ impl Cascade {
                     if let Some(old) = old.as_ref().filter(equal) {
                         new.own = old.clone();
                     }
-                    match &old {
-                        Some(old) if container(old) != container(&new.own) => {
-                            return Err("a container changed");
-                        }
-                        None if new.own.container_type != ContainerType::Normal => {
-                            map.containers.push(el);
-                        }
+                    let sized = |s: &Arc<ComputedStyle>| s.container_type != ContainerType::Normal;
+                    match (old.as_ref().is_some_and(sized), sized(&new.own)) {
+                        (false, true) => map.containers.push(el),
+                        (true, false) => map.containers.retain(|n| *n != el),
                         _ => {}
                     }
+                    // so do the rules for what is inside
+                    deep |= old
+                        .as_ref()
+                        .is_some_and(|o| container(o) != container(&new.own));
                     let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
                         a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
                     };
@@ -1634,7 +1681,7 @@ impl Cascade {
         let mut sources = vec![Source {
             rules: compiled,
             id: 0,
-            cands: candidates(compiled, e, self.quirks, above_filter),
+            cands: candidates(compiled, &compiled.index, e, self.quirks, above_filter),
             depth: 0,
             host: None,
             ua_only: false,
@@ -1906,15 +1953,36 @@ fn rules_reach(
                 .any(|s| uses(s))
         }));
     }
+    // the rules that only one of them has
+    let mut lone = Vec::new();
+    for (c, other) in sides {
+        let mut index = Index::default();
+        let apart: HashSet<u32> = [&c.host, &c.slotted]
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let mut any = false;
+        for (i, r) in (0..).zip(&c.rules) {
+            if !other.contains(&name(r)) && !apart.contains(&i) {
+                index.add(r.selector(), i, quirks);
+                any = true;
+            }
+        }
+        if any {
+            lone.push((c, index));
+        }
+    }
+    if lone.is_empty() {
+        return Ok(out);
+    }
     let mut stack: Vec<_> = doc.document_element().into_iter().collect();
     let mut filters = vec![AncestorFilter::default(); stack.len()];
     while let (Some(n), Some(filter)) = (stack.pop(), filters.pop()) {
         let Some(e) = doc.element(n) else { continue };
-        let hit = sides.iter().any(|(c, other)| {
-            candidates(c, e, quirks, &filter).iter().any(|&i| {
-                let r = &c.rules[i as usize];
-                !other.contains(&name(r)) && matches(r.selector(), doc, n, state)
-            })
+        let hit = lone.iter().any(|(c, index)| {
+            let mut found = candidates(c, index, e, quirks, &filter).into_iter();
+            found.any(|i| matches(c.rules[i as usize].selector(), doc, n, state))
         });
         if hit {
             out.push(n);
@@ -1965,7 +2033,9 @@ fn shadow_sources<'a>(
         };
     // the sheets of its own tree
     if let Some(root) = tree {
-        add(sources, root, &|c| candidates(c, e, quirks, filter));
+        add(sources, root, &|c| {
+            candidates(c, &c.index, e, quirks, filter)
+        });
     }
     // `:host` in its shadow tree's sheets
     if let Some(root) = doc.shadow_root(el) {
@@ -2024,9 +2094,10 @@ struct Source<'a> {
     ua_only: bool,
 }
 
-/// The rules of `compiled` that are filed under something `e` has.
+/// The rules of `compiled` that `index` has filed under something `e` has.
 fn candidates(
     compiled: &Compiled,
+    index: &Index,
     e: &ElementData,
     quirks: bool,
     above_filter: &AncestorFilter,
@@ -2034,17 +2105,17 @@ fn candidates(
     let by_class = e
         .classes
         .iter()
-        .filter_map(|c| compiled.by_class.get(&*fold(quirks, c)));
-    let by_attr = match compiled.by_attr.is_empty() {
+        .filter_map(|c| index.by_class.get(&*fold(quirks, c)));
+    let by_attr = match index.by_attr.is_empty() {
         true => &[][..],
         false => &e.attrs[..],
     }
     .iter()
-    .filter_map(|a| compiled.by_attr.get(&*a.name));
+    .filter_map(|a| index.by_attr.get(&*a.name));
     let mut cands: Vec<u32> = [
-        Some(&compiled.universal),
-        compiled.by_tag.get(&e.name),
-        e.id().and_then(|id| compiled.by_id.get(&*fold(quirks, id))),
+        Some(&index.universal),
+        index.by_tag.get(&e.name),
+        e.id().and_then(|id| index.by_id.get(&*fold(quirks, id))),
     ]
     .into_iter()
     .flatten()
@@ -2523,31 +2594,9 @@ impl<'a> Walk<'a> {
                 _ if s.key().pseudos.iter().any(is_host) => Some(&mut c.host),
                 _ => None,
             };
-            let keys = match apart {
-                Some(list) => {
-                    list.push(idx);
-                    Vec::new()
-                }
-                None => bucket_keys(s.key()),
-            };
-            for key in keys {
-                if let Some(id) = &key.id {
-                    c.by_id
-                        .entry(fold(self.quirks, id).into())
-                        .or_default()
-                        .push(idx);
-                } else if let Some(cl) = key.classes.first() {
-                    c.by_class
-                        .entry(fold(self.quirks, cl).into())
-                        .or_default()
-                        .push(idx);
-                } else if let Some(t) = &key.tag {
-                    c.by_tag.entry(t.clone()).or_default().push(idx);
-                } else if let Some(a) = key.attrs.first() {
-                    c.by_attr.entry(a.name.clone()).or_default().push(idx);
-                } else {
-                    c.universal.push(idx);
-                }
+            match apart {
+                Some(list) => list.push(idx),
+                None => c.index.add(s, idx, self.quirks),
             }
             c.features.add(s);
             c.rules.push(CompiledRule {
