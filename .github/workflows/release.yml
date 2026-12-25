@@ -97,6 +97,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
+            ## Since v0.1.0
+
+            * **Video:** AV1, subtitles, and more sites' players work in the native engine.
+            * **Pages:** CSS animations and transitions, shadow DOM, and Indian, Khmer, Burmese and many other scripts.
+            * **Speed:** faster scripts and styles, and a low-data mode that turns on over SSH.
+            * **Ads and trackers** are blocked by default in both engines (`:block off` for a site, `:set block no` for all). The lists are downloaded at first start.
+            * **Smaller download** on Linux, about 6 MB.
+            * **Chromium is no longer downloaded unless you choose it.** If you already have it, upgrading with the installer keeps it.
+
+            ## Chromium
+
             **Chromium** is optional (135 to 431 MB). The installer asks, or takes `--with-chromium` (`curl ... | sh -s -- --with-chromium`); add it later with `cellsurf --install-chromium`.
 
             **Ubuntu 23.10 and later need one setup command for it:** after installing it, run `cellsurf --engine cef` once and it prints the command. Until then, plain `cellsurf` uses the native engine.
