@@ -105,6 +105,13 @@ Outside `Atomics` and `SharedArrayBuffer` (383 qjs-only passes), **kelp passes m
 
 QuickJS's top failure directories (6,032 total failures): `built-ins/Temporal` (4,605), `built-ins/Iterator` (232), `language/expressions` (192), `language/statements` (155), `built-ins/Atomics` (110), `built-ins/AsyncDisposableStack` (104), `language/import` (104), `built-ins/Array` (95), `built-ins/DisposableStack` (93), `built-ins/Promise` (89), `built-ins/ShadowRealm` (64).
 
+### Key Takeaways on `Temporal`, `Atomics`, and `SharedArrayBuffer`
+
+- **`Temporal` (4,613 files, ~9.4% of suite):** Both kelp and QuickJS `2026-06-04` are `0/4,613`; V8 `d8` `15.6.75` passes `4,613/4,613` (`100.00%`). `Temporal` alone accounts for nearly the entire headline gap between kelp/QuickJS and V8. Without `Temporal`, kelp (`96.18%`) is within **1.31 pp** of V8 (`97.49%`).
+- **`Atomics` (389 files):** kelp skips/omits it (`0/389`); QuickJS passes `279/389` (`71.72%`); V8 passes `269/389` (`11` fail, `109` timeout at 2 s). Future V8 `d8` runs testing `Atomics` should wire up `$262.agent.receiveBroadcast` / `getReport` worker queues to avoid those 109 timeout-induced non-passes.
+- **`SharedArrayBuffer`:** Omitted by kelp by design (no shared JS heap between tabs/workers); accounts for `104` of QuickJS's qjs-only passes.
+- **Core takeaway:** Outside `Temporal`, `Atomics`, and `SharedArrayBuffer`, kelp is competitive with both V8 on core spec coverage and ahead of QuickJS `2026-06-04` on newer ES2024/2025 additions (`Array.fromAsync`, `DisposableStack`, `AsyncDisposableStack`, `using`/`await using`).
+
 ### Methodology Caveats (What Was Run and Limitations)
 
 - **kelp zero-skip run:** Of the 281 skipped files that passed when executed via the standalone `kelp` CLI, **241** are `negative: phase: parse` tests (mainly `source-phase-imports` and `import-defer`) that pass simply because kelp rejects the unimplemented syntax with `SyntaxError`, **1** is another negative test, and **39** are non-negative tests (several using `IsHTMLDDA`, where the minimal `$262` shim leaves `$262.IsHTMLDDA` as `undefined`, allowing trivial equality/falsy checks to pass). Official runner counts remain the authoritative measure of implemented features.
@@ -213,7 +220,33 @@ Additional coupling outside `crates/cs-native/src/js/`:
 | **Bellard `quickjs`** (older) | **CVE-2023-48184** / **CVE-2023-48183** / **CVE-2023-31922** | 2023–2024 | Historical UAF in `JS_FreeValueRT` (async functions with closures), NULL dereference in `build_for_in_iterator`, and stack overflow in `js_proxy_isArray`. |
 | **`quickjs-ng`** (fork used by `rquickjs`) | **CVE-2026-120438**, **CVE-2026-37630**, **CVE-2026-3979**, **CVE-2026-1145**, **CVE-2026-0821**, **CVE-2026-0822**, **CVE-2025-46687**, **CVE-2025-46688** | 2025–2026 | Multiple heap buffer overflows / RCE / integer overflows in `quickjs.c` (`js_proxy_get_own_property_names`, `js_typed_array_sort`, `js_typed_array_constructor_ta`, `js_iterator_concat_return`, `JS_ReadString`, `JS_ReadBigInt`). |
 
-*Note:* Notice the ecosystem split: **Bellard's QuickJS** (benchmarked here) and **`quickjs-ng`** (vendored by `rquickjs-sys`) are separate forks that do not share identical patch levels or version numbers. Auditing one does not guarantee the other is patched. And if `rquickjs` were ever adopted for untrusted JS, it would have to run **out-of-process in a sandbox** — adding IPC complexity and losing QuickJS's lightweight embedded simplicity.
+*Note:* `rquickjs-sys` vendors raw `quickjs-ng` C source rather than linking a system library, so security fixes only arrive when the crate cuts a new snapshot release. Combined with the fork split between **Bellard's QuickJS** and **`quickjs-ng`** (which do not share identical patch levels or version numbers), this makes QuickJS/`rquickjs` unsafe for use in cellsurf's **in-process** native engine, where tabs are isolated with `TabCore::contained` (`catch_unwind`) and safe Rust rather than OS-sandboxed renderer processes. Running it safely for untrusted JS would require an out-of-process sandbox, adding IPC complexity and forfeiting QuickJS's embedded simplicity.
+
+---
+
+## 6. Optimization Roadmap for kelp
+
+Without building a JIT, kelp has substantial single-threaded CPU headroom. Reaching QuickJS-tier interpreter speed (~**1.8×–2.5×** behind V8 on raw wall-clock compute, with cold startup matching or beating V8's `21.1 ms`) is realistic in safe Rust. On most normal web pages (network-, parse-, and layout-bound), that gap is barely noticeable; `cs-cef` remains available for heavy SPAs.
+
+### Prioritized Targets
+
+1. **Cold startup (`19.95 ms` → `<5 ms`)**
+   - Each `Vm::new()` builds ~6,900 standard-library objects and evaluates `src/prelude.js` from scratch (~9,300 objects on a small page with `dom.js`).
+   - Precompiling `prelude.js` / `dom.js` to bytecode, lazily initializing heavy built-ins (as already done for `intl.js`), or cloning a base heap snapshot cuts startup directly on every navigation.
+2. **Call frames & bytecode dispatch (`arrays.js` 5.1×, `closures.js` 4.8×, `scheduler.js` 3.2× behind QuickJS)**
+   - Replace heap-allocated call frames with a flat/pooled frame stack to cut per-call overhead on comparator- and closure-heavy code.
+   - Add inline caches (ICs) for monomorphic property lookups instead of repeated table hashing.
+   - Add specialized numeric opcodes / quickening (or register-style / fused superinstructions) for integer/float loops.
+3. **Built-in hot paths in Rust (`json.js` 1.33×, `regex.js` 1.84× already close)**
+   - Where time stays inside Rust built-ins rather than the bytecode loop, kelp is already near QuickJS. Moving more hot `prelude.js` paths into Rust (and tightening inner loops in `Array`, `Map`, `Set`, and string methods) is low-risk and high-payoff.
+4. **Tracing GC & memory footprint (`tree.js` 2.1×, 1.6×–5.7× higher peak RSS)**
+   - Tune the 50,000-object collection threshold, shrink object/value headers, reduce temporary allocations, and consider a small nursery/generational pass for short-lived objects.
+
+### Approaches Not Recommended (and Rules for `unsafe`)
+
+- **Reference-counting (RC) GC:** Likely not worth replacing the tracing GC. While RC lowers peak RSS, it adds refcount traffic on every value copy/drop, still requires a cycle collector (a recurring source of UAF bugs, as seen in `RUSTSEC-2026-0709`), and maps awkwardly onto safe Rust.
+- **GPU acceleration for JS:** Poor fit for dynamic, branchy, pointer-chasing workloads; transfer and synchronization overhead dwarfs any compute win.
+- **Targeted `unsafe` Rust:** May help in narrow, isolated hotspots, **but only after heavy profiling** shows safe Rust leaves real performance on the table. Any `unsafe` block must be proven measurably faster/better and tested extensively (fuzzing, GC stress, sanitizers) to preserve cellsurf's in-process safety guarantees.
 
 ---
 
