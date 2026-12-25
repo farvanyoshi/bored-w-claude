@@ -29,6 +29,7 @@ cs-css = { path = "crates/cs-css" }
 cs-layout = { path = "crates/cs-layout" }
 cs-paint = { path = "crates/cs-paint" }
 cs-native = { path = "crates/cs-native" }
+cs-remote = { path = "crates/cs-remote" }
 cs-xdiff = { path = "crates/cs-xdiff" }
 cs-fuzz = { path = "crates/cs-fuzz" }
 cs-bench = { path = "crates/cs-bench" }
@@ -86,6 +87,8 @@ opt-level = 3
 [profile.release.package.cs-media]
 opt-level = "s"
 [profile.release.package.cs-native]
+opt-level = "s"
+[profile.release.package.cs-remote]
 opt-level = "s"
 [profile.release.package.cs-html]
 opt-level = "s"

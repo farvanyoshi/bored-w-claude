@@ -66,17 +66,15 @@ impl Load {
         // (a page may read what is in the file only as a picture it shows)
         self.link.tainted.store(true, Ordering::Relaxed);
         let path = self.url.to_file_path().ok_or("not a file")?;
-        // (looked at first: opening a pipe would wait for its writer)
-        let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-        if !meta.is_file() {
-            return Err("not a file".into());
-        }
-        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut file = cs_net::host::host()
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
         file.seek(SeekFrom::Start(from))
             .map_err(|e| e.to_string())?;
         Ok(Opened {
             start: from,
-            size: Some(meta.len()),
+            size: Some(size),
             stream: Box::new(Local(file)),
         })
     }

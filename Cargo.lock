@@ -159,6 +159,7 @@ dependencies = [
  "cs-html",
  "cs-mem",
  "cs-native",
+ "cs-remote",
  "cs-term",
  "cs-xdiff",
  "libc",
@@ -460,6 +461,20 @@ dependencies = [
  "cs-audio",
  "cs-media",
  "cs-mem",
+]
+
+[[package]]
+name = "cs-remote"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-audio",
+ "cs-block",
+ "cs-font",
+ "cs-mem",
+ "cs-native",
+ "cs-net",
+ "libc",
 ]
 
 [[package]]

@@ -21,7 +21,7 @@ pub fn pem_certificates(pem: &str) -> Vec<Vec<u8>> {
 }
 
 /// Candidate CA bundle locations (SSL_CERT_FILE first).
-fn bundle_paths() -> Vec<String> {
+pub fn bundle_paths() -> Vec<String> {
     let mut v = Vec::new();
     if let Ok(p) = std::env::var("SSL_CERT_FILE") {
         v.push(p);

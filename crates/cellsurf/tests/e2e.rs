@@ -2969,8 +2969,8 @@ fn temp_profile_keeps_native_storage_off_the_disk() {
     let port = serve(vec![("/", page.to_string())]);
     let url = format!("http://127.0.0.1:{port}/");
     let home = temp_home("temp-profile");
-    let storage = home.join(".cellsurf/native-storage");
-    let cookies = home.join(".cellsurf/native-cookies");
+    let storage = home.join(".cellsurf/native/storage");
+    let cookies = home.join(".cellsurf/native/cookies");
     let run = |temp: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
         cmd.args(["--engine", "native", "--size", "200x100", "--dump-png"])

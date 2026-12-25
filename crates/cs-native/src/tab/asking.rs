@@ -17,6 +17,7 @@ use cs_api::{
 };
 use cs_dom::{File, NodeId};
 use cs_net::auth::{Challenge, Next};
+use cs_net::host::host;
 use cs_net::http::{BadCertificate, Response};
 use cs_net::url::Url;
 
@@ -338,11 +339,12 @@ pub(super) fn cert_problem(b: BadCertificate) -> CertProblem {
 fn read_files(paths: &[PathBuf]) -> Result<Vec<File>, String> {
     let mut found = Vec::new();
     for p in paths {
-        if p.is_dir() {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            list_folder(p, &name, &mut found)?;
-        } else {
-            found.push((p.clone(), String::new()));
+        match host().open(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                list_folder(p, &name, &mut found)?;
+            }
+            _ => found.push((p.clone(), String::new())),
         }
     }
     if found.len() > MAX_FILES {
@@ -359,18 +361,18 @@ fn read_files(paths: &[PathBuf]) -> Result<Vec<File>, String> {
 /// The regular files in `dir` and the folders in it, without following
 /// links, each with its path from `name` on.
 fn list_folder(dir: &Path, name: &str, out: &mut Vec<(PathBuf, String)>) -> Result<(), String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
+    let mut entries = host()
+        .list(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
     for e in entries {
-        let Ok(kind) = e.file_type() else { continue };
-        let inner = format!("{name}/{}", e.file_name().to_string_lossy());
+        let inner = format!("{name}/{}", e.name);
         if out.len() > MAX_FILES {
             break;
-        } else if kind.is_dir() && inner.matches('/').count() < 32 {
-            list_folder(&e.path(), &inner, out)?;
-        } else if kind.is_file() {
-            out.push((e.path(), inner));
+        } else if e.is_dir && !e.is_link && inner.matches('/').count() < 32 {
+            list_folder(&dir.join(&e.name), &inner, out)?;
+        } else if e.is_file {
+            out.push((dir.join(&e.name), inner));
         }
     }
     Ok(())
@@ -378,11 +380,8 @@ fn list_folder(dir: &Path, name: &str, out: &mut Vec<(PathBuf, String)>) -> Resu
 
 fn read_file(path: &Path, relative: String, left: &mut u64) -> Result<File, String> {
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let meta = std::fs::metadata(path).map_err(failed)?;
-    // (a pipe or a device may never end)
-    if !meta.is_file() {
-        return Err(format!("{} is not a file", path.display()));
-    }
+    let file = host().open(path).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
     if meta.len() > *left || cs_mem::would_exceed(meta.len() as usize * 2) {
         return Err(format!(
             "{} is too large for the native engine, which takes {} MiB: press E for Chromium",
@@ -391,7 +390,6 @@ fn read_file(path: &Path, relative: String, left: &mut u64) -> Result<File, Stri
         ));
     }
     let mut bytes = Vec::new();
-    let file = std::fs::File::open(path).map_err(failed)?;
     std::io::Read::read_to_end(&mut std::io::Read::take(file, *left), &mut bytes)
         .map_err(failed)?;
     *left -= bytes.len() as u64;
