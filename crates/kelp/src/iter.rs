@@ -1,9 +1,10 @@
 //! The iteration protocol (with fast paths for arrays and strings) and
 //! `for-in` enumeration.
 
+use crate::builtins::iterators::builtin_next;
 use crate::object::*;
 use crate::value::*;
-use crate::vm::{truthy, Vm};
+use crate::vm::{truthy, NativeFn, Vm};
 
 impl Vm {
     fn alloc_iter(&mut self, st: IterState, proto: Option<ObjRef>) -> ObjRef {
@@ -353,8 +354,24 @@ impl Vm {
         }
     }
 
+    /// `iter` if it is an iterator of an array, a string, a Map or a Set and
+    /// `next` its own method: nobody can see that `next` isn't called, nor
+    /// the result object it would make.
+    pub fn builtin_iter(&self, next: &Value, iter: &Value) -> Option<ObjRef> {
+        let (Value::Obj(next), Value::Obj(iter)) = (next, iter) else {
+            return None;
+        };
+        let own = matches!(&self.heap.get(*next).kind,
+            Kind::Native(n) if std::ptr::fn_addr_eq(n.f, builtin_next as NativeFn));
+        (own && matches!(self.heap.get(*iter).kind, Kind::Iter(_))).then_some(*iter)
+    }
+
     /// One `next()` call: the value, or None when done.
     fn step_result(&mut self, next: &Value, iter: Value) -> Result<Option<Value>, Value> {
+        if let Some(it) = self.builtin_iter(next, &iter) {
+            self.tick()?;
+            return self.iter_step(it);
+        }
         let r = self.call(next, iter, &[])?;
         if !matches!(r, Value::Obj(_)) {
             let d = self.describe(&r);

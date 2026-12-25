@@ -42,7 +42,8 @@ fonts; if a minimal Linux system has none, install some (Debian and Ubuntu:
 2. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
 
 `.github/workflows/release.yml` builds the four archives, tests `install.sh`
-against each on its own platform, and publishes the release. To try it without
+against each on its own platform, and publishes the release. It fails if a
+program is over the size limit in `crates/cellsurf/tests/budget.rs`. To try it without
 publishing, run the workflow by hand (Actions, Release, Run workflow).
 
 `SHA256SUMS` catches damaged or swapped downloads, not a compromised GitHub

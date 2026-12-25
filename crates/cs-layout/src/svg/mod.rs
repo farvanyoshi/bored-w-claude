@@ -163,6 +163,8 @@ pub(crate) struct Builder<'a> {
     elements: usize,
     /// Elements by id, fetched on the first reference.
     ids: Option<Arc<HashMap<String, NodeId>>>,
+    /// The shadow root the `<svg>` is in.
+    tree: Option<NodeId>,
     /// The `use` elements and clip paths being expanded (cycles).
     active: Vec<NodeId>,
     /// Shape geometry by element: a `use` drawing an element again (or a
@@ -197,6 +199,7 @@ pub fn build_with(
 ) -> (SvgScene, Vec<SvgBox>) {
     let (w, h) = (width.max(0.0) as f64, height.max(0.0) as f64);
     let mut b = Builder::new(doc, styles, fonts);
+    b.tree = doc.containing_shadow_root(root);
     let root_style = styles.get_svg(root).cloned();
     let clip = root_style
         .as_ref()
@@ -386,12 +389,20 @@ impl<'a> Builder<'a> {
             points: 0,
             elements: 0,
             ids: None,
+            tree: None,
             active: Vec::new(),
             geoms: HashMap::new(),
         }
     }
 
     fn by_id(&mut self, id: &str) -> Option<NodeId> {
+        // an `<svg>` in a shadow tree refers to what is in that tree
+        if let Some(tree) = self.tree {
+            return self
+                .doc
+                .descendants(tree)
+                .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id));
+        }
         self.ensure_ids();
         let found = self.lookup(id);
         if found.is_none() && self.ids.as_ref().is_some_and(|m| m.contains_key(id)) {

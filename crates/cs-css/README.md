@@ -17,6 +17,13 @@
 | `src/features.rs` | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric` |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `@layer`, `@scope`, `@container`, `@property`, `revert`/`revert-layer`, `var()`, `env()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
 
+**Shadow trees.** Each shadow root has its own list of sheets
+(`set_shadow_sheets`; roots with the same list share the compiled rules).
+They style that tree and, through `:host`, `::slotted()` and `::part()`
+(with `exportparts`), its host, the host's children and parts further in.
+For the same importance, the outer tree wins over the inner one, and the
+other way round for `!important`. Children inherit along the flat tree.
+
 **Styling again** (`Cascade::update`, `src/invalidate.rs`): from the
 document's list of changes and the names the sheets' selectors use, only the
 elements a change can reach are styled. A change that a `:has()` looks for
