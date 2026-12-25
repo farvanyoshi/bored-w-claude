@@ -3646,6 +3646,17 @@ impl Vm {
         Ok(())
     }
 
+    pub(crate) fn tick_n(&mut self, n: u32) -> Result<(), Value> {
+        let prev = self.call_ticks;
+        let next = prev.wrapping_add(n);
+        self.call_ticks = next;
+        self.stats.steps += u64::from(n);
+        if (prev & !0x3FF) != (next & !0x3FF) {
+            return self.check_limits();
+        }
+        Ok(())
+    }
+
     fn check_limits(&mut self) -> Result<(), Value> {
         if let Some(stop) = &self.interrupt {
             if stop.load(Ordering::Relaxed) {

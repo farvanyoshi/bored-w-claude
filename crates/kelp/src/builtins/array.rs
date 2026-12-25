@@ -472,6 +472,70 @@ fn reverse(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(o)
 }
 
+/// Scan `a` starting at `i` for `x` using `eq`, returning `Some(found_idx)`
+/// when matched or `None` when not found. Dense `Kind::Array` segments are
+/// scanned without cloning elements or per-element heap lookups; holes,
+/// accessors (`Value::Empty`), indices past `el.len()`, and non-arrays fall
+/// back to `get_elem` (and `has_property` when `skip_holes` is true).
+fn search_array(
+    vm: &mut Vm,
+    o: &Value,
+    a: ObjRef,
+    n: usize,
+    mut i: usize,
+    x: &Value,
+    skip_holes: bool,
+    eq: fn(&Value, &Value) -> bool,
+) -> Result<Option<usize>, Value> {
+    while i < n {
+        let hit = match &vm.heap.get(a).kind {
+            Kind::Array(el) if i < el.len() => {
+                let end = n.min(el.len()).min(i + 1024);
+                let mut j = i;
+                let mut found = None;
+                while j < end {
+                    let v = &el[j];
+                    if matches!(v, Value::Empty) {
+                        break;
+                    }
+                    if eq(v, x) {
+                        found = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                let scanned = j - i + usize::from(found.is_some());
+                Some((found, scanned, j, j < end))
+            }
+            _ => None,
+        };
+        if let Some((found, scanned, next_i, hit_empty)) = hit {
+            vm.tick_n(scanned as u32)?;
+            if let Some(pos) = found {
+                return Ok(Some(pos));
+            }
+            i = next_i;
+            if !hit_empty {
+                continue;
+            }
+        }
+        if i >= n {
+            break;
+        }
+        vm.tick()?;
+        if skip_holes && !vm.has_property(a, &key(i))? {
+            i += 1;
+            continue;
+        }
+        let v = vm.get_elem(o, &idx(i))?;
+        if eq(&v, x) {
+            return Ok(Some(i));
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
 fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)?;
@@ -487,27 +551,16 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
     if from < 0.0 {
         from = (n as f64 + from).max(0.0);
     }
-    let a = o.as_obj().unwrap();
-    for i in from as usize..n {
-        vm.tick()?;
-        let direct = match &vm.heap.get(a).kind {
-            Kind::Array(el) => el.get(i).filter(|v| !matches!(v, Value::Empty)).cloned(),
-            _ => None,
-        };
-        let v = match direct {
-            Some(v) => v,
-            None => {
-                if !vm.has_property(a, &key(i))? {
-                    continue;
-                }
-                vm.get_elem(&o, &idx(i))?
-            }
-        };
-        if v.strict_eq(&x) {
-            return Ok(Value::Num(i as f64));
-        }
+    if from >= n as f64 {
+        return Ok(Value::Num(-1.0));
     }
-    Ok(Value::Num(-1.0))
+    let a = o.as_obj().unwrap();
+    Ok(
+        match search_array(vm, &o, a, n, from as usize, &x, true, Value::strict_eq)? {
+            Some(i) => Value::Num(i as f64),
+            None => Value::Num(-1.0),
+        },
+    )
 }
 
 fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
@@ -554,14 +607,23 @@ fn includes(vm: &mut Vm, c: &Call) -> JsResult {
     if from < 0.0 {
         from = (n as f64 + from).max(0.0);
     }
-    for i in from as usize..n {
-        vm.tick()?;
-        let v = vm.get_elem(&o, &idx(i))?;
-        if v.same_value_zero(&x) {
-            return Ok(Value::Bool(true));
-        }
+    if from >= n as f64 {
+        return Ok(Value::Bool(false));
     }
-    Ok(Value::Bool(false))
+    let a = o.as_obj().unwrap();
+    Ok(Value::Bool(
+        search_array(
+            vm,
+            &o,
+            a,
+            n,
+            from as usize,
+            &x,
+            false,
+            Value::same_value_zero,
+        )?
+        .is_some(),
+    ))
 }
 
 fn fill(vm: &mut Vm, c: &Call) -> JsResult {
