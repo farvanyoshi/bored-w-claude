@@ -24,6 +24,7 @@
     createDataProperty,
     arraySpeciesCreate,
     mergeSort,
+    fromLike,
     taValidate,
     taSpeciesCreate,
     taCreateSameType,
@@ -285,15 +286,7 @@
           k++;
         }
       }
-      const arrayLike = toObject(items);
-      const len = toLength(arrayLike);
-      const A = isConstructor(C) ? new C(len) : new Array_(len);
-      for (let k = 0; k < len; k++) {
-        const v = arrayLike[k];
-        createDataProperty(A, k, mapping ? call(mapfn, thisArg, v, k) : v);
-      }
-      A.length = len;
-      return A;
+      return fromLike(C, items, mapfn, thisArg);
     },
   });
 

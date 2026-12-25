@@ -237,13 +237,14 @@ pub fn install(vm: &mut Vm) {
         }
     };
     let h = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 26] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 27] = [
         ("classOf", 1, class_of),
         ("toObject", 1, to_object),
         ("toLength", 1, to_length),
         ("toIntegerOrInfinity", 1, to_integer),
         ("toPropertyKey", 1, to_property_key),
         ("mergeSort", 2, merge_sort),
+        ("fromLike", 4, crate::builtins::array::from_like),
         ("describe", 1, describe),
         ("isConstructor", 1, is_constructor),
         ("isPromise", 1, is_promise),
