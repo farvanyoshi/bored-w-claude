@@ -21,6 +21,7 @@ function installWebSocket(N, G, D) {
     get code() { return this[I].code; }
     get reason() { return this[I].reason; }
   }
+  for (const k of ["wasClean", "code", "reason"]) Object.defineProperty(CloseEvent.prototype, k, { enumerable: true });
 
   const fail = (what, name, message) => domError(name, "Failed to " + what + " 'WebSocket': " + message);
 

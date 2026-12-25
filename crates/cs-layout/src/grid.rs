@@ -1474,15 +1474,21 @@ fn item_constraints<'a>(
 /// The used (`justify-self`, `align-self`) of an item.
 fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
     let (cs, replaced) = (&b.style, b.is_replaced());
-    let used = |container: Align, own: Align| match self_align(container, own) {
-        Align::Normal | Align::Auto if replaced => Align::Start,
+    // with an `aspect-ratio`, `normal` doesn't stretch a box out of shape
+    let ratio = !replaced && cs.aspect_ratio.is_some();
+    let used = |container: Align, own: Align, keeps: bool| match self_align(container, own) {
+        Align::Normal | Align::Auto if replaced || keeps => Align::Start,
         Align::Normal | Align::Auto => Align::Stretch,
         Align::LastBaseline => Align::Baseline,
         a => a,
     };
     (
-        used(s.justify_items, cs.justify_self),
-        used(s.align_items, cs.align_self),
+        used(
+            s.justify_items,
+            cs.justify_self,
+            ratio && !cs.height.is_auto(),
+        ),
+        used(s.align_items, cs.align_self, ratio),
     )
 }
 
@@ -1705,6 +1711,14 @@ fn size_rows(
         Mode::Layout,
         stretchy(s.align_content),
     );
+    let total = g.rows.iter().map(|t| t.base).sum::<f32>()
+        + gap
+            * g.rows
+                .iter()
+                .filter(|t| !t.collapsed)
+                .count()
+                .saturating_sub(1) as f32;
+    let ch = ch.map(|_| crate::block::height_for(s, ch, total));
     Some(positions(&g.rows, gap, ch, s.align_content))
 }
 
@@ -1777,7 +1791,7 @@ fn place_down<'a>(
         out.empty = false;
     }
     abs.merge_into(&mut out.children);
-    out.height = ch.unwrap_or(rows_total);
+    out.height = crate::block::height_for(&b.style, ch, rows_total);
     out.first_baseline = first_baseline.map(|v| v.2);
     out.last_baseline = out.first_baseline;
     out

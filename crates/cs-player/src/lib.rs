@@ -152,6 +152,10 @@ struct Inner {
     ended: bool,
 }
 
+/// How far decoding may fall behind a silent video's clock before the
+/// clock runs on, µs.
+const BEHIND: Us = 200_000;
+
 /// A picture and its time.
 struct Shot {
     at: Us,
@@ -165,6 +169,8 @@ struct Shared {
     work: Condvar,
     voice: Voice,
     options: Options,
+    /// To tell a file that isn't there yet from a slow decoder.
+    input: Arc<dyn Input>,
 }
 
 impl Shared {
@@ -222,8 +228,10 @@ impl Shared {
         let picture = !has_video
             || s.video_done
             || match s.shots.back() {
-                // sound doesn't wait for late pictures
-                _ if s.sound && s.running => true,
+                // sound doesn't wait for late pictures; without it time
+                // goes as fast as they are decoded, and only data that
+                // hasn't arrived is waited for
+                _ if s.running && (s.sound || !self.input.is_waiting()) => true,
                 Some(last) => s.sound || last.at > t,
                 None => false,
             };
@@ -248,6 +256,18 @@ impl Shared {
             }
             s.running = run;
             self.voice.set_playing(run && s.sound);
+        }
+        // decoding can't keep up: the clock waits where it is, and doesn't
+        // race ahead later. (Far behind is another matter: pictures that
+        // nobody looked at are being caught up with.)
+        let decoding = run && has_video && !s.sound && !s.video_done;
+        if let Some(last) = s.shots.back().filter(|_| decoding) {
+            let now = (self.options.clock)();
+            let ahead = s.base + ((now - s.since) * s.speed * 1e6) as Us - last.at;
+            if ahead > 0 && ahead < BEHIND {
+                s.base = last.at.max(s.base);
+                s.since = now;
+            }
         }
     }
 
@@ -295,6 +315,7 @@ impl Player {
             work: Condvar::new(),
             voice: options.mixer.voice(),
             options,
+            input: input.clone(),
         });
         let (s, d) = (shared.clone(), input.clone());
         let thread = std::thread::Builder::new()
