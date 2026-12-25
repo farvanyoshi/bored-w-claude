@@ -676,3 +676,31 @@ fn a_policy_covers_media_sources() {
     h.wait_js("v.error?.code", "4");
     assert_eq!(h.js("ms.readyState"), "closed");
 }
+
+#[test]
+fn text_tracks_as_players_use_them() {
+    let mut h = open(
+        "<video><track default srclang=en label=English src=en.vtt><track kind=chapters></video>",
+    );
+    for (code, want) in [
+        ("var l = v.textTracks; [l.length, l === v.textTracks, l[0].kind, l[0].language, l[0].label, l[0].mode, l[1].mode, l[1].cues]", "2,true,subtitles,en,English,showing,disabled,"),
+        ("var e = document.createElement('track'); [e.kind, e.readyState, e.track.mode, e.track === e.track, e.track instanceof TextTrack, HTMLTrackElement.LOADED]", "subtitles,0,disabled,true,true,2"),
+        ("var t = v.addTextTrack('captions', 'Mine', 'de'); t.addCue(new VTTCue(2, 3, 'b')); t.addCue(new VTTCue(0, 1, 'a')); t.cues[0].id = 'first'; [t.mode, t.cues.length, t.cues[0].text, t.activeCues.length, t.cues.getCueById('first').text, t.cues[0].track === t, v.textTracks.length]", "hidden,2,a,1,a,true,3"),
+        ("t.removeCue(t.cues[0]); [t.cues.length, [...v.textTracks].map((x) => x.kind).join('+')]", "1,subtitles+chapters+captions"),
+    ] {
+        assert_eq!(h.js(&format!("{code}.join()")), want, "{code}");
+    }
+    h.js("const seen = []; l.onaddtrack = (x) => seen.push('add ' + x.track.kind); l.onremovetrack = () => seen.push('gone'); l.onchange = () => seen.push('change'); v.appendChild(e)");
+    h.wait_js("seen.join()", "add subtitles");
+    h.js("e.track.mode = 'hidden'");
+    h.wait_js("seen.join()", "add subtitles,change");
+    h.js("e.remove()");
+    h.wait_js("seen.join()", "add subtitles,change,gone");
+}
+
+#[test]
+fn a_source_with_an_empty_type_is_tried() {
+    // (as Shaka Player makes them)
+    let mut h = open("<video muted><source src=a.webm type=''></video>");
+    h.wait_js("v.readyState", "4");
+}

@@ -1640,3 +1640,52 @@ fn mtable_lines_and_frame_make_room() {
     let (none, ..) = table("frame=none columnlines=none");
     assert!(near(none.w, t0.w) && near(none.h, t0.h));
 }
+
+#[test]
+fn aspect_ratio_sizes_boxes_that_are_not_replaced() {
+    // (the numbers are Chromium's)
+    let (d, r) = lay(
+        "<!doctype html><body style='margin:0'>\
+         <div style='width:320px'><div id=wide style='aspect-ratio:16/9'><div id=in style='height:100%'></div></div></div>\
+         <div id=tall style='height:50px;aspect-ratio:2/1'></div>\
+         <div style='width:100px'><div id=grows style='aspect-ratio:2/1'><div style='height:80px'></div></div></div>\
+         <div style='width:100px'><div id=clips style='aspect-ratio:2/1;overflow:hidden'><div style='height:80px'></div></div></div>\
+         <div style='position:relative;width:300px;height:170px'><div id=abs style='position:absolute;top:50%;left:50%;height:min(50px,70%);aspect-ratio:1/1'></div></div>\
+         <div style='position:relative;width:300px;height:100px'><div id=between style='position:absolute;top:0;bottom:0;left:0;aspect-ratio:2'></div></div>\
+         <div style='display:flex;width:400px'><div id=item style='height:50px;aspect-ratio:2/1'></div></div>\
+         <div style='display:grid;grid-template-columns:120px 120px;width:240px;height:200px'><div id=cell style='aspect-ratio:1/1'></div><div id=short style='height:40px;aspect-ratio:2'></div></div>\
+         <div style='width:300px'><div id=border style='aspect-ratio:2;box-sizing:border-box;padding:10px;width:200px'></div></div>",
+        800.0,
+    );
+    for (id, w, h) in [
+        ("wide", 320.0, 180.0),
+        ("in", 320.0, 180.0),
+        ("tall", 100.0, 50.0),
+        ("grows", 100.0, 80.0),
+        ("clips", 100.0, 50.0),
+        ("abs", 50.0, 50.0),
+        ("between", 200.0, 100.0),
+        ("item", 100.0, 50.0),
+        ("cell", 120.0, 120.0),
+        ("short", 80.0, 40.0),
+        ("border", 200.0, 100.0),
+    ] {
+        let b = frag(&d, &r, id).rect;
+        assert!(near(b.w, w) && near(b.h, h), "{id}: {}x{}", b.w, b.h);
+    }
+}
+
+#[test]
+fn content_taller_than_an_aspect_ratio_is_not_aligned_within_it() {
+    let (d, r) = lay(
+        "<!doctype html><body style='margin:0'>\
+         <div style='display:grid;width:100px;max-width:50px;aspect-ratio:2;align-content:center'><div id=grid style='height:100px'></div></div>\
+         <div style='display:flex;width:40px;aspect-ratio:2;align-items:center'><div id=row style='height:100px;width:10px'></div></div>\
+         <div style='display:flex;flex-direction:column;width:40px;aspect-ratio:2;justify-content:center'><div id=column style='height:100px'></div></div>",
+        800.0,
+    );
+    for (id, y) in [("grid", 0.0), ("row", 100.0), ("column", 200.0)] {
+        let b = frag(&d, &r, id).rect;
+        assert!(near(b.y, y), "{id}: {}", b.y);
+    }
+}

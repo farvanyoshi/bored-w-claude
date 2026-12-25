@@ -82,6 +82,7 @@ function installRecord(N, G, D) {
     get data() { return this[I].data; }
     get timecode() { return this[I].timecode; }
   }
+  for (const k of ["data", "timecode"]) Object.defineProperty(BlobEvent.prototype, k, { enumerable: true });
 
   // the codecs of a type, or null for one that can't be written
   const codecs = (type) => {

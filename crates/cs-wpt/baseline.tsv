@@ -113,6 +113,7 @@ css/css-flexbox/anonymous-flex-item-006.html	1
 css/css-flexbox/anonymous-flex-item-document-white-space-crash.html	1
 css/css-flexbox/aspect-ratio-intrinsic-size-001.html	1
 css/css-flexbox/aspect-ratio-intrinsic-size-002.html	1
+css/css-flexbox/aspect-ratio-transferred-max-size.html	1
 css/css-flexbox/auto-height-column-with-border-and-padding.html	1
 css/css-flexbox/auto-height-with-flex.html	1
 css/css-flexbox/balance/balance-004.html	1
@@ -120,7 +121,6 @@ css/css-flexbox/balance/balance-line-break-crash.html	1
 css/css-flexbox/balance/balance-min-line-count-007.html	1
 css/css-flexbox/balance/balance-min-line-count-008.html	1
 css/css-flexbox/balance/balance-negative-margin-002.html	1
-css/css-flexbox/balance/balance-percentage-size-002.html	1
 css/css-flexbox/balance/flex-flow-invalid.html	6
 css/css-flexbox/balance/flex-line-count-invalid.html	5
 css/css-flexbox/balance/flex-wrap-computed.html	2
@@ -172,6 +172,9 @@ css/css-flexbox/flex-align-content-end.html	1
 css/css-flexbox/flex-align-content-space-around.html	1
 css/css-flexbox/flex-align-content-space-between.html	1
 css/css-flexbox/flex-align-content-start.html	1
+css/css-flexbox/flex-aspect-ratio-content-box-padding-001.html	1
+css/css-flexbox/flex-aspect-ratio-cross-size-001.html	1
+css/css-flexbox/flex-aspect-ratio-cross-size-002.html	1
 css/css-flexbox/flex-aspect-ratio-img-column-011.html	8
 css/css-flexbox/flex-aspect-ratio-img-column-012.html	1
 css/css-flexbox/flex-aspect-ratio-img-column-013.html	1
@@ -184,13 +187,14 @@ css/css-flexbox/flex-aspect-ratio-img-row-014.html	1
 css/css-flexbox/flex-aspect-ratio-img-row-015.html	1
 css/css-flexbox/flex-aspect-ratio-img-vert-lr.html	1
 css/css-flexbox/flex-aspect-ratio-intrinsic-padding-001.html	1
+css/css-flexbox/flex-aspect-ratio-percentage-height-stale-width.html	1
 css/css-flexbox/flex-aspect-ratio-resize-001.html	1
 css/css-flexbox/flex-base-size-ignores-max-width.html	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-001.html	4
 css/css-flexbox/flex-baseline-overflow-hidden.html	6
 css/css-flexbox/flex-basis-011.html	1
 css/css-flexbox/flex-basis-013.html	20
-css/css-flexbox/flex-basis-014.html	3
+css/css-flexbox/flex-basis-014.html	6
 css/css-flexbox/flex-basis-content-percentage-height.html	2
 css/css-flexbox/flex-basis-intrinsics-001.html	6
 css/css-flexbox/flex-box-wrap.html	1
@@ -218,6 +222,8 @@ css/css-flexbox/flex-flow-013.html	8
 css/css-flexbox/flex-grow-001.xht	1
 css/css-flexbox/flex-grow-009.html	1
 css/css-flexbox/flex-inline.html	1
+css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-001.html	1
+css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-002.html	1
 css/css-flexbox/flex-item-compressible-001.html	4
 css/css-flexbox/flex-item-contains-strict.html	4
 css/css-flexbox/flex-item-content-is-min-width-max-content.html	1
@@ -623,6 +629,7 @@ css/css-flexbox/inline-flexbox-absurd-block-size-crash.html	1
 css/css-flexbox/inline-flexbox-wrap-vertically-width-calculation.html	2
 css/css-flexbox/intrinsic-size/col-wrap-004.html	1
 css/css-flexbox/intrinsic-size/col-wrap-010.html	1
+css/css-flexbox/intrinsic-size/col-wrap-018.html	1
 css/css-flexbox/intrinsic-size/col-wrap-crash.html	1
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html	1
 css/css-flexbox/intrinsic-size/percentage-gap-001.html	1
@@ -995,6 +1002,7 @@ css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-007.html	2
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-008.html	1
 css/css-grid/alignment/grid-inline-baseline.html	1
 css/css-grid/alignment/grid-item-alignment-with-orthogonal-flows.html	2
+css/css-grid/alignment/grid-item-aspect-ratio-justify-self-001.html	1
 css/css-grid/alignment/grid-item-auto-margins-alignment.html	8
 css/css-grid/alignment/grid-item-auto-margins-and-specified-margins-001.html	7
 css/css-grid/alignment/grid-item-auto-margins-and-stretch-001.html	2
@@ -1125,6 +1133,8 @@ css/css-grid/grid-item-non-auto-height-stretch-002.html	1
 css/css-grid/grid-item-non-auto-height-stretch-004.html	1
 css/css-grid/grid-items/anonymous-grid-item-001.html	1
 css/css-grid/grid-items/anonymous-grid-item-002.html	1
+css/css-grid/grid-items/aspect-ratio-grid-item-dynamic-container-shrink-001.html	1
+css/css-grid/grid-items/aspect-ratio-nonreplaced-max-content-contribution-002.html	1
 css/css-grid/grid-items/explicitly-sized-grid-item-as-table.html	1
 css/css-grid/grid-items/grid-auto-margin-and-replaced-item-001.html	1
 css/css-grid/grid-items/grid-automatic-minimum-intrinsic-aspect-ratio-001.html	14
@@ -1135,6 +1145,7 @@ css/css-grid/grid-items/grid-inline-order-property-auto-placement-003.html	1
 css/css-grid/grid-items/grid-inline-order-property-auto-placement-004.html	1
 css/css-grid/grid-items/grid-inline-order-property-auto-placement-005.html	1
 css/css-grid/grid-items/grid-intrinsic-maximums.html	1
+css/css-grid/grid-items/grid-item-aspect-ratio-percent-width-001.html	1
 css/css-grid/grid-items/grid-item-auto-repeat-large-gap.html	1
 css/css-grid/grid-items/grid-item-block-axis-content-contribution-001.html	1
 css/css-grid/grid-items/grid-item-block-axis-content-contribution-002.html	1
@@ -1181,6 +1192,7 @@ css/css-grid/grid-items/grid-item-percentage-resolution-writing-modes-quirks-001
 css/css-grid/grid-items/grid-item-percentage-size-in-positioned-grid-001.html	1
 css/css-grid/grid-items/grid-item-rel-pos-001.html	1
 css/css-grid/grid-items/grid-item-rel-pos-002.html	1
+css/css-grid/grid-items/grid-item-replaced-content-url-004.html	1
 css/css-grid/grid-items/grid-item-script-001.html	1
 css/css-grid/grid-items/grid-items-calc-paddings-001.html	1
 css/css-grid/grid-items/grid-items-em-paddings-001.html	1
@@ -1289,11 +1301,8 @@ css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-004.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-005.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-006.html	1
-css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-007.html	1
-css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-008.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-column-standalone-axis-size-001.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-column-standalone-axis-size-002.html	1
-css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/column/grid-lanes-subgrid-004.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/column/grid-lanes-subgrid-005.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/column/independent-formatting-context.html	1
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/track-sizing/grid-lanes-subgrid-001.html	1
@@ -1333,6 +1342,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/auto-fit-spanning-item-track-si
 css/css-grid/grid-lanes/track-sizing/auto-repeat/auto-repeat-no-children-crash.html	1
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-fit-no-items-crash.html	1
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-006.html	1
+css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-007.html	1
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-027.html	1
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-008.html	1
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-017.html	1
@@ -1419,6 +1429,7 @@ css/css-grid/grid-table-cell-001-crash.html	1
 css/css-grid/grid-template-columns-mixed-calc.html	9
 css/css-grid/grid-tracks-fractional-fr.html	1
 css/css-grid/grid-tracks-stretched-with-different-flex-factors-sum.html	2
+css/css-grid/grid-with-aspect-ratio-uses-content-box-height-for-track-sizing.html	1
 css/css-grid/grid-with-content-dynamic-display-001.html	1
 css/css-grid/grid-with-content-dynamic-display-002.html	1
 css/css-grid/grid-with-dynamic-img.html	1
@@ -1737,9 +1748,9 @@ dom/events/shadow-relatedTarget.html	2
 dom/events/window-composed-path.html	1
 dom/historical-mutation-events.html	10
 dom/historical.html	80
-dom/idlharness.window.html?exclude=Node	626
+dom/idlharness.window.html?exclude=Node	647
 dom/idlharness.window.html?include=Node	317
-dom/interface-objects.html	21
+dom/interface-objects.html	22
 dom/lists/DOMTokenList-Iterable.html	6
 dom/lists/DOMTokenList-coverage-for-attributes.html	169
 dom/lists/DOMTokenList-iteration.html	5
@@ -1874,7 +1885,7 @@ dom/nodes/ParentNode-prepend.html	16
 dom/nodes/ParentNode-properties.html	12
 dom/nodes/ParentNode-querySelector-All-comma-selector.html	2
 dom/nodes/ParentNode-querySelector-All-multiple-not.html	1
-dom/nodes/ParentNode-querySelector-All-scope.html	7
+dom/nodes/ParentNode-querySelector-All-scope.html	8
 dom/nodes/ParentNode-querySelector-argument-stringification.html	3
 dom/nodes/ParentNode-querySelector-attribute-change.html	7
 dom/nodes/ParentNode-querySelector-basic-has.html	1
@@ -1904,7 +1915,7 @@ dom/nodes/ParentNode-querySelector-scope.html	4
 dom/nodes/ParentNode-querySelector-shadowroot-nth-child.html	1
 dom/nodes/ParentNode-querySelector-svg-not-root.html	1
 dom/nodes/ParentNode-querySelector-tag-case.html	6
-dom/nodes/ParentNode-querySelector-xml-capitalization.window.html	1
+dom/nodes/ParentNode-querySelector-xml-capitalization.window.html	2
 dom/nodes/ParentNode-querySelectorAll-case-insensitive-attribute-flag.html	2
 dom/nodes/ParentNode-querySelectorAll-nested-not-has.html	1
 dom/nodes/ParentNode-querySelectorAll-not-descendant.html	1
@@ -1997,10 +2008,10 @@ dom/nodes/moveBefore/moveBefore-subframe-count-crash.html	1
 dom/nodes/namespaced-attribute-mutations.html	10
 dom/nodes/node-appendchild-crash.html	1
 dom/nodes/prepend-on-Document.html	2
-dom/nodes/processing-instruction-attributes.html	1
 dom/nodes/querySelector-empty-id.html	1
 dom/nodes/querySelector-id-nth-child.html	2
 dom/nodes/remove-next-sibling-during-replace-with.html	1
+dom/nodes/remove-unscopable.html	6
 dom/nodes/replaceWith-document-element-crash.html	1
 dom/nodes/rootNode.html	1
 dom/nodes/svg-template-querySelector.html	3
@@ -2036,6 +2047,7 @@ dom/slot-recalc.html	1
 dom/svg-insert-crash.html	1
 dom/traversal/NodeFilter-constants.html	1
 dom/traversal/NodeIterator-removal-during-filtering.html	2
+dom/traversal/TreeWalker-acceptNode-filter-cross-realm.html	5
 dom/traversal/TreeWalker-acceptNode-filter.html	14
 dom/traversal/TreeWalker-basic.html	6
 dom/traversal/TreeWalker-currentNode.html	1

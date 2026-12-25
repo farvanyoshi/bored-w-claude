@@ -4,7 +4,7 @@
 use cs_css::style::SizeKw;
 use cs_css::LpAuto;
 
-use crate::block::{self, has_block_children, hsum, padding};
+use crate::block::{self, has_block_children, hsum, padding, vsum};
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::{flex, grid, inline, multicol, table, Ctx};
 
@@ -98,7 +98,10 @@ pub(crate) fn outer_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let (mut mn, mut mx) = if b.is_replaced() {
         let (mn, mx) = content_sizes(ctx, b);
         (if gives_way(b) { 0.0 } else { mn }, mx)
-    } else if let Some(w) = block::spec_width(s, None, pb) {
+    } else if let Some(w) = block::spec_width(s, None, pb).or_else(|| {
+        let pbv = vsum(&pad) + vsum(&s.border_width);
+        block::ratio_width(b, None, pb, pbv)
+    }) {
         let w = if matches!(b.kind, BoxKind::Block(BlockKind::Table)) {
             w.max(content_sizes(ctx, b).0)
         } else {

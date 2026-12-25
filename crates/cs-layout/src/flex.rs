@@ -273,7 +273,10 @@ fn layout_row<'a>(
                     })
                 }
                 LpAuto::Auto if replaced => spec_width(cs, Some(cw), pbh),
-                LpAuto::Auto => used_spec_width(ctx, c, cw, room, pbh),
+                LpAuto::Auto => used_spec_width(ctx, c, cw, room, pbh).or_else(|| {
+                    let pbv = vsum(&pad) + vsum(&cs.border_width);
+                    block::ratio_width(c, ch, pbh, pbv)
+                }),
             };
             let base_content = match own {
                 Some(v) => v,
@@ -392,11 +395,11 @@ fn layout_row<'a>(
     }
     if lines.len() == 1 {
         if let Some(h) = ch {
-            line_cross[0] = h;
+            line_cross[0] = block::height_for(s, Some(h), line_cross[0]);
         }
     }
     let total: f32 = line_cross.iter().sum::<f32>() + cross_gap * (lines.len() - 1) as f32;
-    let container_h = ch.unwrap_or(total);
+    let container_h = block::height_for(s, ch, total);
     let free_cross = container_h - total;
     let (mut cross_pos, cross_between) = if lines.len() > 1 && free_cross > 0.0 {
         match s.align_content {
@@ -662,7 +665,7 @@ fn layout_column<'a>(
             .sum::<f32>()
             + gap * (n.saturating_sub(1)) as f32;
         max_used = max_used.max(used);
-        let free = ch.map(|h| h - used).unwrap_or(0.0);
+        let free = block::height_for(s, ch, used) - used;
         let autos: usize = items[r.clone()]
             .iter()
             .map(|it| it.m[0].is_none() as usize + it.m[2].is_none() as usize)
@@ -720,7 +723,7 @@ fn layout_column<'a>(
         cross_pos += lc + cross_gap;
     }
     out.children.extend(placed);
-    out.height = ch.unwrap_or(max_used);
+    out.height = block::height_for(&b.style, ch, max_used);
     out.first_baseline = first_baseline;
     out.last_baseline = first_baseline;
     out.empty = false;

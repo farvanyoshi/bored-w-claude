@@ -444,6 +444,13 @@
     get matches() { return this[I].matches; }
   }
 
+  // What an event says is enumerable, as in every browser: libraries copy
+  // events with `for in` (video.js loses every media event otherwise).
+  // Events declared in other files do the same there.
+  for (const C of [Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent, MediaQueryListEvent]) {
+    for (const k of Object.getOwnPropertyNames(C.prototype)) if (k !== "constructor") Object.defineProperty(C.prototype, k, { enumerable: true });
+  }
+
   // ---------------------------------------------------------- EventTarget
 
   const isNode = (v) => v instanceof Node;
@@ -628,7 +635,11 @@
     if (c && c.src === src) return c.fn;
     let fn = null;
     try {
-      fn = N.handler(src);
+      const scoped = N.handler(src);
+      // Names in the attribute are looked up on the element, its form and
+      // its document before the window.
+      const none = Object.create(null);
+      if (scoped) fn = scoped(node.ownerDocument || none, node.form || none, node);
     } catch (e) {
       reportError(e);
     }
@@ -1692,6 +1703,9 @@
   }
   define(Element.prototype, parentNodeMixin);
   define(Element.prototype, childNodeMixin);
+  // What `with` and event handler attributes don't take from an element.
+  const unscopable = (names) => ({ value: Object.fromEntries(names.map((n) => [n, true])), configurable: true });
+  Object.defineProperty(Element.prototype, Symbol.unscopables, unscopable(["after", "append", "before", "prepend", "remove", "replaceChildren", "replaceWith", "slot"]));
 
   // ---------------------------------------------------------- focus and activation
 
@@ -2492,7 +2506,6 @@
   html("HTMLParamElement", ["param"]);
   html("HTMLEmbedElement", ["embed"]);
   html("HTMLObjectElement", ["object"], HTMLElement, (B) => class extends B { get contentDocument() { return null; } get contentWindow() { return null; } });
-  html("HTMLTrackElement", ["track"]);
   html("HTMLSlotElement", ["slot"]);
   html("HTMLMenuElement", ["menu"]);
   html("HTMLFieldSetElement", ["fieldset"], HTMLElement, (B) => class extends B { get elements() { return htmlCollection(() => N.query(this, "button,fieldset,input,object,output,select,textarea", true)); } get type() { return "fieldset"; } });
@@ -2884,7 +2897,7 @@
   html("HTMLCanvasElement", ["canvas"]);
   // <video> and <audio>, in media.js
   let mediaSource, mediaSourceApi = null;
-  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, html, reflect, HTMLElement, source: () => mediaSource() });
+  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, html, reflect, HTMLElement, source: () => mediaSource(), MutationObserver: () => MutationObserver });
   for (const [k, v] of Object.entries(media.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   html("HTMLDetailsElement", ["details"]);
   reflect(G.HTMLDetailsElement.prototype, [["open", "open", "bool"], ["name"]]);
@@ -3025,6 +3038,10 @@
     }
   }
   class CDATASection extends Text {}
+  // (the parser makes comments of them, but scripts expect the interface)
+  class ProcessingInstruction extends CharacterData {
+    constructor() { super(); illegal(); }
+  }
   class Comment extends CharacterData {
     constructor(data) {
       return N.createComment(data === undefined ? "" : String(data));
@@ -3171,6 +3188,7 @@
     }
   }
   define(Document.prototype, parentNodeMixin);
+  Object.defineProperty(Document.prototype, Symbol.unscopables, unscopable(["append", "prepend", "replaceChildren"]));
   defineHandlers(Document.prototype, [...EVENT_NAMES, "readystatechange", "visibilitychange", "fullscreenchange", "pointerlockchange"]);
   class HTMLDocument extends Document {}
 
@@ -3205,8 +3223,9 @@
       if (!["text/html", "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"].includes(type)) {
         throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" + type + "' is not a valid enum value of type DOMParserSupportedType.");
       }
-      // XML is parsed as HTML (no XML parser yet)
-      return N.parseDocument(String(text));
+      // (elements of XML are in the SVG namespace, unless it says XHTML:
+      // there is no namespace of their own for them yet)
+      return N.parseDocument(String(text), type !== "text/html");
     }
   }
   class XMLSerializer {
@@ -4440,7 +4459,7 @@
     DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
     SubmitEvent, FormDataEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
-    HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
+    HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, ProcessingInstruction, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, IntersectionObserverEntry,

@@ -93,6 +93,59 @@ fn keyword_width<'a>(ctx: &Ctx<'a>, b: &'a LBox, k: SizeKw, avail: f32) -> f32 {
     }
 }
 
+/// The `aspect-ratio` of a box that has no size of its own (a replaced one
+/// is sized by [`replaced_size`], a table by its cells).
+fn box_ratio(b: &LBox) -> Option<f32> {
+    let table = matches!(b.kind, BoxKind::Block(BlockKind::Table));
+    b.style.aspect_ratio.filter(|_| !b.is_replaced() && !table)
+}
+
+/// The content-box width that a height of `h` (content box) gives a box
+/// with an `aspect-ratio`. The ratio is of the box that `box-sizing` names.
+fn ratio_width_of(b: &LBox, h: f32, pbh: f32, pbv: f32) -> Option<f32> {
+    let r = box_ratio(b)?;
+    Some(match b.style.border_box {
+        true => ((h + pbv) * r - pbh).max(0.0),
+        false => h * r,
+    })
+}
+
+/// The width that `aspect-ratio` gives a box of a set height.
+pub(crate) fn ratio_width(b: &LBox, cb_h: Option<f32>, pbh: f32, pbv: f32) -> Option<f32> {
+    box_ratio(b)?;
+    let h = spec_height(&b.style, cb_h, pbv)?;
+    ratio_width_of(b, clamp_height(&b.style, h, cb_h, pbv), pbh, pbv)
+}
+
+/// The height that `aspect-ratio` gives a box `cw` wide.
+fn ratio_height(b: &LBox, cw: f32, pbh: f32, pbv: f32) -> Option<f32> {
+    let r = box_ratio(b)?;
+    Some(match b.style.border_box {
+        true => ((cw + pbh) / r - pbv).max(0.0),
+        false => cw / r,
+    })
+}
+
+/// Whether a height that came from `aspect-ratio` gives way to content that
+/// doesn't fit: not when it is clipped or `min-height` says otherwise.
+pub(crate) fn ratio_grows(s: &ComputedStyle) -> bool {
+    s.aspect_ratio.is_some()
+        && s.height.is_auto()
+        && s.min_height.is_auto()
+        && s.overflow_y == Overflow::Visible
+}
+
+/// The height a flex or grid container of `content` height takes when it
+/// was given `ch`: content that outgrows an `aspect-ratio` makes it taller,
+/// rather than being aligned within the ratio's height.
+pub(crate) fn height_for(s: &ComputedStyle, ch: Option<f32>, content: f32) -> f32 {
+    match ch {
+        Some(h) if ratio_grows(s) => h.max(content),
+        Some(h) => h,
+        None => content,
+    }
+}
+
 /// `spec_width`, also for the sizing keywords.
 pub(crate) fn used_spec_width<'a>(
     ctx: &Ctx<'a>,
@@ -702,6 +755,7 @@ fn lay_out_box<'a>(
                 w
             } else {
                 let w = used_spec_width(ctx, b, c.cb_w, room, pbh)
+                    .or_else(|| ratio_width(b, c.cb_h, pbh, pbv))
                     .unwrap_or_else(|| keyword_width(ctx, b, SizeKw::FitContent, room));
                 used_clamp_width(ctx, b, w, c.cb_w, room, pbh)
             };
@@ -721,7 +775,7 @@ fn lay_out_box<'a>(
             } else if is_table {
                 Some(keyword_width(ctx, b, SizeKw::FitContent, room))
             } else {
-                None
+                ratio_width(b, c.cb_h, pbh, pbv)
             };
             let tentative = spec.unwrap_or(room.max(0.0));
             let used = if replaced {
@@ -757,7 +811,11 @@ fn lay_out_box<'a>(
     // ---- heights ----
     let forced_h = c.height.map(|bh| (bh - pbv).max(0.0));
     let spec_h = spec_height(s, c.cb_h, pbv).map(|h| clamp_height(s, h, c.cb_h, pbv));
-    let definite_h = forced_h.or(spec_h);
+    // `aspect-ratio`: the width decides an automatic height
+    let ratio_h = ratio_height(b, cw, pbh, pbv)
+        .filter(|_| forced_h.is_none() && spec_h.is_none())
+        .map(|h| clamp_height(s, h, c.cb_h, pbv));
+    let definite_h = forced_h.or(spec_h).or(ratio_h);
     // quirks mode: percentages see through boxes of automatic height, and
     // `html` and `body` fill the window
     let is = |tag| b.node.is_some_and(|n| ctx.doc.is(n, tag));
@@ -881,14 +939,17 @@ fn lay_out_box<'a>(
 
     let mt = m[0].unwrap_or(0.0);
     let mb = m[2].unwrap_or(0.0);
-    let mut ch = match definite_h {
+    // (content that doesn't fit makes the box taller than its ratio, unless
+    // it is clipped or `min-height` says otherwise)
+    let grows = ratio_h.is_some() && ratio_grows(s);
+    let mut ch = match definite_h.filter(|_| !grows) {
         Some(h) => h,
         None => {
             let mut h = out.height;
             if !collapse_bottom {
                 h += out.mb_pending.resolve();
             }
-            h = h.max(fills.unwrap_or(0.0));
+            h = h.max(fills.unwrap_or(0.0)).max(ratio_h.unwrap_or(0.0));
             // size containment: as if empty
             if is_size_contained(b) && s.container_type == ContainerType::Size {
                 h = 0.0;
@@ -1633,6 +1694,24 @@ pub(crate) fn layout_abs<'a>(
     } else {
         used_spec_width(ctx, b, cb.w, room, pbh)
     };
+    // `aspect-ratio`: a height that is set, or stretched between `top` and
+    // `bottom`, decides an automatic width
+    let stretched_h = match (top, bottom) {
+        (Some(t), Some(bo)) if left.is_none() || right.is_none() => {
+            let (mt, mb) = (m[0].unwrap_or(0.0), m[2].unwrap_or(0.0));
+            Some((cb.h - t - bo - mt - mb - pbv).max(0.0))
+        }
+        _ => None,
+    };
+    let from_stretch = spec_w.is_none() && spec_height(s, Some(cb.h), pbv).is_none();
+    let spec_w = spec_w
+        .or_else(|| ratio_width(b, Some(cb.h), pbh, pbv))
+        .or_else(|| {
+            let h = clamp_height(s, stretched_h?, Some(cb.h), pbv);
+            ratio_width_of(b, h, pbh, pbv).filter(|_| from_stretch)
+        });
+    // with a ratio, only a height that gave the width stays stretched
+    let keeps_ratio = box_ratio(b).is_some() && !(from_stretch && stretched_h.is_some());
     let cw = match (spec_w, left, right) {
         (Some(w), _, _) => w,
         (None, Some(_), Some(_)) => room.max(0.0),
@@ -1669,7 +1748,7 @@ pub(crate) fn layout_abs<'a>(
     let (mt0, mb0) = (m[0].unwrap_or(0.0), m[2].unwrap_or(0.0));
     let forced = match (spec_h, top, bottom) {
         (Some(h), _, _) => Some(clamp_height(s, h, Some(cb.h), pbv) + pbv),
-        (None, Some(t), Some(bo)) if !replaced => Some(
+        (None, Some(t), Some(bo)) if !replaced && !keeps_ratio => Some(
             clamp_height(
                 s,
                 (cb.h - t - bo - mt0 - mb0 - pbv).max(0.0),

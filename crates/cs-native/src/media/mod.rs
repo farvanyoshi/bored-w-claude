@@ -621,10 +621,9 @@ impl Page {
                 continue;
             }
             e.tried.push(c);
-            let playable = self
-                .doc
-                .attr(c, "type")
-                .is_none_or(|t| !can_play(t).is_empty());
+            // (an empty `type` says nothing: players set one)
+            let ty = self.doc.attr(c, "type").filter(|t| !t.trim().is_empty());
+            let playable = ty.is_none_or(|t| !can_play(t).is_empty());
             match self.doc.attr(c, "src") {
                 Some(src) if playable && !src.trim().is_empty() => {
                     return Some((src.to_string(), Some(c)))

@@ -482,6 +482,7 @@ function installRange(N, G, D) {
     }
     get clipboardData() { return this[I].data; }
   }
+  for (const k of ["clipboardData"]) Object.defineProperty(ClipboardEvent.prototype, k, { enumerable: true });
 
   // A `copy`, `cut` or `paste` event for the user's action, or for
   // execCommand. Null unless a listener canceled it, else the text it left.

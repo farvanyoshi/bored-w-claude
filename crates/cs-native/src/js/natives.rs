@@ -869,11 +869,14 @@ fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(wrap(vm, n))
 }
 
-/// `DOMParser`: parse a whole HTML document into a detached document.
+/// `DOMParser`: parse a whole HTML or XML document into a detached document.
 fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
     let html = arg_str(vm, c, 0)?;
     markup_fits(vm, &html)?;
-    let parsed = cs_html::parse_inert_document(&html);
+    let parsed = match c.arg(1) {
+        Value::Bool(true) => cs_html::xml::parse(&html),
+        _ => cs_html::parse_inert_document(&html),
+    };
     let root = doc(vm).import(&parsed, ROOT);
     mark_scripts(vm, &[root]);
     Ok(wrap(vm, root))
@@ -2424,13 +2427,23 @@ fn n_handler(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let no_eval = vm.no_eval.take();
     let proto = vm.realm.function_proto;
-    let call = Call {
-        this: Value::Undefined,
-        args: &[s("event"), s(&src)],
-        new_target: None,
-        callee: c.callee,
+    let mut compile = |args: &[Value]| {
+        let call = Call {
+            this: Value::Undefined,
+            args,
+            new_target: None,
+            callee: c.callee,
+        };
+        dynamic_function(vm, &call, "function", proto)
     };
-    let f = dynamic_function(vm, &call, "function", proto);
+    // The attribute must be a function body by itself before it goes into
+    // the one that puts its scope around it.
+    let f = compile(&[s("event"), s(&src)]).and_then(|_| {
+        compile(&[s(&format!(
+            "with (arguments[0]) with (arguments[1]) with (arguments[2])\n\
+             return function (event) {{\n{src}\n}};"
+        ))])
+    });
     vm.no_eval = no_eval;
     f
 }
@@ -2541,7 +2554,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("createComment", 1, n_create_comment),
         ("createFragment", 0, n_create_fragment),
         ("createDocument", 0, n_create_document),
-        ("parseDocument", 1, n_parse_document),
+        ("parseDocument", 2, n_parse_document),
         ("createDoctype", 1, n_create_doctype),
         ("insert", 4, n_insert),
         ("remove", 1, n_remove),
