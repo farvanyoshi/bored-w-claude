@@ -97,7 +97,7 @@ pub fn page_process(char_width: fn(char) -> usize) -> i32 {
     // which nothing in this process has touched yet.
     let [messages, requests] =
         [0, 1].map(|fd| UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) }));
-    sys::leave_terminal();
+    sys::let_go();
     sys::no_core_dump();
     let Ok(from) = messages.try_clone() else {
         return 1;
@@ -371,10 +371,21 @@ impl Page {
                 runs: new,
             };
             push(&mut out, &head);
+            // a whole picture is megabytes: only parts of a row are copied
             for r in &rects {
+                let row = |y: i32| y as usize * frame.stride() + r.x as usize * 4;
+                if r.w == frame.width as i32 {
+                    shell.write(&out);
+                    out.clear();
+                    shell.write(&frame.pixels[row(r.y)..row(r.bottom())]);
+                    continue;
+                }
                 for y in r.y..r.bottom() {
-                    let at = y as usize * frame.stride() + r.x as usize * 4;
-                    out.extend_from_slice(&frame.pixels[at..at + r.w as usize * 4]);
+                    out.extend_from_slice(&frame.pixels[row(y)..][..r.w as usize * 4]);
+                    if out.len() > 64 << 10 {
+                        shell.write(&out);
+                        out.clear();
+                    }
                 }
             }
         }

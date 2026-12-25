@@ -109,7 +109,7 @@ impl Process {
         let inbox = Arc::new(Inbox::default());
         let (from, its) = (to.try_clone()?, inbox.clone());
         broker::spawn("page-messages", move || {
-            let why = its.fill(from, &waker);
+            let why = its.fill(BufReader::with_capacity(64 << 10, from), &waker);
             lock(&its.queue).over = Some(why.to_string());
             its.changed.notify_all();
             waker();
@@ -122,8 +122,7 @@ impl Process {
 
 impl Inbox {
     /// Read messages until something is wrong with them or they end.
-    fn fill(&self, from: UnixStream, waker: &Waker) -> io::Error {
-        let mut from = BufReader::with_capacity(64 << 10, from);
+    fn fill(&self, mut from: impl Read, waker: &Waker) -> io::Error {
         loop {
             let mut message = match receive(&mut from) {
                 Ok(m) => m,
@@ -447,6 +446,14 @@ impl RemoteEngine {
         viewport: Viewport,
         private: bool,
     ) -> Result<Box<dyn Tab>, String> {
+        let tab = self.new_tab(url, viewport, private);
+        let mut core = self.0.borrow_mut();
+        core.files.visit(url);
+        core.open(&tab.view, url)?;
+        Ok(Box::new(tab))
+    }
+
+    fn new_tab(&mut self, url: &str, viewport: Viewport, private: bool) -> RemoteTab {
         let mut core = self.0.borrow_mut();
         core.next += 1;
         let frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
@@ -468,15 +475,13 @@ impl RemoteEngine {
             unseen: false,
             lost: false,
         }));
-        core.files.visit(url);
-        core.open(&view, url)?;
         core.tabs.retain(|t| t.strong_count() > 0);
         core.tabs.push(Rc::downgrade(&view));
-        Ok(Box::new(RemoteTab {
+        RemoteTab {
             core: self.0.clone(),
             picture,
             view,
-        }))
+        }
     }
 }
 
@@ -769,6 +774,31 @@ impl Tab for RemoteTab {
     }
 }
 
+/// What a tab of this size tells the shell when its page process sends
+/// `bytes`, whatever they are. For `cs-fuzz` and the tests.
+#[doc(hidden)]
+pub fn hear(bytes: &[u8], width: u32, height: u32) -> (Vec<TabEvent>, Vec<Rect>, String) {
+    let core = Core::new(Options::default(), Arc::new(|| {}));
+    let mut engine = RemoteEngine(Rc::new(RefCell::new(core)));
+    let viewport = Viewport {
+        width,
+        height,
+        scale: 1.0,
+    };
+    let mut tab = engine.new_tab("about:blank", viewport, false);
+    let inbox = Inbox::default();
+    lock(&inbox.pictures).insert(tab.view.borrow().id, tab.picture.clone());
+    // (few enough messages that none has to wait)
+    inbox.fill(
+        &bytes[..bytes.len().min(MAX_WAITING)],
+        &(Arc::new(|| {}) as Waker),
+    );
+    while let Some(m) = inbox.next(None) {
+        engine.0.borrow_mut().take(m);
+    }
+    (tab.poll_events(), tab.take_damage(), tab.url())
+}
+
 /// `cellsurf --dump-layout`: load `url` and return a text dump of its
 /// fragment tree.
 pub fn dump_layout(
@@ -793,4 +823,93 @@ pub fn dump_layout(
         }
     }
     Err("the page process didn't answer".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::push;
+
+    fn state(url: &str) -> FromPage {
+        FromPage::State {
+            tab: 1,
+            url: url.into(),
+            title: "t".into(),
+            failed: false,
+            zoom: 1.0,
+        }
+    }
+
+    fn frame(size: (u32, u32), rects: Vec<Rect>) -> FromPage {
+        FromPage::Frame {
+            tab: 1,
+            width: size.0,
+            height: size.1,
+            rects,
+            runs: None,
+        }
+    }
+
+    #[test]
+    fn an_address_leads_to_no_file() {
+        let secret = || "file:///etc/passwd".to_string();
+        let mut b = Vec::new();
+        push(&mut b, &state("https://a.example/"));
+        push(&mut b, &state(&secret()));
+        let link = |url: Option<String>| HintTarget {
+            rect: Rect::default(),
+            kind: HintKind::Link,
+            url,
+            text: String::new(),
+        };
+        let events = vec![
+            TabEvent::UrlChanged(secret()),
+            TabEvent::StatusText(Some(secret())),
+            TabEvent::OpenTab {
+                url: secret(),
+                background: false,
+            },
+            TabEvent::Popup {
+                id: 1,
+                background: false,
+            },
+            TabEvent::HintTargets(vec![link(Some(secret())), link(None)]),
+        ];
+        push(&mut b, &FromPage::Events(1, events));
+        // (and tabs that there aren't)
+        push(&mut b, &FromPage::Events(7, vec![TabEvent::CloseRequested]));
+        let (events, _, url) = hear(&b, 8, 8);
+        let want = [
+            TabEvent::StatusText(None),
+            TabEvent::HintTargets(vec![link(None)]),
+        ];
+        assert_eq!(events, want);
+        assert_eq!(url, "https://a.example/");
+    }
+
+    #[test]
+    fn pixels_stay_in_the_picture() {
+        let last = || FromPage::Events(1, vec![TabEvent::CloseRequested]);
+        let whole = Rect::new(0, 0, 8, 8);
+        for (size, rect, pixels, goes_on, damage) in [
+            ((8, 8), Rect::new(6, 7, 2, 1), 8, true, 1),
+            // a size that is no longer the tab's
+            ((9, 9), Rect::new(8, 8, 1, 1), 4, true, 0),
+            ((8, 8), Rect::new(6, 7, 3, 1), 12, false, 0),
+            ((8, 8), Rect::new(-1, 0, 2, 1), 8, false, 0),
+            ((8, 8), Rect::new(0, 0, 0, 1), 0, false, 0),
+            ((1 << 20, 1 << 20), whole, 256, false, 0),
+        ] {
+            let mut b = Vec::new();
+            push(&mut b, &frame(size, vec![rect]));
+            b.extend(vec![1; pixels]);
+            push(&mut b, &last());
+            let (events, got, _) = hear(&b, 8, 8);
+            assert_eq!(
+                (!events.is_empty(), got.len()),
+                (goes_on, damage),
+                "{rect:?}"
+            );
+        }
+    }
 }

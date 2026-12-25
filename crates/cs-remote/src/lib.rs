@@ -27,7 +27,7 @@ mod proto;
 mod sys;
 mod wire;
 
-pub use engine::{dump_layout, RemoteEngine};
+pub use engine::{dump_layout, hear, RemoteEngine};
 pub use jail::write_only_below;
 pub use page::page_process;
 
@@ -42,4 +42,73 @@ pub struct Options {
     pub memory: usize,
     /// Lock the process up. (Off for `--no-sandbox`.)
     pub confined: bool,
+}
+
+/// Messages that a page process might send, made with the random numbers of
+/// `below` (each less than its argument). For `cs-fuzz`.
+#[doc(hidden)]
+pub fn chatter(below: &mut dyn FnMut(u64) -> u64) -> Vec<u8> {
+    use cs_api::*;
+    use proto::FromPage;
+    let mut out = Vec::new();
+    for _ in 0..1 + below(6) {
+        let n = below(1 << 32);
+        let tab = 1 + u32::from(below(8) == 0);
+        let urls = [
+            "https://a.example/",
+            "file:///etc/passwd",
+            "x:",
+            "",
+            "FILE:/etc/x",
+        ];
+        let url = urls[below(5) as usize].to_string();
+        let rect = Rect::new(below(9) as i32 - 1, below(8) as i32, below(8) as i32, 1);
+        let message = match below(5) {
+            0 => FromPage::State {
+                tab,
+                url,
+                title: "t".into(),
+                failed: false,
+                zoom: f32::from_bits(n as u32),
+            },
+            1 => FromPage::Frame {
+                tab,
+                width: 8,
+                height: 8,
+                rects: vec![rect],
+                runs: (below(2) == 0).then(|| vec![TextRun::default()]),
+            },
+            2 => FromPage::Text(n, Ok(url)),
+            _ => {
+                let event = match below(7) {
+                    0 => TabEvent::UrlChanged(url),
+                    1 => TabEvent::StatusText(Some(url)),
+                    2 => TabEvent::OpenTab {
+                        url,
+                        background: true,
+                    },
+                    3 => TabEvent::HintTargets(vec![HintTarget {
+                        rect,
+                        kind: HintKind::Link,
+                        url: Some(url),
+                        text: String::new(),
+                    }]),
+                    4 => TabEvent::Dialog(DialogRequest {
+                        id: n,
+                        kind: DialogKind::Files(Pick::Files),
+                        message: url,
+                        origin: String::new(),
+                    }),
+                    5 => TabEvent::Progress(n as f32),
+                    _ => TabEvent::Copy(url),
+                };
+                FromPage::Events(tab, vec![event])
+            }
+        };
+        wire::push(&mut out, &message);
+        if matches!(message, FromPage::Frame { .. }) {
+            out.extend(vec![n as u8; 4 * below(9) as usize]);
+        }
+    }
+    out
 }

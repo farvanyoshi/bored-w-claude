@@ -365,6 +365,7 @@ dependencies = [
  "cs-net",
  "cs-paint",
  "cs-player",
+ "cs-remote",
  "cs-term",
  "kelp",
 ]

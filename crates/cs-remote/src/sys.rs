@@ -81,10 +81,21 @@ pub(crate) fn recv_fd(from: &UnixStream) -> io::Result<OwnedFd> {
     }
 }
 
-/// Leave the terminal: no key or escape sequence can be faked through it.
-pub(crate) fn leave_terminal() {
-    // SAFETY: no pointers.
-    unsafe { libc::setsid() };
+/// Leave the terminal, and close every file but the first three: what the
+/// shell had open when it started this process, the terminal among it. No
+/// key or escape sequence can then be faked. To be called before anything
+/// is opened.
+pub(crate) fn let_go() {
+    // SAFETY: no pointers, and nothing here uses those descriptors.
+    unsafe {
+        libc::setsid();
+        if libc::syscall(libc::SYS_close_range, 3, u32::MAX, 0) != 0 {
+            // (Linux before 5.9)
+            (3..4096).for_each(|fd| {
+                libc::close(fd);
+            });
+        }
+    }
 }
 
 /// No image of the memory, which holds sign-ins, is left after a crash.

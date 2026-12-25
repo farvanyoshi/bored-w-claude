@@ -11,6 +11,7 @@ on:
       - tools/clean-check.sh
       - crates/cs-cef/**
       - crates/cs-audio/**
+      - crates/cs-remote/**
       - crates/cellsurf/src/chromium.rs
       - crates/cellsurf/src/main.rs
       - crates/cs-codec/src/bzip2.rs
@@ -41,6 +42,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo build --release
+      - name: The page process is locked up on both processors
+        run: cargo test --release -p cs-remote
       - name: Bare containers of several distributions
         run: |
           check() {

@@ -688,7 +688,10 @@ fn native_pages_run_in_a_locked_process() {
     let after = stat.rsplit(')').next().unwrap();
     let session = after.split_whitespace().nth(3).unwrap();
     assert_eq!(session, pid.to_string());
-    for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten() {
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .flatten()
+    {
         let to = std::fs::read_link(fd.path()).unwrap_or_default();
         let to = to.display().to_string();
         let fine = to.starts_with("socket:") || to.ends_with("/cellsurf.log");
@@ -697,9 +700,13 @@ fn native_pages_run_in_a_locked_process() {
 
     // SAFETY: no pointers.
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    t.wait_for("word of the crash", limit, |s| status_shows(s, "page crashed"));
+    t.wait_for("word of the crash", limit, |s| {
+        status_shows(s, "page crashed")
+    });
     t.send(b"r");
-    t.wait_for("the page again", limit, |s| !status_shows(s, "page crashed"));
+    t.wait_for("the page again", limit, |s| {
+        !status_shows(s, "page crashed")
+    });
     assert_ne!(page_process(&t), pid);
     t.wait_for("its title", limit, |s| s.row_text(0).contains("alive"));
     t.send(b"q");

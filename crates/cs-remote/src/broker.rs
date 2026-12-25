@@ -48,8 +48,12 @@ pub(crate) fn start(requests: UnixStream, files: Arc<Files>) -> io::Result<()> {
 }
 
 pub(crate) fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    let thread = std::thread::Builder::new().name(name.into());
-    thread.spawn(f).map(|_| ())
+    // (boxed, so that the code to start a thread is there only once)
+    fn start(name: &str, f: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        let thread = std::thread::Builder::new().name(name.into());
+        thread.spawn(f).map(|_| ())
+    }
+    start(name, Box::new(f))
 }
 
 fn answer(mut s: UnixStream, files: &Files) -> io::Result<()> {
