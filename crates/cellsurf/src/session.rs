@@ -1,6 +1,7 @@
 //! A terminal session: owns the tty, knows the terminal's capabilities and
 //! geometry, and turns raw input into higher-level events.
 
+use std::collections::VecDeque;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,63 @@ pub struct SessionOptions {
     pub protocol: Option<Protocol>,
     pub cell_size: Option<(u32, u32)>,
     pub dither: bool,
+    /// None: when the terminal is on another computer ([`over_ssh`]).
+    pub low_data: Option<bool>,
+}
+
+/// Is the terminal on another computer?
+pub fn over_ssh() -> bool {
+    ["SSH_TTY", "SSH_CONNECTION"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
+/// Low-data mode: how much may be on its way to the terminal, in bytes,
+/// before the next frame waits.
+const IN_FLIGHT: usize = 32 << 10;
+
+/// After this long without an answer, stop waiting for it. (Less through
+/// tmux, which drops what a window that is not in view sends on.)
+const PATIENCE: Duration = Duration::from_secs(15);
+const PATIENCE_TMUX: Duration = Duration::from_secs(5);
+
+/// Frames on their way to the terminal. SSH takes megabytes ahead of what
+/// the link carries, which puts the screen many seconds behind the keys; so
+/// each frame ends with a status query, and the answers say how far the
+/// terminal got.
+#[derive(Default)]
+struct Pace {
+    /// Sizes of the frames not yet answered.
+    sent: VecDeque<usize>,
+    /// The terminal has answered at all (else nothing waits).
+    answers: bool,
+    /// When the oldest of them was last known to be on its way.
+    since: Option<Instant>,
+}
+
+impl Pace {
+    fn wrote(&mut self, bytes: usize) {
+        if self.sent.is_empty() {
+            self.since = Some(Instant::now());
+        }
+        self.sent.push_back(bytes);
+        if !self.answers && self.sent.len() > 64 {
+            self.sent.pop_front();
+        }
+    }
+
+    fn answered(&mut self) {
+        self.answers = true;
+        self.sent.pop_front();
+        self.since = Some(Instant::now());
+    }
+
+    fn behind(&mut self, patience: Duration) -> bool {
+        if self.since.is_some_and(|t| t.elapsed() > patience) {
+            self.sent.clear();
+        }
+        self.answers && self.sent.iter().sum::<usize>() > IN_FLIGHT
+    }
 }
 
 pub struct Session {
@@ -44,6 +102,8 @@ pub struct Session {
     /// No protocol was asked for: follow what the terminal says.
     auto_protocol: bool,
     pub dither: bool,
+    pub low_data: bool,
+    pace: Pace,
     sig: SignalPipe,
     pending_since: Option<Instant>,
     forced_cell: Option<(u32, u32)>,
@@ -81,6 +141,8 @@ impl Session {
             last_cell: None,
             auto_protocol: opts.protocol.is_none(),
             dither: opts.dither,
+            low_data: opts.low_data.unwrap_or_else(over_ssh),
+            pace: Pace::default(),
             sig,
             pending_since: None,
             forced_cell: opts.cell_size,
@@ -166,6 +228,7 @@ impl Session {
             kitty_placeholders: self.protocol == Protocol::Kitty && self.caps.kitty_placeholders(),
             kitty_keeps_covered: self.caps.kitty_keeps_covered(),
             moves: self.caps.moves(self.protocol),
+            low_data: self.low_data,
         }
     }
 
@@ -186,6 +249,34 @@ impl Session {
 
     pub fn write(&self, data: &[u8]) {
         let _ = self.tty.write_all(data);
+    }
+
+    /// [`Session::write`] a frame of the screen.
+    pub fn write_frame(&mut self, mut data: Vec<u8>) {
+        if self.low_data {
+            // tmux answers for itself: through it, to ask the terminal
+            if self.through_tmux() {
+                cs_term::tmux::wrap(b"\x1b[5n", &mut data);
+            } else {
+                data.extend_from_slice(b"\x1b[5n");
+            }
+            self.pace.wrote(data.len());
+        }
+        self.write(&data);
+    }
+
+    /// The terminal is too far behind for another frame yet.
+    pub fn behind(&mut self) -> bool {
+        let patience = if self.through_tmux() {
+            PATIENCE_TMUX
+        } else {
+            PATIENCE
+        };
+        self.low_data && self.pace.behind(patience)
+    }
+
+    fn through_tmux(&self) -> bool {
+        self.caps.in_tmux && self.caps.tmux.passthrough
     }
 
     /// Absolute terminal pixel → (0-based cell, pixel within viewport).
@@ -254,6 +345,9 @@ impl Session {
                 Ok(_) => {
                     for ev in self.parser.feed(&buf) {
                         match ev {
+                            Event::Response(Response::Other(r)) if r == b"\x1b[0n" => {
+                                self.pace.answered()
+                            }
                             Event::Response(r) => {
                                 if self.on_reply(r) {
                                     out.push(SessionEvent::Resized);
@@ -284,6 +378,11 @@ impl Session {
     }
 
     pub fn finish(&mut self) {
+        // answers still on their way would end up at the shell's prompt
+        let end = Instant::now() + Duration::from_millis(1500);
+        while self.pace.answers && !self.pace.sent.is_empty() && Instant::now() < end {
+            self.poll(Some(Duration::from_millis(50)));
+        }
         // (a terminal that never answered won't now)
         if self.caps.answered {
             self.tty.leave(Duration::from_millis(1500));
@@ -303,4 +402,35 @@ pub fn leave_sequence(pixel_mouse: bool) -> Vec<u8> {
     v.extend_from_slice(b"\x1b]22;default\x1b\\\x1b[23;2t");
     v.extend_from_slice(b"\x1b[0m\x1b[8h\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l");
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_wait_for_a_terminal_that_answers() {
+        let mut p = Pace::default();
+        // never answered: nothing to wait for
+        p.wrote(IN_FLIGHT * 4);
+        assert!(!p.behind(PATIENCE));
+        p.answered();
+        p.wrote(100);
+        assert!(!p.behind(PATIENCE), "small frames go on");
+        p.wrote(IN_FLIGHT);
+        assert!(p.behind(PATIENCE));
+        p.answered();
+        assert!(!p.behind(PATIENCE));
+        // an answer that got lost
+        p.wrote(IN_FLIGHT);
+        p.since = Instant::now().checked_sub(PATIENCE * 2);
+        assert!(!p.behind(PATIENCE));
+    }
+
+    #[test]
+    fn the_answer_is_read_as_one() {
+        let ev = InputParser::new().feed(b"\x1b[0n");
+        let want = Response::Other(b"\x1b[0n".to_vec());
+        assert_eq!(ev, [Event::Response(want)]);
+    }
 }

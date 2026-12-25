@@ -92,7 +92,9 @@ impl Term {
         if is_root() && !args.contains(&"native") {
             cmd.arg("--no-sandbox"); // Chromium can't make one as root
         }
-        cmd.args(args)
+        // (SSH_TTY below would turn it on; a later --low-data wins)
+        cmd.arg("--no-low-data")
+            .args(args)
             // no downloads of block lists in tests
             .env("CELLSURF_BLOCK_LISTS", "")
             .env("CELLSURF_HOME", home)
@@ -108,6 +110,7 @@ impl Term {
             .env_remove("TMUX")
             .env_remove("COLORTERM")
             .env_remove("CELLSURF_KITTY_PLACEHOLDERS")
+            .env_remove("SSH_CONNECTION")
             // the clipboard to use is the terminal's, not this computer's
             .env("SSH_TTY", "/dev/pts/e2e")
             .env_remove("DISPLAY")
@@ -1346,6 +1349,42 @@ fn demo_mode_draws_iterm2_images() {
     );
     t.pump(Duration::from_millis(200));
     assert!(t.raw[end..].ends_with(RESTORE), "terminal was not restored");
+}
+
+/// Low-data mode: once the terminal answers status queries, a big frame it
+/// has not answered for holds the next one back.
+#[test]
+fn low_data_waits_for_the_terminal() {
+    let line = "<p>the quick brown fox jumps over the lazy dog, again and again and again</p>";
+    let page = format!(
+        "<!doctype html><title>long page</title>{}",
+        line.repeat(300)
+    );
+    let port = serve(vec![("/", page)]);
+    let home = temp_home("low-data");
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "native", "--temp-profile", "--low-data", &url];
+    let mut t = Term::spawn(&args, &home);
+    t.wait_for("the page", Duration::from_secs(20), |s| {
+        s.row_text(ROWS as usize - 1).contains("long page")
+    });
+    t.pump(Duration::from_millis(500));
+    assert!(contains(&t.raw, b"\x1b[5n"), "frames must end with a query");
+    assert!(t.screen.row_text(ROWS as usize - 1).contains("low data"));
+    let answer = b"\x1b[0n".repeat(100);
+    t.send(&answer);
+    t.pump(Duration::from_millis(300));
+    let start = t.raw.len();
+    t.send(b" ");
+    t.pump(Duration::from_millis(700));
+    let first = t.raw.len();
+    assert!(first - start > 32 << 10, "a big frame: {}", first - start);
+    t.send(b" ");
+    t.pump(Duration::from_millis(700));
+    assert_eq!(t.raw.len(), first, "drawn before the answer");
+    t.send(&answer);
+    t.pump(Duration::from_millis(700));
+    assert!(t.raw.len() > first, "not drawn after the answer");
 }
 
 /// The demo with half-blocks: no image protocol at all, only `▀` cells

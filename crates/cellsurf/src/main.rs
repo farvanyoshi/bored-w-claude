@@ -189,6 +189,9 @@ fn main() {
     if config.flag("dither") == Some(false) {
         args.dither = false;
     }
+    if args.low_data.is_none() && config.get("low_data") != Some("auto") {
+        args.low_data = config.flag("low_data");
+    }
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
@@ -280,6 +283,7 @@ fn start_session(args: &args::Args) -> Session {
         protocol: args.protocol,
         cell_size: args.cell,
         dither: args.dither,
+        low_data: args.low_data,
     }) {
         Ok(s) => s,
         Err(e) => {
