@@ -19,6 +19,7 @@ use cs_net::lock;
 use crate::broker;
 use crate::files::Files;
 use crate::proto::{Do, FromPage, Setup, ToPage, MAX_EVENTS, MAX_RECTS};
+use crate::sys;
 use crate::wire::{message, weigh, Wire};
 use crate::Options;
 
@@ -149,8 +150,12 @@ impl Process {
     fn start(opts: &Options, files: &Arc<Files>, waker: Waker) -> io::Result<Process> {
         let (to, theirs) = UnixStream::pair()?;
         let (requests, their_requests) = UnixStream::pair()?;
-        // (this program, even if there is a newer one at its place)
+        [&to, &theirs].into_iter().for_each(sys::room);
+        // (this program; on Linux even if there is a newer one at its place)
+        #[cfg(target_os = "linux")]
         let mut command = Command::new("/proc/self/exe");
+        #[cfg(target_os = "macos")]
+        let mut command = Command::new(std::env::current_exe()?);
         command
             .arg(crate::PAGE_PROCESS)
             .stdin(OwnedFd::from(theirs))

@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[dependencies]
 cs-api.workspace = true
 cs-audio.workspace = true
 cs-block.workspace = true

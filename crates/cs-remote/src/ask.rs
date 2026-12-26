@@ -43,6 +43,7 @@ impl Broker {
     fn request(&self, r: &Request) -> io::Result<UnixStream> {
         let (mut mine, theirs) = UnixStream::pair()?;
         sys::send_fd(&self.0, &theirs)?;
+        sys::wait_until_arrived(&mine);
         drop(theirs);
         send(&mut mine, r)?;
         Ok(mine)
