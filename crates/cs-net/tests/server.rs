@@ -553,3 +553,39 @@ fn redirects_apply_the_referrer_policy_again() {
         ("localhost".into(), format!("http://127.0.0.1:{port}/"))
     );
 }
+
+static TAINT_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// `/to-other` passes a post on to another origin; anything else answers
+/// with the `Origin` it received.
+fn taint_handler(path: &str, headers: &str) -> Vec<u8> {
+    let port = TAINT_PORT.load(Ordering::SeqCst);
+    if path == "/to-other" {
+        return format!(
+            "HTTP/1.1 307 X\r\nLocation: http://localhost:{port}/end\r\nContent-Length: 0\r\n\r\n"
+        )
+        .into_bytes();
+    }
+    let o = headers
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("origin")
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_else(|| "none".into());
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{o}", o.len()).into_bytes()
+}
+
+/// A server can't pass a post on to a third one in the sender's name.
+#[test]
+fn a_redirect_to_a_third_origin_loses_the_sender() {
+    let (port, _) = server(taint_handler);
+    TAINT_PORT.store(port, Ordering::SeqCst);
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/to-other")).unwrap();
+    let mut req = Request::get(url);
+    req.method = "POST".into();
+    req.headers.set("Origin", "http://a.example");
+    let r = Client::new().fetch(req).unwrap();
+    assert_eq!(String::from_utf8(r.body).unwrap(), "null");
+}

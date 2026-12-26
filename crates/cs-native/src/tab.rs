@@ -659,6 +659,16 @@ impl TabCore {
             req.method = "POST".into();
             req.headers.set("Content-Type", ctype);
             req.body = body.clone();
+            // which site sent the form, so that a server can refuse others'
+            // (`null` as for the referrer: nothing leaves https for http)
+            if let Some(f) = &from {
+                let lower = f.origin.url.is_potentially_trustworthy();
+                let origin = match lower && !u.is_potentially_trustworthy() {
+                    true => "null".to_string(),
+                    false => f.origin.serialized(),
+                };
+                req.headers.set("Origin", &origin);
+            }
         }
         let referrer = from.as_ref().and_then(|f| referrer_for(&f.origin.url, &u));
         if let Some(r) = &referrer {

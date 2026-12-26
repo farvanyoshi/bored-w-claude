@@ -155,3 +155,41 @@ fn an_attachment_is_saved_not_shown() {
     assert_eq!(files(&home), ["Downloads/a.html"]);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn a_form_says_which_site_sent_it() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = target.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in target.incoming().flatten() {
+            let mut chunk = [0u8; 4096];
+            let n = s.read(&mut chunk).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let page: &'static str = Box::leak(
+        format!(
+            "<form id=f method=post action=http://localhost:{to}/x><input name=a value=1></form>\
+             <script>f.submit()</script>"
+        )
+        .into_boxed_str(),
+    );
+    let port = serve(vec![("/p", "Content-Type: text/html\r\n", page)]);
+    let (mut engine, _tab) = open(Default::default(), &format!("http://127.0.0.1:{port}/p"));
+    let start = Instant::now();
+    let head = loop {
+        engine.pump();
+        if let Ok(head) = rx.try_recv() {
+            break head.to_ascii_lowercase();
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no form arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        head.contains(&format!("\r\norigin: http://127.0.0.1:{port}\r\n")),
+        "{head}"
+    );
+}

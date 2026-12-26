@@ -708,7 +708,15 @@ impl Client {
                         req.headers.0.retain(|(k, _)| {
                             !k.eq_ignore_ascii_case("content-type")
                                 && !k.eq_ignore_ascii_case("content-length")
+                                && !(req.navigation && k.eq_ignore_ascii_case("origin"))
                         });
+                    }
+                    // a server that passes another site's request on to a
+                    // third doesn't pass on whose it was (Fetch, "tainted")
+                    let here = req.url.origin();
+                    let sender = req.headers.get("origin");
+                    if next.origin() != here && sender.is_some_and(|o| o != here) {
+                        req.headers.set("Origin", "null");
                     }
                     if next.origin() != req.url.origin() {
                         req.headers

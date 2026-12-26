@@ -283,8 +283,14 @@ impl FetchPlan {
         if !h.has("accept") {
             h.set("Accept", "*/*");
         }
+        // a server refuses other sites' requests by it, so another site's
+        // request that may change something says who asks, CORS or not
         if self.cross && self.mode == Mode::Cors {
             h.set("Origin", &self.origin);
+        } else if self.cross && !matches!(self.method.as_str(), "GET" | "HEAD") {
+            let down = self.page.url.is_potentially_trustworthy()
+                && !self.url.is_potentially_trustworthy();
+            h.set("Origin", if down { "null" } else { &self.origin });
         }
         r.headers = h;
         r
@@ -666,6 +672,15 @@ mod tests {
             let e = done(step).unwrap_err();
             assert!(e.contains("not an HTTP"), "{loc}: {e}");
         }
+    }
+
+    #[test]
+    fn a_post_to_another_site_says_who_asks_without_cors_too() {
+        let page = Origin::of(&u(PAGE));
+        let mut s = spec("POST", "https://b.example/x", &[]);
+        s.mode = Mode::NoCors;
+        let (_, step) = FetchPlan::start(s, &page);
+        assert_eq!(sent(step).headers.get("origin"), Some("https://a.example"));
     }
 
     #[test]
