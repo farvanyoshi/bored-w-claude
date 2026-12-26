@@ -19,21 +19,43 @@ pub(crate) const KEEP: u64 = 2;
 /// What the engine needs besides its files: the processor's kind and
 /// number of cores, its own threads, and pairs of sockets, on which its
 /// requests go. (Connecting such a socket is `network-outbound`.)
-///
-/// Two system calls are refused altogether, because the sandbox lets them
-/// through: with `sysctl` (not `sysctlbyname`) a program can read the
-/// environment of the user's others, where some keep passwords, and with
-/// `proc_info` see which there are.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow sysctl-read (sysctl-name-prefix "hw."))
 (allow signal (target self))
 (allow process-info* (target self))
 (allow system-socket (socket-domain AF_UNIX))
-(deny dynamic-code-generation)
-(allow syscall-unix)
-(deny syscall-unix (syscall-number SYS_sysctl SYS_proc_info))
+(deny syscall-unix)
 "#;
+
+/// The system calls that it may make, as far as the system knows them. Of
+/// those that the rules above don't cover, `sysctl` (which `sysctlbyname`
+/// doesn't need) would give it the arguments and the environment of the
+/// user's other programs, where some keep passwords.
+const CALLS: &str = "
+    __disable_threadsignal __pthread_canceled __pthread_kill
+    __pthread_sigmask __semwait_signal __semwait_signal_nocancel
+    abort_with_payload access bsdthread_create bsdthread_ctl
+    bsdthread_terminate change_fdguard_np chmod close close_nocancel
+    crossarch_trap csops csops_audittoken dup dup2 exit faccessat fchmod fcntl
+    fcntl_nocancel fdatasync fgetxattr flock fstat64 fstatat64 fstatfs64 fsync
+    fsync_nocancel ftruncate getattrlist getattrlistbulk getdirentries64
+    getegid getentropy geteuid getfsstat64 getgid getpeername getpid
+    getpriority getrlimit getrusage getsockname getsockopt gettimeofday getuid
+    getxattr guarded_close_np guarded_open_np ioctl issetugid kdebug_trace64
+    kdebug_trace_string kdebug_typefilter kevent kevent_id kevent_qos kqueue
+    kqueue_workloop_ctl lseek lstat64 madvise mincore mkdir mlock mmap mprotect
+    msync munlock munmap open open_nocancel openat openat_nocancel pathconf
+    poll poll_nocancel pread pread_nocancel psynch_cvbroad psynch_cvclrprepost
+    psynch_cvsignal psynch_cvwait psynch_mutexdrop psynch_mutexwait
+    psynch_rw_rdlock psynch_rw_unlock psynch_rw_wrlock pwrite pwrite_nocancel
+    read read_nocancel readlink readv readv_nocancel recvfrom recvfrom_nocancel
+    recvmsg recvmsg_nocancel rename rmdir select select_nocancel sendmsg
+    sendmsg_nocancel sendto sendto_nocancel setsockopt shutdown sigaction
+    sigaltstack sigprocmask sigreturn socketpair stat64 statfs64 sysctlbyname
+    thread_selfid ulock_wait ulock_wait2 ulock_wake umask unlink unlinkat
+    work_interval_ctl workq_kernreturn write write_nocancel writev
+    writev_nocancel";
 
 /// Make this the page process: from now on it opens only the paths in
 /// `files`, with the rights given ([`READ`], [`KEEP`]), and does nothing else
@@ -74,6 +96,11 @@ fn rules(files: &[(PathBuf, u64)]) -> Rules {
         text: PROFILE.into(),
         names: Vec::new(),
     };
+    for call in CALLS.split_whitespace() {
+        r.text += &format!(
+            "(when (defined? 'SYS_{call}) (allow syscall-unix (syscall-number SYS_{call})))\n"
+        );
+    }
     // the directories and links that lead there
     let mut way = BTreeSet::new();
     for (path, rights) in files {
