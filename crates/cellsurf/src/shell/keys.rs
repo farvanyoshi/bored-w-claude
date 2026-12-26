@@ -21,6 +21,7 @@ const DEFAULT: &[(&str, &str)] = &[
     ("H", "back"), ("L", "forward"), ("r", "reload"), ("R", "hard-reload"),
     ("o", "open"), ("ge", "open"), ("O", "new-tab"), ("t", "new-tab"), ("P", "new-private-tab"),
     ("gh", "home"), ("gu", "parent"), ("gr", "reader"),
+    ("e", "edit"), ("gc", "edit-code"), ("ctrl+e", "edit-box"),
     ("f", "hint"), ("F", "hint-tab"),
     ("J", "next-tab"), ("gt", "next-tab"), ("K", "previous-tab"), ("gT", "previous-tab"),
     ("g1", "tab 1"), ("g2", "tab 2"), ("g3", "tab 3"), ("g4", "tab 4"), ("g5", "tab 5"),
