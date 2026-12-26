@@ -47,9 +47,9 @@ terminal emulator, and a hostile certificate authority.
   (`cs-remote`): it can open the fonts, the certificates and its own cookies
   and storage, but not connect, start programs or signal others. On Linux
   Landlock and a filter of system calls (seccomp) see to that, on macOS the
-  system's sandbox, which keeps it from the system's services as well. It asks cellsurf for connections, files, downloads and sound. What
-  it sends is taken for hostile: its form, its meaning, and the addresses the
-  shell would show or follow.
+  system's sandbox, with a list of system calls as well. It asks cellsurf for
+  connections, files, downloads and sound. What it sends is taken for hostile:
+  its form, its meaning, and the addresses the shell would show or follow.
 - **A page from the disk gets what pages are made of**
   (`cs-remote/src/files.rs`): files with an extension of the web, and none
   that are hidden or lie in a hidden directory. Any other file is shown only

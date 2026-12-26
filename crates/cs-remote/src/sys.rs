@@ -236,7 +236,8 @@ mod tests {
     }
 
     /// A page process can add descriptors to its messages, which the shell
-    /// reads as bytes. (On macOS the kernel, not the shell, keeps them.)
+    /// reads as bytes. (macOS doesn't close them, but the shell doesn't
+    /// get them either: see the README.)
     #[test]
     #[cfg(target_os = "linux")]
     fn a_descriptor_that_nobody_asked_for_is_closed() {
