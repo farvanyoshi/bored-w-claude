@@ -356,6 +356,9 @@ pub(crate) struct Page {
     pub created: Instant,
     /// Every style has to be computed again.
     pub style_dirty: bool,
+    /// What is hovered, focused, pressed or the target changed: some styles
+    /// may have too.
+    pub state_dirty: bool,
     /// Styles, or the layout, may be out of date after changes of `doc`.
     dom_dirty: bool,
     /// Everything has to be laid out again.
@@ -692,6 +695,7 @@ impl Page {
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
+            state_dirty: false,
             dom_dirty: false,
             layout_dirty: true,
             changed: HashSet::new(),
@@ -755,6 +759,7 @@ impl Page {
     pub fn needs_style(&self) -> bool {
         let sheets = self.sheets_dirty || self.shadow_styles.dirty;
         self.style_dirty
+            || self.state_dirty
             || self.dom_dirty
             || sheets
             || self.styles.is_none()
@@ -1817,12 +1822,15 @@ impl Page {
         }
         self.styled_version = self.doc.version;
         if self.fonts.take_changed() {
-            self.cascade.fonts_changed();
             self.layout_dirty = true;
-            all = true;
+            if cs_css::values::ex_used() {
+                self.cascade.fonts_changed();
+                all = true;
+            }
         }
         let changes = self.doc.take_changes();
         self.style_dirty = false;
+        self.state_dirty = false;
         self.dom_dirty = false;
         let styling = webfont::Styling::new(self.fonts.web());
         let updated = match self.styles.as_mut() {

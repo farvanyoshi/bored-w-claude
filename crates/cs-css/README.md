@@ -27,15 +27,18 @@ For the same importance, the outer tree wins over the inner one, and the
 other way round for `!important`. Children inherit along the flat tree.
 
 **Styling again** (`Cascade::update`, `src/invalidate.rs`): from the
-document's list of changes and the names the sheets' selectors use, only the
-elements a change can reach are styled. A change that a `:has()` looks for
-asks it again of the elements around, and the answers of those that reach
-further than their element are remembered. When a sheet comes or goes, only
-the elements that match its rules or use its `@keyframes` are styled; sheets
-are parsed once (`ParsedSheet`). A random test compares it with a full pass.
-What is in a query container is styled again when it changes size. It fails
-where a full pass is needed (`rem` after a root font change, sheets with `@scope`, other `@property` rules or another
-order).
+document's list of changes, what is hovered, focused, pressed or the target
+since, and the names the sheets' selectors use, only the elements a change can
+reach are styled. A change that a `:has()` looks for asks it again of the
+elements around, and the answers of those that reach further than their
+element are remembered. When a sheet comes or goes, only the elements that
+match its rules or use its `@keyframes` are styled. Sheets are parsed once
+(`ParsedSheet`), and one that comes is compiled alone and joins the others'
+rules (`Compiled::insert`), unless it has `@layer`, `@scope`, `@property` or
+`::part()`. A random test compares it with a full pass. What is in a query
+container is styled again when it changes size. It fails where a full pass is
+needed (`rem` after a root font change, sheets with `@scope`, other
+`@property` rules or another order).
 
 **Quirks mode** (`src/quirks.rs`, when `Document::quirks`): tables do not
 inherit the font or alignment, lengths may lack a unit and colours their

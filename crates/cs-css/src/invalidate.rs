@@ -24,6 +24,8 @@ const MAX_KNOWN: usize = 256;
 /// Most selectors of one attribute that are asked what a change means to
 /// them.
 const MAX_ATTRS: usize = 64;
+/// The same for the compounds with `:hover`, `:focus`, ...
+const MAX_STATES: usize = 1024;
 
 /// A compound with a `:has()`.
 #[derive(Clone)]
@@ -80,6 +82,16 @@ struct AttrAt {
     has: Option<usize>,
 }
 
+/// A compound with a pseudo-class of [`ElementState`].
+#[derive(Clone)]
+struct StateAt {
+    /// Without its pseudo-classes.
+    compound: Compound,
+    reach: u8,
+    /// The place in `has_at` of the `:has()` it is in.
+    has: Option<usize>,
+}
+
 /// The parts of the rules' selectors that matter to elements other than the
 /// one that has them.
 #[derive(Clone, Default)]
@@ -89,6 +101,9 @@ pub(crate) struct Features {
     /// By attribute, the selectors that look at its value, and how far a
     /// change of their answer reaches. `reach` has it when they are many.
     attrs: HashMap<u32, Vec<(AttrAt, u8)>>,
+    /// By `:hover`, `:focus` and the like, the compounds with it. `reach` has
+    /// it when they are many.
+    states: HashMap<u32, Vec<StateAt>>,
     /// Selectors depend on an element's place among its siblings:
     /// `li:first-child`, `h1 + p`.
     places: bool,
@@ -128,6 +143,13 @@ impl Features {
                 let mut at = at.clone();
                 at.has = at.has.map(|i| i + first);
                 self.attr(k, at, *r);
+            }
+        }
+        for (&k, v) in &other.states {
+            for at in v {
+                let mut at = at.clone();
+                at.has = at.has.map(|i| i + first);
+                self.state_at(k, at);
             }
         }
         self.places |= other.places;
@@ -285,6 +307,30 @@ impl Features {
                     self.reaches(':', "empty", reach);
                     &[]
                 }
+                PseudoClass::Hover
+                | PseudoClass::Active
+                | PseudoClass::Focus
+                | PseudoClass::FocusVisible
+                | PseudoClass::FocusWithin
+                | PseudoClass::Target => {
+                    let name = match p {
+                        PseudoClass::Hover => "hover",
+                        PseudoClass::Active => "active",
+                        PseudoClass::FocusWithin => "focus-within",
+                        PseudoClass::Target => "target",
+                        _ => "focus",
+                    };
+                    let at = StateAt {
+                        compound: Compound {
+                            pseudos: Vec::new(),
+                            ..c.clone()
+                        },
+                        reach,
+                        has: (reach & HAS != 0).then(|| self.has_at.len() - 1),
+                    };
+                    self.state_at(name_hash(':', name), at);
+                    &[]
+                }
                 PseudoClass::Defined => {
                     self.reaches(':', "defined", reach);
                     &["is"]
@@ -343,6 +389,16 @@ impl Features {
         }
     }
 
+    fn state_at(&mut self, name: u32, at: StateAt) {
+        let list = self.states.entry(name).or_default();
+        if list.len() < MAX_STATES {
+            list.push(at);
+        } else {
+            *self.reach.entry(name).or_default() |= at.reach;
+            self.has_names.entry(name).or_default().extend(at.has);
+        }
+    }
+
     fn reaches(&mut self, kind: char, name: &str, reach: u8) {
         let name = name_hash(kind, name);
         *self.reach.entry(name).or_default() |= reach;
@@ -380,6 +436,28 @@ impl Features {
         reach
     }
 
+    /// How far it reaches that `n` matches the pseudo-class `name` or no
+    /// longer does. `None`: no rule can tell.
+    fn reach_of_state(
+        &self,
+        doc: &Document,
+        n: NodeId,
+        name: &str,
+        state: &ElementState,
+        ask: &mut HashSet<usize>,
+    ) -> Option<u8> {
+        let hash = name_hash(':', name);
+        let many = self.reach.contains_key(&hash);
+        let mut reach = many.then(|| self.reach(':', name, ask));
+        for at in self.states.get(&hash).into_iter().flatten() {
+            if match_compound(&at.compound, doc, n, state) {
+                *reach.get_or_insert(0) |= at.reach;
+                ask.extend(at.has);
+            }
+        }
+        reach
+    }
+
     fn sees_empty(&self) -> bool {
         self.reach.contains_key(&name_hash(':', "empty"))
     }
@@ -393,11 +471,13 @@ impl Features {
         }
     }
 
-    /// The elements whose styles `changes` can change. `Err`: any, and why.
+    /// The elements whose styles `changes` can change, and that `state` is no
+    /// longer `old`. `Err`: any, and why.
     pub fn stale(
         &mut self,
         doc: &Document,
         changes: &Changes,
+        old: &ElementState,
         state: &ElementState,
     ) -> Result<Stale, &'static str> {
         if changes.overflow {
@@ -532,8 +612,15 @@ impl Features {
                 }
             }
         }
+        let since = state.since(old);
+        for &(n, name) in &since {
+            if let Some(reach) = self.reach_of_state(doc, n, name, state, &mut ask) {
+                out.mark(doc, n, reach)?;
+            }
+        }
         if !ask.is_empty() {
-            self.ask_again(&ask, doc, changes, state, &mut out)?;
+            let since: Vec<NodeId> = since.iter().map(|(n, _)| *n).collect();
+            self.ask_again(&ask, doc, changes, &since, state, &mut out)?;
         }
         for n in out.own.iter().chain(&out.deep) {
             for a in doc.flat_ancestors(*n) {
@@ -565,6 +652,7 @@ impl Features {
         which: &HashSet<usize>,
         doc: &Document,
         changes: &Changes,
+        since: &[NodeId],
         state: &ElementState,
         out: &mut Stale,
     ) -> Result<(), &'static str> {
@@ -574,14 +662,14 @@ impl Features {
         // Where an element was is known only to the changes that moved it or
         // what it was in, so each of them counts.
         let mut around = HashSet::new();
-        for c in &changes.list {
-            let from = match c {
-                Change::Attr { node: n, .. } | Change::Defined(n) => doc.parent(*n),
-                Change::Text { parent, .. } => doc.parent(*parent),
-                Change::Child { parent, .. } => Some(*parent),
-                // (`:has()` does not look into shadow trees)
-                Change::Shadow(_) => None,
-            };
+        let changed = changes.list.iter().map(|c| match c {
+            Change::Attr { node: n, .. } | Change::Defined(n) => doc.parent(*n),
+            Change::Text { parent, .. } => doc.parent(*parent),
+            Change::Child { parent, .. } => Some(*parent),
+            // (`:has()` does not look into shadow trees)
+            Change::Shadow(_) => None,
+        });
+        for from in changed.chain(since.iter().map(|n| doc.parent(*n))) {
             let Some(from) = from.filter(|n| doc.is_connected(*n)) else {
                 continue;
             };
