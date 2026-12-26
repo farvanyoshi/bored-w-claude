@@ -982,3 +982,22 @@ fn standards_mode_without_a_doctype() {
         h.wait_frame(&[i], "t.offsetWidth === 50", quirk);
     }
 }
+
+/// A script of a frame that replaces its document asks for something of the
+/// old one in the same turn: that must not reach the new one.
+#[test]
+fn a_script_cannot_act_on_the_document_that_replaced_its_own() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><iframe srcdoc="<form></form><script>open('about:k', '_self'); document.forms[0].submit()</script>"></iframe>"#,
+    )]);
+    h.wait("the new document", |h| h.core.borrow().is_settled());
+    assert!(
+        !h.console()
+            .iter()
+            .any(|m| m.contains("engine failed") || m.contains("out of bounds")),
+        "{:?}",
+        h.console()
+    );
+    assert_eq!(h.js("frames[0].location.href"), "about:k");
+}
