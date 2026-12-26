@@ -32,7 +32,7 @@ use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
-use cs_net::http::{referrer_for, ErrorKind, Request};
+use cs_net::http::{ErrorKind, ReferrerPolicy, Request};
 use cs_net::url::Url;
 use find::{fold, FindText};
 use frames::{show_kid, Found, Frames, Spill};
@@ -75,8 +75,9 @@ struct Arrival {
     kind: NavKind,
     /// Where to scroll to.
     restore: Option<f32>,
-    /// The `Referer` the request went with.
+    /// The `Referer` the request went with, and the policy it went under.
     referrer: Option<String>,
+    policy: ReferrerPolicy,
     /// A hard reload: what the page loads isn't taken from the cache either.
     fresh: bool,
     /// For [`HistEntry::by`].
@@ -655,6 +656,8 @@ impl TabCore {
             return;
         }
         let mut req = Request::get(u.clone());
+        let policy = from.as_ref().map(|f| f.origin.referrer).unwrap_or_default();
+        req.referrer_policy = policy;
         if let Some((body, ctype)) = &post {
             req.method = "POST".into();
             req.headers.set("Content-Type", ctype);
@@ -662,15 +665,16 @@ impl TabCore {
             // which site sent the form, so that a server can refuse others'
             // (`null` as for the referrer: nothing leaves https for http)
             if let Some(f) = &from {
-                let lower = f.origin.url.is_potentially_trustworthy();
-                let origin = match lower && !u.is_potentially_trustworthy() {
+                let origin = match policy.hides(&f.origin.url, &u) {
                     true => "null".to_string(),
                     false => f.origin.serialized(),
                 };
                 req.headers.set("Origin", &origin);
             }
         }
-        let referrer = from.as_ref().and_then(|f| referrer_for(&f.origin.url, &u));
+        let referrer = from
+            .as_ref()
+            .and_then(|f| policy.referrer(&f.origin.url, &u));
         if let Some(r) = &referrer {
             req.headers.set("Referer", r);
         }
@@ -699,6 +703,7 @@ impl TabCore {
                 kind,
                 restore,
                 referrer,
+                policy,
                 fresh: cache == CacheMode::Reload,
                 by,
             },
@@ -867,7 +872,7 @@ impl TabCore {
         self.referrer = how
             .referrer
             .and_then(|r| Url::parse(&r).ok())
-            .and_then(|r| referrer_for(&r, &final_url))
+            .and_then(|r| how.policy.referrer(&r, &final_url))
             .unwrap_or_default();
         // the new document hears only about storage changes from now on
         self.storage_seen = self
@@ -1713,7 +1718,8 @@ impl TabCore {
                                 .unwrap_or(true);
                             if ok {
                                 if let Some(url) = self.link_for(t) {
-                                    self.open_tab_from_page(url, true);
+                                    let el = self.link_element(t);
+                                    self.under_policy_of(el, |c| c.open_tab_from_page(url, true));
                                 }
                             }
                         }
@@ -1806,8 +1812,10 @@ impl TabCore {
                 }
             }
             MouseKind::Up(MouseButton::Middle) => {
-                if let Some(url) = self.hit(ev.x, ev.y).and_then(|n| self.link_for(n)) {
-                    self.open_tab_from_page(url, true);
+                let hit = self.hit(ev.x, ev.y);
+                if let Some((n, url)) = hit.and_then(|n| Some((n, self.link_for(n)?))) {
+                    let el = self.link_element(n);
+                    self.under_policy_of(el, |c| c.open_tab_from_page(url, true));
                 }
             }
             MouseKind::Down(MouseButton::Back) => self.go(-1),
@@ -1974,6 +1982,30 @@ impl TabCore {
         (own && crate::cors::may_request(&p.origin, &u).is_ok()).then(|| name.to_string())
     }
 
+    /// Do `then` under what the link or form `el` says about the referrer:
+    /// `rel=noreferrer`, or a link's `referrerpolicy`.
+    pub(super) fn under_policy_of(&mut self, el: Option<NodeId>, then: impl FnOnce(&mut Self)) {
+        let asked = self.page.as_ref().zip(el).and_then(|(p, el)| {
+            let rel = p.doc.attr(el, "rel").unwrap_or("");
+            let mut rels = rel.split_ascii_whitespace();
+            if rels.any(|r| r.eq_ignore_ascii_case("noreferrer")) {
+                return Some(ReferrerPolicy::NoReferrer);
+            }
+            p.doc
+                .attr(el, "referrerpolicy")
+                .and_then(ReferrerPolicy::parse)
+        });
+        let (Some(asked), Some(p)) = (asked, self.page.as_mut()) else {
+            return then(self);
+        };
+        let own = std::mem::replace(&mut p.origin.referrer, asked);
+        let doc = self.doc_seq;
+        then(self);
+        if let Some(p) = self.page.as_mut().filter(|_| self.doc_seq == doc) {
+            p.origin.referrer = own;
+        }
+    }
+
     fn follow(&mut self, link: NodeId, mods: Modifiers) {
         let Some(url) = self.link_for(link) else {
             return;
@@ -1996,12 +2028,16 @@ impl TabCore {
                     self.downloads.insert(id, name);
                 }
             }
-        } else if mods.ctrl || mods.meta {
-            self.open_tab_from_page(url, true);
-        } else if mods.shift {
-            self.open_tab_from_page(url, false);
         } else {
-            self.go_to(&url, None, &target);
+            self.under_policy_of(Some(el), |c| {
+                if mods.ctrl || mods.meta {
+                    c.open_tab_from_page(url, true);
+                } else if mods.shift {
+                    c.open_tab_from_page(url, false);
+                } else {
+                    c.go_to(&url, None, &target);
+                }
+            });
         }
     }
 

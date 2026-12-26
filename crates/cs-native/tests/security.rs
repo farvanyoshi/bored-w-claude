@@ -193,3 +193,63 @@ fn a_form_says_which_site_sent_it() {
         "{head}"
     );
 }
+
+#[test]
+fn a_page_can_ask_to_say_nothing_of_itself() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = target.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in target.incoming().flatten() {
+            let mut chunk = [0u8; 4096];
+            let n = s.read(&mut chunk).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let form = format!(
+        "<form id=f method=post action=http://localhost:{to}/x></form><script>f.submit()</script>"
+    );
+    let meta: &'static str =
+        Box::leak(format!("<meta name=referrer content=no-referrer>{form}").into_boxed_str());
+    let header: &'static str = Box::leak(form.into_boxed_str());
+    let link: &'static str = Box::leak(
+        format!(
+            "<a id=a rel=noreferrer href=http://localhost:{to}/x>x</a><script>a.click()</script>"
+        )
+        .into_boxed_str(),
+    );
+    let port = serve(vec![
+        ("/meta", "Content-Type: text/html\r\n", meta),
+        (
+            "/header",
+            "Content-Type: text/html\r\nReferrer-Policy: no-referrer\r\n",
+            header,
+        ),
+        ("/link", "Content-Type: text/html\r\n", link),
+    ]);
+    for path in ["meta", "header", "link"] {
+        let (mut engine, _tab) = open(
+            Default::default(),
+            &format!("http://127.0.0.1:{port}/{path}"),
+        );
+        let start = Instant::now();
+        let head = loop {
+            engine.pump();
+            if let Ok(head) = rx.try_recv() {
+                break head.to_ascii_lowercase();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{path}: nothing arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!head.contains("\r\nreferer:"), "{path}: {head}");
+        assert!(
+            !head.contains(&format!("127.0.0.1:{port}")),
+            "{path}: {head}"
+        );
+    }
+}

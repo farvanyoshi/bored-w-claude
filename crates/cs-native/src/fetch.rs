@@ -288,9 +288,8 @@ impl FetchPlan {
         if self.cross && self.mode == Mode::Cors {
             h.set("Origin", &self.origin);
         } else if self.cross && !matches!(self.method.as_str(), "GET" | "HEAD") {
-            let down = self.page.url.is_potentially_trustworthy()
-                && !self.url.is_potentially_trustworthy();
-            h.set("Origin", if down { "null" } else { &self.origin });
+            let hidden = self.page.referrer.hides(&self.page.url, &self.url);
+            h.set("Origin", if hidden { "null" } else { &self.origin });
         }
         r.headers = h;
         r

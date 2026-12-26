@@ -165,6 +165,8 @@ pub struct Request {
     pub from: Option<Space>,
     /// Asked about each address a redirect leads to, before going there.
     pub vet: Option<Vet>,
+    /// Applied to the `Referer` again at each redirect.
+    pub referrer_policy: ReferrerPolicy,
 }
 
 /// A say over where a request may be redirected (an ad blocker's).
@@ -202,6 +204,7 @@ impl Request {
             secure: false,
             from: None,
             vet: None,
+            referrer_policy: ReferrerPolicy::default(),
         }
     }
 
@@ -262,6 +265,65 @@ pub fn referrer_for(from: &Url, to: &Url) -> Option<String> {
         return None;
     }
     Some(origin)
+}
+
+/// What a page asks about the `Referer` of its requests (W3C Referrer
+/// Policy). Only what tells less than the default is followed: a page that
+/// asks to tell more gets the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReferrerPolicy {
+    /// strict-origin-when-cross-origin, see [`referrer_for`].
+    #[default]
+    Default,
+    /// Nothing to anybody.
+    NoReferrer,
+    /// Nothing to another origin.
+    SameOrigin,
+    /// The origin alone, to its own pages too.
+    Origin,
+}
+
+impl ReferrerPolicy {
+    pub fn parse(token: &str) -> Option<ReferrerPolicy> {
+        Some(match token.trim().to_ascii_lowercase().as_str() {
+            "no-referrer" => ReferrerPolicy::NoReferrer,
+            "same-origin" => ReferrerPolicy::SameOrigin,
+            "origin" | "strict-origin" => ReferrerPolicy::Origin,
+            "no-referrer-when-downgrade"
+            | "strict-origin-when-cross-origin"
+            | "origin-when-cross-origin"
+            | "unsafe-url" => ReferrerPolicy::Default,
+            _ => return None,
+        })
+    }
+
+    /// The last policy that the `Referrer-Policy` headers name.
+    pub fn from_headers(h: &Headers) -> Option<ReferrerPolicy> {
+        h.get_all("referrer-policy")
+            .flat_map(|v| v.split(','))
+            .filter_map(ReferrerPolicy::parse)
+            .last()
+    }
+
+    /// [`referrer_for`], as far as the policy allows.
+    pub fn referrer(self, from: &Url, to: &Url) -> Option<String> {
+        let most = referrer_for(from, to)?;
+        match self {
+            ReferrerPolicy::Default => Some(most),
+            ReferrerPolicy::NoReferrer => None,
+            ReferrerPolicy::SameOrigin => (from.origin() == to.origin()).then_some(most),
+            ReferrerPolicy::Origin => Some(format!("{}/", from.origin())),
+        }
+    }
+
+    /// Must a form or other post from `from` to `to` say `Origin: null`?
+    pub fn hides(self, from: &Url, to: &Url) -> bool {
+        match self {
+            ReferrerPolicy::NoReferrer => true,
+            ReferrerPolicy::SameOrigin => from.origin() != to.origin(),
+            _ => from.is_potentially_trustworthy() && !to.is_potentially_trustworthy(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -714,9 +776,15 @@ impl Client {
                     // a server that passes another site's request on to a
                     // third doesn't pass on whose it was (Fetch, "tainted")
                     let here = req.url.origin();
-                    let sender = req.headers.get("origin");
-                    if next.origin() != here && sender.is_some_and(|o| o != here) {
-                        req.headers.set("Origin", "null");
+                    if let Some(p) = ReferrerPolicy::from_headers(&resp.headers) {
+                        req.referrer_policy = p;
+                    }
+                    if let Some(sender) = req.headers.get("origin") {
+                        let tainted = next.origin() != here && sender != here;
+                        let policy = req.referrer_policy;
+                        if tainted || Url::parse(sender).is_ok_and(|s| policy.hides(&s, &next)) {
+                            req.headers.set("Origin", "null");
+                        }
                     }
                     if next.origin() != req.url.origin() {
                         req.headers
@@ -726,7 +794,10 @@ impl Client {
                     // the redirected request gets a Referer of its own: the
                     // first one may hold an address only its origin may see
                     if let Some(r) = req.headers.get("referer") {
-                        match Url::parse(r).ok().and_then(|r| referrer_for(&r, &next)) {
+                        match Url::parse(r)
+                            .ok()
+                            .and_then(|r| req.referrer_policy.referrer(&r, &next))
+                        {
                             Some(r) => req.headers.set("Referer", &r),
                             None => req
                                 .headers
@@ -1644,6 +1715,25 @@ mod tests {
         assert_eq!(of(C::Revoked), Some(BadCertificate::Revoked));
         assert_eq!(of(C::BadSignature), Some(BadCertificate::Other));
         assert_eq!(BadCertificate::of(&rustls::Error::DecryptError), None);
+    }
+
+    #[test]
+    fn a_stricter_referrer_policy_tells_less() {
+        use ReferrerPolicy as P;
+        let u = |s: &str| Url::parse(s).unwrap();
+        let from = u("https://a.example/p?q");
+        let (own, other) = (u("https://a.example/x"), u("https://b.example/"));
+        let got = |p: P, to: &Url| p.referrer(&from, to);
+        assert_eq!(got(P::NoReferrer, &own), None);
+        assert_eq!(got(P::SameOrigin, &other), None);
+        assert_eq!(
+            got(P::SameOrigin, &own).as_deref(),
+            Some("https://a.example/p?q")
+        );
+        assert_eq!(got(P::Origin, &own).as_deref(), Some("https://a.example/"));
+        let mut h = Headers::default();
+        h.set("Referrer-Policy", "unsafe-url, no-referrer, nonsense");
+        assert_eq!(P::from_headers(&h), Some(P::NoReferrer));
     }
 
     #[test]
