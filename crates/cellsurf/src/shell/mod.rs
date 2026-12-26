@@ -3,6 +3,7 @@
 //! It only talks to page engines through the `cs_api` traits.
 
 mod dialogs;
+mod edit;
 mod guard;
 mod hints;
 mod import;
@@ -37,6 +38,7 @@ use cs_term::width::{str_width, truncate};
 use crate::args::fixup_url_with;
 use crate::session::{Session, SessionEvent};
 use dialogs::{Area, Asked, Asker, Decisions, Dialog, Outcome};
+use edit::Edit;
 use lineedit::{EditResult, LineEdit};
 use overlay::{theme, CellRect, Hit, Line, Overlay};
 use select::Selecting;
@@ -102,6 +104,8 @@ struct TabEntry {
     answers: Vec<(String, Permission, bool)>,
     /// The script that switches the reader view, until it answers.
     reader: Option<u64>,
+    /// The script asked for something to edit, until it answers.
+    edit: Option<(u64, Edit)>,
 }
 
 impl TabEntry {
@@ -126,6 +130,7 @@ impl TabEntry {
             asked: Rc::default(),
             answers: Vec::new(),
             reader: None,
+            edit: None,
         }
     }
 
@@ -271,6 +276,9 @@ pub struct Shell {
     folder: PathBuf,
     last_notification: Option<Instant>,
     console: Console,
+    /// Text to open in the editor: whether it goes back into a box, one of
+    /// one line, and the text.
+    edit_job: Option<(bool, bool, String)>,
     help: bool,
     message: Option<(String, Instant, bool)>,
     bookmarks: Bookmarks,
@@ -438,6 +446,7 @@ impl Shell {
             remember: opts.remember,
             folder: std::env::current_dir().unwrap_or_else(|_| "/".into()),
             last_notification: None,
+            edit_job: None,
             console: Console {
                 open: false,
                 edit: LineEdit::default(),
@@ -773,6 +782,9 @@ impl Shell {
                 e.pump();
             }
             self.collect_tab_events();
+            if let Some((to_box, one_line, text)) = self.edit_job.take() {
+                self.run_editor(to_box, one_line, &text);
+            }
             if self.copy_wait().is_some_and(|t| t.is_zero()) {
                 self.copy_for_page();
             }
@@ -979,6 +991,14 @@ impl Shell {
                     self.reader_answer(result);
                 }
             }
+            TabEvent::JsResult { id, result }
+                if self.tabs[i].edit.as_ref().is_some_and(|e| e.0 == id) =>
+            {
+                let what = self.tabs[i].edit.take();
+                if let Some((_, what)) = what.filter(|_| active) {
+                    self.edit_answer(what, result);
+                }
+            }
             TabEvent::JsResult { result, .. } => {
                 match result {
                     Ok(v) => self.tabs[i].log(LogLevel::Debug, format!("← {v}")),
@@ -1173,7 +1193,9 @@ impl Shell {
             return;
         }
         if self.insert {
-            if k.key == Key::Escape {
+            if k.mods.ctrl && k.key == Key::Char('e') {
+                self.edit(Edit::Box);
+            } else if k.key == Key::Escape {
                 self.insert = false;
                 self.chrome_dirty = true;
             } else {
@@ -1603,6 +1625,9 @@ impl Shell {
             }
             "parent" => self.go_up(),
             "reader" => self.toggle_reader(),
+            "edit" => self.edit(Edit::Page),
+            "edit-code" => self.edit(Edit::Code),
+            "edit-box" => self.edit(Edit::Box),
             "hint" => self.start_hints(false),
             "hint-tab" => self.start_hints(true),
             "next-tab" => self.next_tab(1),
@@ -3013,6 +3038,8 @@ NORMAL mode (:keys lists the keys in force, yours too)
   v                select with the keys: move with h j k l w b 0 $ g G,
                    v or Space starts, y copies, Esc leaves
   gr               reader view: the article only (again: the page)
+  e / gc           page text / code blocks in $EDITOR
+  Ctrl+E           edit the focused text box in $EDITOR
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab

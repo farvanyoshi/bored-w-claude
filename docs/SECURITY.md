@@ -65,6 +65,9 @@ terminal emulator, and a hostile certificate authority.
 - **No program is started for a page**, not even for links such as `mailto:`.
   With the native engine cellsurf starts only `tmux`, asked for its settings,
   its own page process, and `pacat` or `pw-cat` where ALSA has no device.
+  The user's editor starts only on the keys for it (`shell/edit.rs`), gets
+  page text as a file with blank lines around it (no "modelines"), and is
+  held to the same write rule. A page can't press those keys.
 - **A page can't take over the window** (`cellsurf/src/shell/guard.rs`): one
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the

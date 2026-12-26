@@ -1495,6 +1495,69 @@ fn low_data_sends_only_changed_rows() {
     });
 }
 
+/// `e`, `gc` and Ctrl+E open the page's text, its code and the focused text
+/// box in `$EDITOR`; what is saved for the box goes back into it.
+#[test]
+fn page_content_opens_in_the_editor() {
+    let page = r#"<!doctype html><title>edit me</title><body style="margin:0">
+<textarea style="position:absolute;left:0;top:0;width:300px;height:60px">OLDVALUE</textarea>
+<p style="margin-top:80px">some words to read</p><pre>let code = 1;</pre>
+<script>document.querySelector('textarea').oninput =
+  e => document.title = 'now ' + JSON.stringify(e.target.value)</script>"#;
+    let port = serve(vec![("/", page.to_string())]);
+    let home = temp_home("editor");
+    let log = home.join("seen");
+    // keeps what it was given, and writes over the box's text
+    let editor = home.join("editor.sh");
+    let script = format!(
+        "cat \"$1\" >> '{}'\nif grep -q '^OLDVALUE' \"$1\"; then printf 'typed in\\nvi\\n' > \"$1\"; fi\n",
+        log.display()
+    );
+    std::fs::write(&editor, script).unwrap();
+    let editor = format!("sh '{}'", editor.display());
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "native", "--temp-profile", &url];
+    let env = [("VISUAL", ""), ("EDITOR", editor.as_str())];
+    let mut t = Term::spawn_as(Profile::Xterm, &args, &home, &env);
+    let status = ROWS as usize - 1;
+    t.wait_for("the page", Duration::from_secs(20), |s| {
+        s.row_text(status).contains("edit me")
+    });
+    let seen = |t: &mut Term, what: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&log).is_ok_and(|s| s.contains(what)) {
+            assert!(Instant::now() < end, "the editor never saw {what}");
+            t.pump(Duration::from_millis(100));
+        }
+        std::fs::read_to_string(&log).unwrap()
+    };
+    let start = t.raw.len();
+    t.send(b"e");
+    let text = seen(&mut t, "some words to read");
+    assert!(text.contains(&url), "the address: {text}");
+    assert!(text.starts_with("\n\n\n\n\nedit me\n"), "{text:?}");
+    t.pump(Duration::from_millis(500));
+    // left the screen for the editor, and came back
+    assert!(contains(&t.raw[start..], b"\x1b[?1049l"));
+    assert!(contains(&t.raw[start..], b"\x1b[?1049h"));
+    std::fs::remove_file(&log).unwrap();
+    t.send(b"gc");
+    let code = seen(&mut t, "let code = 1;");
+    assert!(!code.contains("some words"), "{code}");
+    t.pump(Duration::from_millis(300));
+    // click the box, which starts insert mode
+    t.click(50, 2 * CH as u32 + 20);
+    t.wait_for("insert mode", Duration::from_secs(5), |s| {
+        s.row_text(status).contains("INSERT")
+    });
+    t.send(b"\x05");
+    seen(&mut t, "OLDVALUE");
+    t.wait_for("the new text in the box", Duration::from_secs(10), |s| {
+        s.row_text(status).contains(r#"now "typed in\nvi""#)
+            || s.row_text(0).contains(r#"now "typed in\nvi""#)
+    });
+}
+
 /// The demo with half-blocks: no image protocol at all, only `▀` cells
 /// whose two colours are the pixels (the model terminal shows a cell's
 /// background, its lower half).
