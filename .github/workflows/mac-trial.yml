@@ -1,0 +1,15 @@
+# Temporary: removed before the merge.
+name: Mac trial
+on:
+  push:
+    branches: [claude/project-thread-frosym]
+concurrency:
+  group: mac-trial
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/mac-probe/run.sh
