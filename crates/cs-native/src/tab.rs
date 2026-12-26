@@ -714,7 +714,7 @@ impl TabCore {
             p.scroll_y = r.y;
         }
         p.clamp_scroll(vw, vh);
-        p.style_dirty = true;
+        p.state_dirty = true;
         p.paint_dirty = true;
     }
 
@@ -1018,7 +1018,7 @@ impl TabCore {
             if Instant::now() >= t {
                 self.restyle_at = None;
                 if let Some(p) = self.page.as_mut() {
-                    p.style_dirty = true;
+                    p.state_dirty = true;
                 }
             }
         }
@@ -1536,7 +1536,7 @@ impl TabCore {
             self.events.push(TabEvent::EditableFocus(editable));
         }
         if let Some(p) = self.page.as_mut() {
-            p.style_dirty = true;
+            p.state_dirty = true;
             p.paint_dirty = true;
         }
         if self.js_on() {
@@ -1690,7 +1690,7 @@ impl TabCore {
                         }
                         if let Some(p) = self.page.as_mut() {
                             if p.has_hover_rules() {
-                                p.style_dirty = true;
+                                p.state_dirty = true;
                             }
                         }
                     }
@@ -1791,7 +1791,7 @@ impl TabCore {
                 }
                 if let Some(p) = self.page.as_mut() {
                     if p.has_hover_rules() {
-                        p.style_dirty = true;
+                        p.state_dirty = true;
                     }
                 }
             }
@@ -2361,7 +2361,7 @@ impl TabCore {
                 p.scroll_y = restore;
                 p.clamp_scroll(vw, vh);
                 p.paint_dirty = true;
-                p.style_dirty = true;
+                p.state_dirty = true;
                 self.url = url;
                 self.note_url();
                 self.events.push(TabEvent::UrlChanged(self.url.clone()));
