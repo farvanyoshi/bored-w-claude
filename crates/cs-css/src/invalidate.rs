@@ -92,9 +92,11 @@ pub(crate) struct Features {
     /// Selectors depend on an element's place among its siblings:
     /// `li:first-child`, `h1 + p`.
     places: bool,
+    /// How far they look ahead for that.
+    ahead: Ahead,
     /// The compounds that do so for a descendant: the `li` of
     /// `li:first-child a`.
-    place_above: Vec<Compound>,
+    place_above: Vec<(Compound, Ahead)>,
     /// What an element has that a `:has()` looks for, and which of `has_at`
     /// those are.
     has: HashMap<u32, Vec<usize>>,
@@ -129,6 +131,7 @@ impl Features {
             }
         }
         self.places |= other.places;
+        self.ahead = self.ahead.max(other.ahead);
         for c in &other.place_above {
             if !self.place_above.contains(c) {
                 self.place_above.push(c.clone());
@@ -170,7 +173,9 @@ impl Features {
             // compound around it
             let seen = nested && i == 0 && reach & HAS == 0;
             if !seen && (by_sibling || depends_on_place(c)) {
+                let ahead = looks_ahead(&s.parts[i..]);
                 self.places = true;
+                self.ahead = self.ahead.max(ahead);
                 if reach & HAS != 0 {
                     self.has_any.push(self.has_at.len() - 1);
                 } else if nested || reach & DESCENDANTS != 0 {
@@ -182,8 +187,9 @@ impl Features {
                             c.clone()
                         }
                     };
-                    if !self.place_above.contains(&c) {
-                        self.place_above.push(c);
+                    let at = (c, ahead);
+                    if !self.place_above.contains(&at) {
+                        self.place_above.push(at);
                     }
                 }
             }
@@ -505,8 +511,20 @@ impl Features {
             }
         }
         for p in parents {
-            for k in doc.element_children(p) {
-                let above = |c: &Compound| match_compound(c, doc, k, state);
+            // those before the first that came only see it if they look ahead
+            let kids: Vec<NodeId> = doc.element_children(p).collect();
+            let first = first_new(&kids, p, changes);
+            for (i, &k) in kids.iter().enumerate() {
+                let sees = match i {
+                    _ if i >= first => Ahead::No,
+                    _ if i + 1 == first => Ahead::Last,
+                    _ => Ahead::Far,
+                };
+                if self.ahead < sees {
+                    continue;
+                }
+                let above =
+                    |(c, a): &(Compound, Ahead)| *a >= sees && match_compound(c, doc, k, state);
                 if self.place_above.iter().any(above) {
                     out.deep.insert(k);
                 } else {
@@ -674,6 +692,22 @@ impl Stale {
     }
 }
 
+/// How many of `kids`, the elements in `parent`, are before all that came
+/// (0 if others went).
+fn first_new(kids: &[NodeId], parent: NodeId, changes: &Changes) -> usize {
+    let mut new = HashSet::new();
+    for c in &changes.list {
+        match c {
+            // (one that went and came back is there twice)
+            Change::Child { parent: p, child } if *p == parent && !new.insert(*child) => return 0,
+            _ => {}
+        }
+    }
+    let first = kids.iter().position(|k| new.contains(k));
+    let came = kids.iter().filter(|k| new.contains(k)).count();
+    first.filter(|_| came == new.len()).unwrap_or(0)
+}
+
 fn child_of(c: &Change) -> Option<NodeId> {
     match c {
         Change::Child { child, .. } => Some(*child),
@@ -713,6 +747,45 @@ fn depends_on_place(c: &Compound) -> bool {
             }),
             _ => false,
         })
+}
+
+/// Which of the following siblings an element's style depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Ahead {
+    #[default]
+    No,
+    /// Whether there is one: `:last-child`.
+    Last,
+    /// More of them: `:nth-last-child(2)`.
+    Far,
+}
+
+/// How far the first compound of `parts` looks ahead, or a sibling before
+/// it that it asks for.
+fn looks_ahead(parts: &[(Compound, Combinator)]) -> Ahead {
+    let args = |l: &[Selector]| l.iter().map(|s| looks_ahead(&s.parts)).max();
+    let mut most = Ahead::No;
+    for (c, left) in parts {
+        for p in &c.pseudos {
+            most = most.max(match p {
+                PseudoClass::LastChild | PseudoClass::OnlyChild => Ahead::Last,
+                PseudoClass::LastOfType
+                | PseudoClass::OnlyOfType
+                | PseudoClass::NthLastChild(..)
+                | PseudoClass::NthLastOfType(..) => Ahead::Far,
+                PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => {
+                    args(l).unwrap_or_default()
+                }
+                // the ones it counts may look ahead
+                PseudoClass::NthChild(_, _, Some(l)) if args(l) > Some(Ahead::No) => Ahead::Far,
+                _ => Ahead::No,
+            });
+        }
+        if !is_sibling(*left) {
+            break;
+        }
+    }
+    most
 }
 
 /// Something every element that `c` matches has.
