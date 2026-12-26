@@ -87,7 +87,8 @@ terminal emulator, and a hostile certificate authority.
   sign-ins stay in memory and go only to the part of the site that asked. A
   refused certificate can't be overridden.
 - **The address tells the truth:** no user names, a long host keeps its end,
-  the host is bold. Pasted `javascript:` loses its scheme.
+  the host is bold. An address that a page asks for is shown once its page is
+  there, not while the old one still runs (native engine). Pasted `javascript:` loses its scheme.
 - **The profile is private:** `~/.cellsurf` is 0700, temporary profiles come
   from `mkdtemp`, and the history has limits (`cellsurf/src/paths.rs`,
   `shell/store.rs`).

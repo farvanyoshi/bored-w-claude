@@ -716,11 +716,26 @@ impl TabCore {
             post,
             login,
         });
-        self.url = u.to_string();
+        self.show_address(&u);
         self.loading = true;
-        self.events.push(TabEvent::UrlChanged(self.url.clone()));
         self.loading_event();
         self.events.push(TabEvent::Progress(0.05));
+    }
+
+    /// A navigation to `u` has begun. The address says whose page is on
+    /// show, so what a page asks for is named only once it is there: else
+    /// the page that is still running could pass for that one. What the
+    /// user typed or picked is named at once.
+    fn show_address(&mut self, u: &Url) {
+        let asked = self.nav.as_ref().is_some_and(|n| n.from.is_some());
+        let shown = match &self.page {
+            Some(p) if asked && !self.is_framed() => p.url.to_string(),
+            _ => u.to_string(),
+        };
+        if shown != self.url {
+            self.url = shown;
+            self.events.push(TabEvent::UrlChanged(self.url.clone()));
+        }
     }
 
     fn scroll_to_fragment(&mut self, u: &Url) {

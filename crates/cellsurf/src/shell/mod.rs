@@ -506,8 +506,12 @@ impl Shell {
     /// The engine `name` is to open again a tab of the user's at `url`
     /// (see [`Engine::restored`]).
     fn restored(&mut self, url: &str, name: &str) {
-        if let Ok(i) = self.engine_index(name) {
-            self.engines[i].restored(url);
+        // (only the native engine holds files back, and Chromium can't be
+        // started twice)
+        if name == "native" {
+            if let Ok(i) = self.engine_index(name) {
+                self.engines[i].restored(url);
+            }
         }
     }
 

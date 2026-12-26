@@ -326,3 +326,52 @@ fn a_page_cannot_save_a_file_without_asking() {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// While the next page loads, the one on show still runs: the address must
+/// stay its own, or it could pass for the next one.
+#[test]
+fn a_page_cannot_wear_the_address_of_the_one_it_leads_to() {
+    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = slow.local_addr().unwrap().port();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in slow.incoming().flatten() {
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = tx.send(());
+            let _ = wait.recv();
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<title>b</title");
+        }
+    });
+    let page: &'static str = Box::leak(
+        format!("<title>a</title><script>location.href = 'http://localhost:{to}/bank'</script>")
+            .into_boxed_str(),
+    );
+    let port = serve(vec![("/p", "Content-Type: text/html\r\n", page)]);
+    let own = format!("http://127.0.0.1:{port}/p");
+    let next = format!("http://localhost:{to}/bank");
+    let (mut engine, mut tab) = open(Default::default(), &own);
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    while rx.try_recv().is_err() {
+        engine.pump();
+        seen.extend(tab.poll_events());
+        assert!(start.elapsed() < Duration::from_secs(20), "not asked for");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.pump();
+    seen.extend(tab.poll_events());
+    assert_eq!(tab.url(), own);
+    assert!(
+        !seen.contains(&TabEvent::UrlChanged(next.clone())),
+        "{seen:?}"
+    );
+    go.send(()).unwrap();
+    until(
+        &mut engine,
+        &mut tab,
+        |e| matches!(e, TabEvent::UrlChanged(u) if *u == next),
+    );
+    assert_eq!(tab.url(), next);
+}
