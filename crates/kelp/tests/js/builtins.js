@@ -77,6 +77,34 @@ test("callback methods", () => {
   eq([1].map(function (x) { return this.k + x; }, ctx), [6]);
   throws(TypeError, () => [1].map(5));
   eq([1, , 3].map((x) => x * 2), [2, , 6]);
+  // reduce / reduceRight edge cases
+  eq([].reduce((a, b) => a + b, undefined), undefined);
+  eq([].reduceRight((a, b) => a + b, undefined), undefined);
+  throws(TypeError, () => [].reduceRight((a, b) => a));
+  throws(TypeError, () => [, ,].reduce((a, b) => a));
+  throws(TypeError, () => [, ,].reduceRight((a, b) => a));
+  throws(TypeError, () => [1].reduce(123));
+  throws(TypeError, () => [1].reduceRight(123));
+  eq(Array.prototype.reduce.length, 1);
+  eq(Array.prototype.reduceRight.length, 1);
+  const rLog = [];
+  eq([, 10, , 20, ].reduce((acc, v, i, arr) => {
+    rLog.push(i + ":" + v);
+    if (i === 1) arr.push(99); // length captured once
+    return acc + v;
+  }), 30);
+  eq(rLog, ["3:20"]);
+  const rrLog = [];
+  eq([1, , 3].reduceRight((acc, v, i) => { rrLog.push(i); return acc + v; }, 0), 4);
+  eq(rrLog, [2, 0]);
+  const rProto = Object.create(Array.prototype);
+  rProto[1] = 5;
+  const rHole = [1, , 2];
+  Object.setPrototypeOf(rHole, rProto);
+  eq(rHole.reduce((a, b) => a + b, 0), 8);
+  eq(rHole.reduceRight((a, b) => a + b, 0), 8);
+  eq(Array.prototype.reduce.call({ length: 2, 0: "a", 1: "b" }, (x, y) => x + y), "ab");
+  eq(Array.prototype.reduceRight.call({ length: 2, 0: "a", 1: "b" }, (x, y) => x + y), "ba");
 });
 
 test("sort", () => {
