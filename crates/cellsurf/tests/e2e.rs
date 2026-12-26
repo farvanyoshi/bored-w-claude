@@ -38,6 +38,8 @@ enum Profile {
 
 #[path = "e2e/dialogs.rs"]
 mod dialogs;
+#[path = "e2e/keys.rs"]
+mod keys;
 #[path = "e2e/media.rs"]
 mod media;
 #[path = "e2e/sessions.rs"]
