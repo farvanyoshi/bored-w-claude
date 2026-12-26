@@ -19,19 +19,23 @@ pub(crate) const KEEP: u64 = 2;
 /// What the engine needs besides its files: the processor's kind and
 /// number of cores, its own threads, and pairs of sockets, on which its
 /// requests go. (Connecting such a socket is `network-outbound`.)
+///
+/// `deny default` doesn't cover `process-info*`: without a rule of its own a
+/// process can read the arguments and the environment of the user's other
+/// programs (`KERN_PROCARGS2`), where some keep passwords.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow sysctl-read (sysctl-name-prefix "hw."))
 (allow signal (target self))
+(deny process-info*)
 (allow process-info* (target self))
 (allow system-socket (socket-domain AF_UNIX))
 (deny syscall-unix)
 "#;
 
-/// The system calls that it may make, as far as the system knows them. Of
-/// those that the rules above don't cover, `sysctl` (which `sysctlbyname`
-/// doesn't need) would give it the arguments and the environment of the
-/// user's other programs, where some keep passwords.
+/// The system calls that it may make, as far as the system knows them, so
+/// that less of the kernel is within its reach. (`sysctl` works though it
+/// isn't named; the rules above see to what it may read.)
 const CALLS: &str = "
     __disable_threadsignal __pthread_canceled __pthread_kill
     __pthread_sigmask __semwait_signal __semwait_signal_nocancel
@@ -197,6 +201,8 @@ mod tests {
         }
     }
 
+    /// Names the process id of another program to the locked up one.
+    const PID: &str = "CS_REMOTE_OTHER_PID";
     const PASTEBOARD: &CStr = c"com.apple.pasteboard.1";
     const LAUNCH: &CStr = c"com.apple.coreservices.launchservicesd";
 
@@ -206,6 +212,10 @@ mod tests {
     fn a_locked_up_process_can_do_little() {
         // (the sandbox holds for the process, so this is one of its own)
         const IN: &str = "CS_REMOTE_LOCKED_IN";
+        const OTHER: &str = "CS_REMOTE_OTHER";
+        if std::env::var_os(OTHER).is_some() {
+            return std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         if let Some(dir) = std::env::var_os(IN) {
             return locked(&PathBuf::from(dir));
         }
@@ -219,12 +229,23 @@ mod tests {
         assert!(UnixStream::connect(dir.join("home/bus")).is_ok());
         assert!(finds(PASTEBOARD) && finds(LAUNCH));
         assert!(environment_of(std::process::id() as c_int));
+        // (a program that is neither its parent nor its child)
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "jail::tests::a_locked_up_process_can_do_little"])
+            .args(["--nocapture", "--test-threads=1"])
+            .env(OTHER, "1")
+            .spawn()
+            .unwrap();
+        assert!(environment_of(other.id() as c_int));
         let name = "jail::tests::a_locked_up_process_can_do_little";
         let done = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env(IN, &dir)
+            .env(PID, other.id().to_string())
             .output()
             .unwrap();
+        other.kill().unwrap();
+        other.wait().unwrap();
         let said = String::from_utf8_lossy(&done.stdout) + String::from_utf8_lossy(&done.stderr);
         assert!(done.status.success(), "{said}");
         assert!(said.contains("locked and tried"), "{said}");
@@ -242,6 +263,7 @@ mod tests {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         // SAFETY: no pointers.
         let parent = unsafe { libc::getppid() };
+        let other = std::env::var(PID).unwrap().parse().unwrap();
         let zones = PathBuf::from("/usr/share/zoneinfo");
         let files = [(at("own"), KEEP), (at("fonts"), READ), (zones, READ)];
         assert_eq!(lock_up(&files), (true, true));
@@ -291,10 +313,9 @@ mod tests {
             let mut task = 0;
             assert_ne!(task_for_pid(mach_task_self_, parent, &mut task), 0);
         }
-        assert!(
-            !environment_of(parent),
-            "the environment of another program"
-        );
+        for pid in [parent, other] {
+            assert!(!environment_of(pid), "the environment of another program");
+        }
 
         // the system's services, which would do it for this process
         assert!(!finds(PASTEBOARD) && !finds(LAUNCH));
