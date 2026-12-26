@@ -31,8 +31,8 @@ const PROFILE: &str = r#"(version 1)
 (allow process-info* (target self))
 (allow system-socket (socket-domain AF_UNIX))
 (deny dynamic-code-generation)
-(deny syscall-unix)
-(allow syscall-unix (require-not (syscall-number SYS_sysctl SYS_proc_info)))
+(allow syscall-unix)
+(deny syscall-unix (syscall-number SYS_sysctl SYS_proc_info))
 "#;
 
 /// Make this the page process: from now on it opens only the paths in
