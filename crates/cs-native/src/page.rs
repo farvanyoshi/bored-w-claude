@@ -41,6 +41,8 @@ mod shadow;
 /// Stylesheets may hold back the first render for this long.
 const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
+/// Most scripts and style sheets asked for ahead of the parser.
+const MAX_EARLY: usize = 64;
 const MAX_IMAGES: usize = 400;
 /// How often one layout may change what `@container` rules apply.
 const MAX_CONTAINER_PASSES: usize = 4;
@@ -296,6 +298,13 @@ pub(crate) struct Painted {
     scroll: (f32, f32),
 }
 
+/// A script or style sheet asked for before the parser got to it.
+struct Early {
+    id: u64,
+    /// `None`: still on its way.
+    result: Option<FetchResult>,
+}
+
 pub(crate) struct Page {
     pub url: Url,
     pub base: Url,
@@ -386,6 +395,12 @@ pub(crate) struct Page {
     pub synced_version: u64,
     /// Fetched external scripts: source text or the failure.
     pub script_src: HashMap<NodeId, Result<String, String>>,
+    /// By address and `crossorigin`, what [`Self::load_ahead`] asked for and
+    /// no element has yet.
+    early: HashMap<(Kind, String, Option<String>), Early>,
+    looked_ahead: bool,
+    /// What came early and now has its element, for [`Self::on_fetch`].
+    pub arrived: Vec<FetchResult>,
     /// `defer` scripts in order, run after parsing.
     pub deferred: VecDeque<NodeId>,
     /// `async` and script-inserted external scripts, run when loaded.
@@ -441,6 +456,21 @@ pub(crate) fn media_matches(media: &Option<String>, ctx: &MediaContext) -> bool 
         Some(Rule::Media { query, .. }) => cs_css::media::evaluate(query, ctx),
         _ => true,
     }
+}
+
+fn kind_of(res: &Res) -> Kind {
+    match res {
+        Res::Script(_) | Res::Module(..) => Kind::Script,
+        Res::Sheet(_) | Res::Preload(_) => Kind::Style,
+        Res::Image(_) => Kind::Image,
+        Res::Font(_) => Kind::Font,
+    }
+}
+
+fn script_request(url: Url) -> Request {
+    let mut r = Request::get(url);
+    r.headers.set("Accept", "*/*");
+    r
 }
 
 fn css_request(url: Url) -> Request {
@@ -721,6 +751,9 @@ impl Page {
             styled_version: 0,
             synced_version: u64::MAX,
             script_src: HashMap::new(),
+            early: HashMap::new(),
+            looked_ahead: false,
+            arrived: Vec::new(),
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
@@ -877,10 +910,82 @@ impl Page {
                 .insert(n, Err("blocked by the page's request policy".into()));
             return;
         }
-        let mut r = Request::get(url);
-        r.headers.set("Accept", "*/*");
-        let r = self.element_request(n, r);
-        self.submit(fetcher, r, Res::Script(n));
+        let r = script_request(url);
+        self.submit_for(fetcher, n, r, Res::Script(n));
+    }
+
+    /// Submit the request of element `n`, unless it was sent early.
+    fn submit_for(&mut self, fetcher: &Fetcher, n: NodeId, r: Request, res: Res) {
+        let cors = self.doc.attr(n, "crossorigin").map(str::to_string);
+        let key = (kind_of(&res), r.url.to_string(), cors);
+        let Some(early) = self.early.remove(&key) else {
+            let r = self.element_request(n, r);
+            return self.submit(fetcher, r, res);
+        };
+        self.reqs.insert(early.id, res);
+        self.total += 1;
+        self.arrived.extend(early.result);
+    }
+
+    /// The parser waits for a script: ask for the scripts and style sheets
+    /// after it already, once per document. Whether the page may use what
+    /// comes is up to the element that then asks for it.
+    pub fn load_ahead(&mut self, fetcher: &Fetcher) {
+        if std::mem::replace(&mut self.looked_ahead, true) {
+            return;
+        }
+        let Some(parser) = &self.parser else { return };
+        for (tag, attrs) in parser.ahead(MAX_EARLY) {
+            let attr = |k: &str| attrs.iter().find(|a| a.name == k).map(|a| a.value.trim());
+            let is = |k: &str, all: &[&str]| {
+                attr(k).is_none_or(|v| all.iter().any(|o| v.eq_ignore_ascii_case(o)))
+            };
+            let rel = attr("rel").unwrap_or_default().to_ascii_lowercase();
+            let rel = |k: &str| rel.split_whitespace().any(|r| r == k);
+            let (url, what) = match tag.as_str() {
+                "script" => {
+                    let types = ["", "text/javascript", "application/javascript"];
+                    let classic = is("type", &types) && is("language", &["", "javascript"]);
+                    if !classic || attr("nomodule").is_some() {
+                        continue;
+                    }
+                    (attr("src"), Use::Script)
+                }
+                _ if attr("disabled").is_some() || rel("alternate") || rel("preload") => continue,
+                _ if rel("stylesheet") => (attr("href"), Use::Style),
+                _ => continue,
+            };
+            let Some(Ok(url)) = url.map(|u| self.base.join(u)) else {
+                continue;
+            };
+            let url = self.upgraded(url, what);
+            let may = cors::may_load(&self.origin, &url).and_then(|()| {
+                let nonce = attr("nonce");
+                self.csp
+                    .allows_element(what, &self.origin, &url, false, nonce, true)
+            });
+            if may.is_err() || !matches!(url.scheme.as_str(), "http" | "https") {
+                continue;
+            }
+            let (kind, r) = match what {
+                Use::Script => (Kind::Script, script_request(url)),
+                _ => (Kind::Style, css_request(url)),
+            };
+            let cors = attrs.iter().find(|a| a.name == "crossorigin");
+            let cors = cors.map(|a| a.value.clone());
+            let key = (kind, r.url.to_string(), cors);
+            if self.early.contains_key(&key) {
+                continue;
+            }
+            let r = cors::element_request(&self.origin, r, key.2.as_deref());
+            let id = self.send(fetcher, r, kind);
+            self.early.insert(key, Early { id, result: None });
+        }
+    }
+
+    /// The document is parsed: nothing asks for what is left.
+    pub fn forget_early(&mut self) {
+        self.early.clear();
     }
 
     fn element_request(&self, n: NodeId, r: Request) -> Request {
@@ -957,18 +1062,16 @@ impl Page {
             .join(" ")
     }
 
-    fn submit(&mut self, fetcher: &Fetcher, mut req: Request, res: Res) {
-        self.origin.sign(&mut req);
-        let kind = match res {
-            Res::Script(_) | Res::Module(..) => Kind::Script,
-            Res::Sheet(_) | Res::Preload(_) => Kind::Style,
-            Res::Image(_) => Kind::Image,
-            Res::Font(_) => Kind::Font,
-        };
-        req.vet = cs_block::shared().vet(kind, &self.origin.url, &self.origin.page_url());
-        let id = fetcher.submit(req);
+    fn submit(&mut self, fetcher: &Fetcher, req: Request, res: Res) {
+        let id = self.send(fetcher, req, kind_of(&res));
         self.reqs.insert(id, res);
         self.total += 1;
+    }
+
+    fn send(&self, fetcher: &Fetcher, mut req: Request, kind: Kind) -> u64 {
+        self.origin.sign(&mut req);
+        req.vet = cs_block::shared().vet(kind, &self.origin.url, &self.origin.page_url());
+        fetcher.submit(req)
     }
 
     /// Bring stylesheets, images and the base URL in line with the
@@ -1178,8 +1281,7 @@ impl Page {
                                 self.link_events.push((n, true));
                                 continue;
                             }
-                            let r = self.element_request(n, css_request(u));
-                            self.submit(fetcher, r, Res::Sheet(i));
+                            self.submit_for(fetcher, n, css_request(u), Res::Sheet(i));
                         }
                     }
                 }
@@ -1384,7 +1486,11 @@ impl Page {
         if let Some(Res::Module(..)) = self.reqs.get(&id) {
             return self.on_module((id, result));
         }
-        let res = self.reqs.remove(&id)?;
+        let Some(res) = self.reqs.remove(&id) else {
+            let early = self.early.values_mut().find(|e| e.id == id)?;
+            early.result = Some((id, result));
+            return None;
+        };
         self.done += 1;
         let result = result.and_then(|r| {
             let refuse = |why| cs_net::NetError::new(cs_net::http::ErrorKind::Blocked, why);
@@ -1612,7 +1718,7 @@ impl Page {
     }
 
     fn fonts_arrived(&mut self) {
-        if cs_css::values::ex_used() {
+        if self.cascade.sees_fonts() {
             self.style_dirty = true;
         } else {
             self.layout_dirty |= self.fonts.take_changed();
@@ -1823,7 +1929,7 @@ impl Page {
         self.styled_version = self.doc.version;
         if self.fonts.take_changed() {
             self.layout_dirty = true;
-            if cs_css::values::ex_used() {
+            if self.cascade.sees_fonts() {
                 self.cascade.fonts_changed();
                 all = true;
             }

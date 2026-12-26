@@ -62,7 +62,6 @@ pub(super) fn n_set_checked(vm: &mut Vm, c: &Call) -> JsResult {
     );
     let p = page_mut(vm);
     p.doc.set_checked(n, on);
-    p.style_dirty = true;
     p.layout_dirty = true;
     Ok(Value::Undefined)
 }
