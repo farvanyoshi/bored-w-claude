@@ -236,8 +236,9 @@ mod tests {
     }
 
     /// A page process can add descriptors to its messages, which the shell
-    /// reads as bytes.
+    /// reads as bytes. (On macOS the kernel, not the shell, keeps them.)
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_descriptor_that_nobody_asked_for_is_closed() {
         let (a, mut b) = UnixStream::pair().unwrap();
         let (kept, theirs) = UnixStream::pair().unwrap();
