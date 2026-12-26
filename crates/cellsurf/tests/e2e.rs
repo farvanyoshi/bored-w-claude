@@ -1456,6 +1456,45 @@ fn low_data_waits_for_the_terminal() {
     assert!(t.raw.len() > first, "not drawn after the answer");
 }
 
+/// Low-data mode: typing an address sends the toolbar row that changed,
+/// not the tab strip and the status line again.
+#[test]
+fn low_data_sends_only_changed_rows() {
+    let port = serve(vec![(
+        "/",
+        "<!doctype html><title>rows</title>".to_string(),
+    )]);
+    let home = temp_home("low-data-rows");
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "native", "--temp-profile", "--low-data", &url];
+    let mut t = Term::spawn(&args, &home);
+    let status = ROWS as usize - 1;
+    t.wait_for("the page", Duration::from_secs(20), |s| {
+        s.row_text(status).contains("rows")
+    });
+    t.send(b"o");
+    t.wait_for("the address bar", Duration::from_secs(5), |s| {
+        s.row_text(status).contains("URL")
+    });
+    t.send(b"a");
+    t.pump(Duration::from_millis(500));
+    let start = t.raw.len();
+    t.send(b"b");
+    t.wait_for("what was typed", Duration::from_secs(5), |s| {
+        s.row_text(1).contains("ab")
+    });
+    t.pump(Duration::from_millis(300));
+    let sent = &t.raw[start..];
+    assert!(contains(sent, b"\x1b[2;1H"), "the address bar");
+    assert!(!contains(sent, b"\x1b[1;1H"), "the tab strip again");
+    let last = format!("\x1b[{ROWS};1H");
+    assert!(!contains(sent, last.as_bytes()), "the status line again");
+    t.send(b"\x1b");
+    t.wait_for("the status line", Duration::from_secs(5), |s| {
+        s.row_text(status).contains("NORMAL")
+    });
+}
+
 /// The demo with half-blocks: no image protocol at all, only `▀` cells
 /// whose two colours are the pixels (the model terminal shows a cell's
 /// background, its lower half).
