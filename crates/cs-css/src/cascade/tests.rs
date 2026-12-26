@@ -585,6 +585,18 @@ fn updates_match_a_full_pass() {
         "p:only-of-type b",
         ":not(:last-child) p",
         ":nth-child(2 of :not(:last-child)) .a",
+        ".a:hover",
+        ".b:hover p",
+        ":hover + *",
+        ":not(:hover) > .a",
+        "div:has(:focus) .b",
+        ":has(+ :hover)",
+        ":focus-visible",
+        "p:focus ~ *",
+        ":focus-within > p",
+        "p:active:first-child b",
+        ":nth-child(2 of :hover)",
+        ":target .a",
         ":not(:nth-last-child(2) + p) .b",
         ".a:last-child ~ p",
         // of use only in the sheets of shadow trees
@@ -592,6 +604,9 @@ fn updates_match_a_full_pass() {
         ":host(.a)",
         ":host(.b) p",
         ":host([title]) > .a",
+        ":host(:hover) p",
+        ":host-context(:focus-within) .a",
+        "::slotted(:hover)",
         ":host-context(.a) p",
         ":host > .b:has(.a) p",
         ":host(.a) > :not(:has(p)) b",
@@ -609,6 +624,8 @@ fn updates_match_a_full_pass() {
         ".a::part(q)",
         ".b x-y::part(r)",
         "::part(q):empty",
+        "::part(q):hover",
+        "x-y:hover::part(r)",
     ];
     /// Around some of the rules.
     const AROUND: &[&str] = &[
@@ -661,7 +678,6 @@ fn updates_match_a_full_pass() {
         seed as usize % n
     };
     let ctx = MediaContext::default();
-    let state = ElementState::default();
     let html = "<div class=a id=x><p>1<p class=b title=t>2<ul><li>3<li class=b><p>4</ul></div>\
                 <div><div class='a b'><p></p><p class=a>5</div><input disabled><p>6</div>\
                 <table><tr><td>7<td class=a>8</table><svg><g class=b><rect/></g></svg>\
@@ -731,6 +747,7 @@ fn updates_match_a_full_pass() {
         let mut sizes: HashMap<_, _> = (0..500).map(|i| (NodeId(i), size(i))).collect();
         c.set_container_sizes(sizes.clone());
         style_shadows(&mut c, &doc);
+        let mut state = ElementState::default();
         let mut map = c.compute(&doc, &ctx, &state);
         doc.take_changes();
         for _ in 0..8 {
@@ -787,6 +804,20 @@ fn updates_match_a_full_pass() {
                 }
             }
             let changes = doc.take_changes();
+            if rnd(2) == 0 {
+                let mut some = |one: usize| {
+                    let n = NodeId(rnd(doc.nodes.len()) as u32);
+                    (rnd(one) != 0 && doc.is_element(n)).then_some(n)
+                };
+                let around = |n: Option<NodeId>| {
+                    std::iter::successors(n, |&n| doc.event_parent(n)).collect()
+                };
+                state.hover = around(some(4));
+                state.active = around(some(2));
+                state.focus = some(2);
+                state.focus_within = around(state.focus);
+                state.target = some(2);
+            }
             for _ in 0..rnd(3) {
                 let n = NodeId(rnd(doc.nodes.len()) as u32);
                 match rnd(3) {
@@ -897,6 +928,30 @@ fn updates_touch_what_changed() {
     assert!(n <= 4, "{n}");
     doc.set_attr(s, "data-n", "1");
     assert_eq!(styled(&mut doc), 4);
+}
+
+/// Nor does what is under the mouse, but for those with a rule about it.
+#[test]
+fn hovering_touches_little() {
+    let html = "<div><section id=a><p>1<p>2</section><section id=b><p>3</section></div>";
+    let doc = cs_html::parse_document(html, false);
+    let css =
+        "#a:hover p { color: red } p:hover { color: lime !important } b:hover ~ * { color: blue }";
+    let mut c = Cascade::new();
+    c.add_author_sheet(css, &|u| u.into(), &MediaContext::default());
+    let ctx = MediaContext::default();
+    let mut state = ElementState::default();
+    let mut map = c.compute(&doc, &ctx, &state);
+    let [a, b] = ["a", "b"].map(|i| doc.get_element_by_id(i).unwrap());
+    let p = doc.children(a).next().unwrap();
+    for (over, color, most) in [(a, RED, 3), (p, LIME, 1), (b, Color::BLACK, 3)] {
+        state.hover = std::iter::once(over).chain(doc.ancestors(over)).collect();
+        crate::stats::reset();
+        let changes = Changes::default();
+        c.update(&doc, &ctx, &state, &mut map, &changes).unwrap();
+        assert_eq!(map.get(p).unwrap().color, color);
+        assert_eq!(crate::stats::elements_styled(), most);
+    }
 }
 
 #[test]
