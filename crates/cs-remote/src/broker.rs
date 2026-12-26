@@ -33,6 +33,7 @@ pub(crate) fn start(requests: UnixStream, files: Arc<Files>) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
             Err(_) => return,
         };
+        sys::arrived(&socket);
         if busy.load(SeqCst) >= MAX_REQUESTS {
             continue;
         }
@@ -69,7 +70,9 @@ fn answer(mut s: UnixStream, files: &Files) -> io::Result<()> {
         match got {
             Ok((fd, v)) => {
                 send(s, &Ok::<T, Failed>(v))?;
-                sys::send_fd(s, &fd)
+                sys::send_fd(s, &fd)?;
+                sys::wait_until_arrived(s);
+                Ok(())
             }
             Err(e) => send(s, &Err::<T, Failed>(e)),
         }
@@ -78,7 +81,9 @@ fn answer(mut s: UnixStream, files: &Files) -> io::Result<()> {
         Request::Connect { name, port, from } => match Direct.connect(&name, port, from) {
             Ok((socket, space)) => {
                 send(&mut s, &Ok::<_, Refused>(space))?;
-                sys::send_fd(&s, &socket)
+                sys::send_fd(&s, &socket)?;
+                sys::wait_until_arrived(&s);
+                Ok(())
             }
             Err(e) => send(&mut s, &Err::<cs_net::Space, _>(Refused::from(e))),
         },

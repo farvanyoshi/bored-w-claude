@@ -59,13 +59,45 @@ fn refused(path: &Path) -> io::Error {
 
 /// Where the kernel shows its own data and that of other programs, this one's
 /// memory among it (`/proc/self/mem`).
+#[cfg(target_os = "linux")]
 fn of_the_system(path: &Path) -> bool {
     ["/proc", "/sys", "/dev"]
         .iter()
         .any(|d| path.starts_with(d))
 }
 
+#[cfg(target_os = "macos")]
+fn of_the_system(path: &Path) -> bool {
+    path.starts_with("/dev")
+}
+
+/// The path of the file that is open.
+#[cfg(target_os = "linux")]
+fn path_of(file: &File) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(target_os = "macos")]
+fn path_of(file: &File) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: the call writes a string of at most PATH_MAX bytes.
+    let got = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) };
+    if got < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
+    Ok(std::ffi::OsStr::from_bytes(&path[..end]).into())
+}
+
+/// macOS has none of these.
+#[cfg(target_os = "macos")]
+fn on_the_system(_: &File) -> bool {
+    false
+}
+
 /// Is `file` of such a file system, mounted elsewhere?
+#[cfg(target_os = "linux")]
 fn on_the_system(file: &File) -> bool {
     const KINDS: [i64; 6] = [
         0x9fa0,      // proc
@@ -82,10 +114,13 @@ fn on_the_system(file: &File) -> bool {
     }
 }
 
-/// Is there a name that starts with a dot in `rest`?
+/// Is there a name that starts with a dot in `rest`? (On macOS programs keep
+/// their files in `Library`, which the Finder hides.)
 fn hidden(rest: &Path) -> bool {
-    rest.components()
-        .any(|c| matches!(c, Component::Normal(n) if n.as_encoded_bytes().starts_with(b".")))
+    let library = |n: &std::ffi::OsStr| cfg!(target_os = "macos") && n == "Library";
+    rest.components().any(|c| {
+        matches!(c, Component::Normal(n) if n.as_encoded_bytes().starts_with(b".") || library(n))
+    })
 }
 
 /// What `path` has after the directories that it shares with `dir`.
@@ -200,8 +235,7 @@ impl Files {
             return Err(refused(path));
         }
         // still the one that was judged?
-        let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        match opened.is_ok_and(|p| p == real) {
+        match path_of(&file).is_ok_and(|p| p == real) {
             true => Ok(file),
             false => Err(refused(path)),
         }
@@ -339,6 +373,7 @@ mod tests {
 
     /// Whatever the user looks at, the memory of this process is not a page.
     #[test]
+    #[cfg(target_os = "linux")]
     fn nothing_of_the_kernel() {
         let f = Files::new("/tmp/dl".into(), true);
         f.visit("file:///", true);

@@ -123,6 +123,10 @@ pub fn page_process(char_width: fn(char) -> usize) -> i32 {
         if !files {
             eprintln!("page process: this system can't keep files from it (Landlock)");
         }
+        // (every macOS can do both)
+        if cfg!(target_os = "macos") && !files {
+            return 1;
+        }
     }
     ask::install(requests);
 
@@ -154,7 +158,10 @@ fn readable(setup: &Setup, fonts: &FontDb) -> Vec<(PathBuf, u64)> {
         .map(|p| (p.into(), READ))
         .collect();
     // directories that hold only fonts, and fonts elsewhere one by one
-    let dirs = ["/usr/share/fonts", "/usr/local/share/fonts"];
+    let dirs = match cfg!(target_os = "macos") {
+        true => ["/System/Library/Fonts", "/Library/Fonts"],
+        false => ["/usr/share/fonts", "/usr/local/share/fonts"],
+    };
     all.extend(dirs.map(|d| (d.into(), READ)));
     for f in &fonts.faces {
         if !dirs.iter().any(|d| f.path.starts_with(d)) {

@@ -24,7 +24,6 @@ fn set_memory_limit(mib: usize) {
 
 fn main() {
     // the process that runs the native engine's pages
-    #[cfg(target_os = "linux")]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == cs_remote::PAGE_PROCESS)
@@ -83,10 +82,7 @@ fn main() {
             scale: args.scale,
         };
         let timeout = Duration::from_secs(30);
-        #[cfg(target_os = "linux")]
         let dumped = cs_remote::dump_layout(remote_options(&args), &url, vp, timeout);
-        #[cfg(not(target_os = "linux"))]
-        let dumped = cs_native::dump_layout(&url, vp, timeout);
         match dumped {
             Ok(s) => {
                 if let Err(e) = std::fs::write(out, s) {
@@ -348,10 +344,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
         }
         "native" => {
-            #[cfg(target_os = "linux")]
             let engine = cs_remote::RemoteEngine::new(remote_options(args), waker)?;
-            #[cfg(not(target_os = "linux"))]
-            let engine = cs_native::NativeEngine::new(native_options(args), waker);
             Ok(Box::new(engine))
         }
         other => Err(format!(
@@ -376,7 +369,6 @@ fn native_options(args: &args::Args) -> cs_native::NativeOptions {
 }
 
 /// The engine's process, confined unless the user said `--no-sandbox`.
-#[cfg(target_os = "linux")]
 fn remote_options(args: &args::Args) -> cs_remote::Options {
     cs_remote::Options {
         native: native_options(args),
