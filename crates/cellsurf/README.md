@@ -18,6 +18,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/dialogs.rs` | questions to the user: scripts' dialogs, permissions, sign-in, the file picker; the list of decisions |
 | `src/shell/pickers.rs` | what form fields open in the native engine: the list of a `<select>`, the calendar of a date, the palette of a colour |
 | `src/shell/hints.rs` | hint-label generation (Vimium style) |
+| `src/shell/keys.rs` | the keys of NORMAL mode and their commands, `:bind`, `:keys` |
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
 | `src/shell/restore.rs` | the open tabs, written as they change and reopened at the next start |
@@ -28,6 +29,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/chromium.rs` | loads Chromium, and downloads it for `--install-chromium` |
 | `tests/e2e/dialogs.rs` | the questions to the user, each in both engines |
 | `tests/e2e/sessions.rs` | restored tabs, private tabs, settings, search, import |
+| `tests/e2e/keys.rs` | keys of the user's own |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
 
 ## Ads and trackers
@@ -75,6 +77,38 @@ address a private tab loaded.
   `%s` for the words.
 - `:import FILE` adds the bookmarks of an HTML export, which Chrome, Firefox,
   Safari and Edge all make. Folders are not kept.
+
+## Keys of your own
+
+Every key of NORMAL mode runs a command, the same that `:` takes. `:keys`
+lists them all. To change one, use `:bind KEYS COMMAND`, or a line in
+`~/.cellsurf/config`:
+
+```ini
+key gn = next-tab
+key ctrl+n = new-tab
+key , space = open https://news.ycombinator.com
+key x = none          # goes to the page
+```
+
+- **Keys** are typed one after the other (`gn`, up to 4). A space separates
+  those with a name or with `ctrl+`, `alt+` or `shift+`. The names are
+  `space`, `enter`, `tab`, `backspace`, `up`, `down`, `left`, `right`, `home`,
+  `end`, `pageup`, `pagedown`, `insert`, `delete`, `f1` to `f12`, `hash` (`#`)
+  and `equals` (`=`). `:bind` takes no spaces in its keys, so a line like the
+  third above goes in the file.
+- **Commands** besides those of `?`: `down`, `up`, `left`, `right`,
+  `half-down`, `half-up`, `page-down`, `page-up`, `top`, `bottom`, `back`,
+  `forward`, `reload`, `hard-reload`, `home`, `parent`, `hint`, `hint-tab`,
+  `new-tab`, `new-private-tab`, `next-tab`, `previous-tab`, `tab N`, `close`,
+  `reopen`, `find`, `find-next`, `find-previous`, `zoom-in`, `zoom-out`,
+  `zoom-reset`, `command`, `console`, `copy`, `select`, `insert`, `bookmark`,
+  `other-engine`.
+- `none` leaves a key to the page; `:bind KEYS default` takes your change back.
+- Your key replaces every default that starts with it, or that it starts
+  with: with `key g = top` there is no `gt`.
+- Esc and Ctrl-Q always do what they do. In INSERT mode all other keys go to
+  the page.
 
 ## Questions to the user
 
