@@ -26,6 +26,34 @@ test("array basics", () => {
   eq(cyc.join(), "1,");
 });
 
+test("includes and indexOf edge cases", () => {
+  eq([1, -0, NaN, undefined, 5].includes(+0), true);
+  eq([1, -0, NaN, undefined, 5].indexOf(+0), 1);
+  eq([1, , 3].includes(undefined), true);
+  eq([1, , 3].indexOf(undefined), -1);
+  eq([1, 2, 3].includes(1, -2), false);
+  eq([1, 2, 3].includes(2, -2), true);
+  eq([1, 2, 3].includes(2, 10), false);
+  eq([1, 2, 3].indexOf(2, 10), -1);
+  // Hole sees prototype value
+  const proto = Object.create(Array.prototype);
+  proto[1] = "p";
+  const h = [0, , 2];
+  Object.setPrototypeOf(h, proto);
+  eq(h.includes("p"), true);
+  eq(h.indexOf("p"), 1);
+  eq(h.includes(undefined), false);
+  // Own getter after dense prefix
+  const g = [1, 2, , 4];
+  let called = 0;
+  Object.defineProperty(g, 2, { get() { called++; return 99; } });
+  eq(g.includes(99), true);
+  eq(called, 1);
+  called = 0;
+  eq(g.indexOf(99), 2);
+  eq(called, 1);
+});
+
 test("callback methods", () => {
   eq([1, 2, 3].map((x, i) => x * 10 + i), [10, 21, 32]);
   eq([1, 2, 3, 4].filter((x) => x % 2), [1, 3]);
