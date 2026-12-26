@@ -988,6 +988,11 @@ impl TabCore {
                 warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
             }
         }
+        if let Some(p) = self.page.as_mut() {
+            for r in std::mem::take(&mut p.arrived) {
+                warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
+            }
+        }
         for (id, res) in self.decoder.take() {
             if let Some(p) = self.page.as_mut() {
                 warnings.extend(p.on_decoded(id, res, &self.fetcher));
@@ -1049,6 +1054,9 @@ impl TabCore {
         let Some(p) = self.page.as_ref() else {
             return t;
         };
+        if !p.arrived.is_empty() {
+            return Some(Instant::now());
+        }
         if let Some(at) = self.restyle_at {
             t = Some(t.map_or(at, |x| x.min(at)));
         }

@@ -930,6 +930,20 @@ fn updates_touch_what_changed() {
     assert_eq!(styled(&mut doc), 4);
 }
 
+#[test]
+fn only_ex_sees_the_fonts() {
+    for (css, sees) in [("p { width: 2em }", false), ("p { width: 2ex }", true)] {
+        let doc = cs_html::parse_document("<p>x</p>", false);
+        let (ctx, state) = Default::default();
+        let mut c = Cascade::new();
+        c.add_author_sheet(css, &|u| u.into(), &ctx);
+        c.compute(&doc, &ctx, &state);
+        assert_eq!(c.sees_fonts(), sees, "{css}");
+        // which is no matter of another document
+        assert!(!Cascade::new().sees_fonts());
+    }
+}
+
 /// Nor does what is under the mouse, but for those with a rule about it.
 #[test]
 fn hovering_touches_little() {

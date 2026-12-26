@@ -6,9 +6,11 @@
 //! * [`builder`]: tree construction into a [`cs_dom::Document`]; resumable
 //!   at every `</script>` so a JS engine can run scripts (and
 //!   `document.write`) during parsing
+//! * `ahead`: what the rest of a document will load ([`Parser::ahead`])
 //! * [`serialize`]: `innerHTML` / `outerHTML` and a debug dump
 //! * [`xml`]: a small lenient XML parser for SVG files used as images
 
+mod ahead;
 pub mod builder;
 pub mod doctype;
 pub mod entities;

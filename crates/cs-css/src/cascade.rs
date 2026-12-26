@@ -21,7 +21,7 @@ use crate::selector::{
 };
 use crate::style::{ComputedStyle, ContainerType, Customs, Display};
 use crate::tokenizer::Token;
-use crate::values::{parse_legacy_color, x_height_ratio, UnitCtx, DEFAULT_X_HEIGHT};
+use crate::values::{parse_legacy_color, x_height_ratio, UnitCtx, DEFAULT_X_HEIGHT, EX_USED};
 
 pub const UA_CSS: &str = include_str!("ua.css");
 
@@ -527,6 +527,8 @@ pub struct Cascade {
     features: Features,
     /// The state of the elements when they were last styled.
     state: ElementState,
+    /// Some style has a length that was given in `ex`.
+    ex: bool,
 }
 
 /// What [`Cascade::update`] did.
@@ -1056,6 +1058,7 @@ impl Cascade {
             customs: HashMap::new(),
             features: Features::default(),
             state: ElementState::default(),
+            ex: false,
         }
     }
 
@@ -1210,6 +1213,20 @@ impl Cascade {
         compiled.is_some_and(|(_, c)| c.features.state)
     }
 
+    /// Do styles depend on which fonts there are? Only lengths in `ex` do
+    /// (those worked out elsewhere count for every document).
+    pub fn sees_fonts(&self) -> bool {
+        self.ex || EX_USED.get()
+    }
+
+    /// Do `f`, and note if it works out lengths in `ex`.
+    fn noting_ex<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let elsewhere = EX_USED.replace(false);
+        let out = f(self);
+        self.ex |= EX_USED.replace(elsewhere);
+        out
+    }
+
     /// The fonts that `ex` is measured with changed.
     pub fn fonts_changed(&mut self) {
         self.shared.clear();
@@ -1324,6 +1341,15 @@ impl Cascade {
 
     /// Compute styles for every element of `doc`.
     pub fn compute(
+        &mut self,
+        doc: &Document,
+        ctx: &MediaContext,
+        state: &ElementState,
+    ) -> StyleMap {
+        self.noting_ex(|c| c.compute_all(doc, ctx, state))
+    }
+
+    fn compute_all(
         &mut self,
         doc: &Document,
         ctx: &MediaContext,
@@ -1444,6 +1470,17 @@ impl Cascade {
     /// media context and the fonts must be the same as then. `Err`: that
     /// takes computing every style again (`map` is then of no use).
     pub fn update(
+        &mut self,
+        doc: &Document,
+        ctx: &MediaContext,
+        state: &ElementState,
+        map: &mut StyleMap,
+        changes: &Changes,
+    ) -> Result<Updated, &'static str> {
+        self.noting_ex(|c| c.compute_some(doc, ctx, state, map, changes))
+    }
+
+    fn compute_some(
         &mut self,
         doc: &Document,
         ctx: &MediaContext,

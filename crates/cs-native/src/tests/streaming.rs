@@ -408,3 +408,54 @@ t('all', Promise.all(['/name', '/value', '/good'].map(get)).then((r) => r.join('
     let mut h = H::open_url(&url, fixture(&[]), NativeOptions::default());
     h.wait_js("out.all", "TypeError|TypeError|a b");
 }
+
+/// While the parser waits for a script, what comes after it is loaded; each
+/// file once, and still checked for the element that gets it.
+#[test]
+fn a_waiting_parser_loads_ahead() {
+    const AFTER: &[&str] = &["/b.js", "/c.js", "/d.css", "/evil.js"];
+    const PAGE: &str = "<!doctype html><script>out = []</script><script src=a.js></script>\
+        <script src=b.js></script><script src=c.js defer></script>\
+        <script src=evil.js integrity='sha256-AAAA'></script>\
+        <template><script src=never.js></script></template>\
+        <link rel=stylesheet href=d.css><p id=p>x</p>";
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = asked.clone();
+    let port = serve_raw(move |line, s| {
+        let path = line.trim_start_matches("GET ");
+        log.lock().unwrap().push(path.into());
+        let (ty, body) = match path {
+            "/" => ("text/html", PAGE.into()),
+            "/a.js" => {
+                // it comes only once the others were asked for
+                let start = Instant::now();
+                let all = || {
+                    AFTER
+                        .iter()
+                        .all(|p| log.lock().unwrap().iter().any(|l| l == p))
+                };
+                while !all() && start.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                ("text/javascript", format!("out.push('a', {})", all()))
+            }
+            "/d.css" => ("text/css", "p { color: rgb(1, 2, 3) }".into()),
+            _ => ("text/javascript", format!("out.push('{path}')")),
+        };
+        let n = body.len();
+        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nCache-Control: no-store\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}");
+    });
+    let mut h = H::open_url(
+        &format!("http://127.0.0.1:{port}/"),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    assert_eq!(h.js("out.join()"), "a,true,/b.js,/c.js");
+    let color = h.js("getComputedStyle(document.getElementById('p')).color");
+    assert_eq!(color, "rgb(1, 2, 3)");
+    let mut asked = asked.lock().unwrap().clone();
+    asked.retain(|p| p != "/favicon.ico");
+    asked.sort();
+    let want = ["/", "/a.js", "/b.js", "/c.js", "/d.css", "/evil.js"];
+    assert_eq!(asked, want);
+}

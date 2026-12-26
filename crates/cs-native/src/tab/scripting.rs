@@ -314,6 +314,7 @@ impl TabCore {
                         Step::Done => {
                             p.parse = ParseState::Done;
                             p.parser = None;
+                            p.forget_early();
                             if p.title() != self.title {
                                 self.title = p.title();
                                 let t = if self.title.is_empty() {
@@ -401,6 +402,7 @@ impl TabCore {
                     p.deferred.push_back(n);
                 } else {
                     p.parse = ParseState::Blocked(n, Instant::now());
+                    p.load_ahead(&self.fetcher);
                 }
             }
         }
