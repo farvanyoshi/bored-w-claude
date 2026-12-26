@@ -933,7 +933,7 @@ impl TabCore {
         }
         self.frames.has_focus = on;
         if let Some(p) = self.page.as_mut() {
-            p.style_dirty = true;
+            p.state_dirty = true;
             p.paint_dirty = true;
         }
         if let Some(n) = self.focused_kid() {
