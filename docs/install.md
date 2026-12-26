@@ -13,10 +13,10 @@ on your `PATH`.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `CELLSURF_VERSION` | release tag to install, e.g. `v0.1.0` | latest |
+| `CELLSURF_VERSION` | release tag to install, e.g. `v0.2.0` | latest |
 | `CELLSURF_INSTALL_DIR` | where the program goes | `~/.local/bin` |
 
-Set them on `sh`: `... | CELLSURF_VERSION=v0.1.0 sh`.
+Set them on `sh`: `... | CELLSURF_VERSION=v0.2.0 sh`.
 
 Run the same command again to upgrade. To uninstall, delete
 `~/.local/bin/cellsurf` and `~/.cellsurf` (settings, cookies, Chromium).
@@ -53,7 +53,7 @@ fonts; if a minimal Linux system has none, install some (Debian and Ubuntu:
 
 1. Set `version` under `[workspace.package]` in `Cargo.toml`, run
    `cargo build` to update `Cargo.lock`, and merge.
-2. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+2. Tag that commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
 
 `.github/workflows/release.yml` builds the four archives, tests `install.sh`
 against each on its own platform, and publishes the release. It fails if a

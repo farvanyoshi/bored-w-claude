@@ -784,9 +784,6 @@ impl<'a, 'c> Painter<'a, 'c> {
                 && (w * h) as usize <= MAX_OFFSCREEN_PIXELS
                 && !cs_mem::would_exceed((w * h) as usize * 12);
             if fits {
-                if self.canvas.lose_layer((w * h) as usize) {
-                    return;
-                }
                 break (se, (x0, y0), w as u32, h as u32);
             }
             k = if k > 1.0 { 1.0 } else { k / 2.0 };
@@ -822,8 +819,12 @@ impl<'a, 'c> Painter<'a, 'c> {
             frames: self.o.frames,
         };
         let mut buffer = Frame::filled(w, h, [0, 0, 0, 0]);
+        let mut trace = self.canvas.traces().then(|| Trace::new(w, h));
         let mut p = Painter {
-            canvas: Canvas::new(&mut buffer),
+            canvas: match &mut trace {
+                Some(t) => Canvas::tracing(&mut buffer, t),
+                None => Canvas::new(&mut buffer),
+            },
             o: &o2,
             bg_node: self.bg_node,
             canvas_bg: self.canvas_bg,
@@ -847,14 +848,13 @@ impl<'a, 'c> Painter<'a, 'c> {
         p.composited(f, inside, None, Parts::INNER);
         self.budget = p.budget;
         drop(p);
-        let tex = buffer.pixels;
-        let key = |k: &mut Key| {
-            k.bytes(&tex).n(w as u64);
-            k.f(&[inv.a, inv.b, inv.c, inv.d, inv.e, inv.f]);
-        };
-        if self.canvas.note(landing, key) {
-            return;
+        if let Some(t) = trace {
+            let key = |k: &mut Key| {
+                k.f(&[inv.a, inv.b, inv.c, inv.d, inv.e, inv.f]);
+            };
+            return self.canvas.note_layer(landing, &t, true, key);
         }
+        let tex = buffer.pixels;
         let fw = self.canvas.frame.width as usize;
         let snap = |t: f32| {
             if t < 1.0e-3 {

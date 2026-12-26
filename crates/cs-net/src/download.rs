@@ -111,9 +111,21 @@ pub fn name_for(r: &Response, suggested: &str) -> String {
     safe_name(&given.or(page).unwrap_or_else(|| r.url.file_name()))
 }
 
-/// Write `body` to a new file `name` in `dir` (`1-name`, `2-name`, ... if
-/// it is taken). Never replaces a file nor follows a link.
+/// Write `body` to a new file for the download `name` in `dir` (see
+/// [`create`]).
 pub fn save(dir: &Path, name: &str, body: &[u8]) -> io::Result<PathBuf> {
+    let host = crate::host::host();
+    let (mut file, path) = host.create(dir, name)?;
+    if let Err(e) = file.write_all(body) {
+        host.discard(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// Make a new file `name` in `dir` (`1-name`, `2-name`, ... if it is
+/// taken). Never replaces a file nor follows a link.
+pub fn create(dir: &Path, name: &str) -> io::Result<(std::fs::File, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     let name = safe_name(name);
     let mut path = dir.join(&name);
@@ -123,13 +135,7 @@ pub fn save(dir: &Path, name: &str, body: &[u8]) -> io::Result<PathBuf> {
             .create_new(true)
             .open(&path);
         match new {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(body) {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(e);
-                }
-                return Ok(path);
-            }
+            Ok(f) => return Ok((f, path)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && k < 1000 => {
                 path = dir.join(format!("{k}-{name}"));
             }

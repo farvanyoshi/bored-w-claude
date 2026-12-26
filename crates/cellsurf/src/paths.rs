@@ -71,6 +71,22 @@ pub fn prepare_data_dir() {
     }
 }
 
+/// Where the native engine keeps cookies and what sites stored: all that
+/// its process may open of the data directory.
+pub fn native_dir() -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = data_dir().join("native");
+    if !dir.exists() {
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        // up to 0.2.0 they were next to the user's other files
+        for name in ["storage", "cookies", "https-only"] {
+            let old = data_dir().join(format!("native-{name}"));
+            let _ = std::fs::rename(old, dir.join(name));
+        }
+    }
+    dir
+}
+
 /// Where Chromium is installed.
 #[cfg(feature = "cef")]
 pub fn chromium_dir() -> PathBuf {

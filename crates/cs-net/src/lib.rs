@@ -18,6 +18,7 @@
 //! * [`ws`]: WebSocket connections
 //! * [`blob`]: what `blob:` URLs stand for
 //! * [`download`]: naming and writing downloaded files
+//! * [`host`]: asking the system for connections and files
 //!
 //! TLS is the one part delegated to a library (`rustls`); root
 //! certificates are loaded from the system bundle by [`tls`].
@@ -32,6 +33,7 @@ pub mod download;
 mod duplex;
 pub mod fetch;
 mod h2;
+pub mod host;
 pub mod hpack;
 pub mod hsts;
 pub mod http;

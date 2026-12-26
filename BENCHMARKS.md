@@ -135,6 +135,10 @@ machine passes and only a real regression fails.
 cargo test --release -p cellsurf --no-default-features --test budget -- --nocapture
 ```
 
+With the native engine on Linux, processor time and memory are those of
+cellsurf and its page process together, the program's pages that both use
+counted once.
+
 When a number goes down for good, lower its ceiling in the same change.
 
 ## Caveats

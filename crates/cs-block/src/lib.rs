@@ -48,7 +48,11 @@ pub struct Status {
     pub failed: Option<String>,
 }
 
+/// Answers [`Blocker::blocks`] for a process that has no lists.
+pub type Ask = Box<dyn Fn(&Url, Kind, &Url, &Url) -> bool + Send + Sync>;
+
 pub struct Blocker {
+    ask: OnceLock<Ask>,
     /// Is there anything to ask? Saves the lock when not.
     active: AtomicBool,
     state: Mutex<State>,
@@ -82,6 +86,7 @@ impl Default for Blocker {
 impl Blocker {
     pub fn new() -> Blocker {
         Blocker {
+            ask: OnceLock::new(),
             active: AtomicBool::new(false),
             state: Mutex::new(State {
                 filter: Arc::default(),
@@ -107,6 +112,12 @@ impl Blocker {
     fn note_active(&self, s: &State) {
         self.active
             .store(s.on && (s.loading || !s.filter.is_empty()), Relaxed);
+    }
+
+    /// Leave every decision to `ask`. Only the first call counts.
+    pub fn defer(&self, ask: Ask) {
+        let _ = self.ask.set(ask);
+        self.active.store(true, Relaxed);
     }
 
     /// Block by these rules.
@@ -143,6 +154,9 @@ impl Blocker {
     pub fn blocks(&self, url: &Url, kind: Kind, document: &Url, page: &Url) -> bool {
         if !self.is_active() || !matches!(&*url.scheme, "http" | "https" | "ws" | "wss") {
             return false;
+        }
+        if let Some(ask) = self.ask.get() {
+            return ask(url, kind, document, page);
         }
         let site = site_of(page);
         let filter = {

@@ -740,6 +740,27 @@ pub struct ElementState {
     pub host: Cell<Option<NodeId>>,
 }
 
+impl ElementState {
+    /// The elements that match one of these pseudo-classes only in `self` or
+    /// only in `old`.
+    pub(crate) fn since(&self, old: &ElementState) -> Vec<(NodeId, &'static str)> {
+        let one = |new: Option<NodeId>, old: Option<NodeId>, name| {
+            let both = [new, old].into_iter().flatten();
+            both.filter(move |_| new != old).map(move |n| (n, name))
+        };
+        let sets = [
+            (&self.hover, &old.hover, "hover"),
+            (&self.active, &old.active, "active"),
+            (&self.focus_within, &old.focus_within, "focus-within"),
+        ];
+        sets.into_iter()
+            .flat_map(|(new, old, name)| new.symmetric_difference(old).map(move |&n| (n, name)))
+            .chain(one(self.focus, old.focus, "focus"))
+            .chain(one(self.target, old.target, "target"))
+            .collect()
+    }
+}
+
 /// Run `f` as a rule of no shadow tree would: the arguments of `:host()`
 /// are about the host as the tree around it sees it.
 fn outside<T>(st: &ElementState, f: impl FnOnce() -> T) -> T {

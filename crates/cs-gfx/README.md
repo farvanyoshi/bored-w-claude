@@ -18,7 +18,8 @@ Everything is clipped to a stack of clip rects.
 - `trace.rs`: `Canvas::tracing` draws nothing but sums up what would be
   drawn, by 32-pixel tile, and `Trace::changes` tells where two frames
   differ. New drawing code must call `Canvas::note` with everything its
-  pixels depend on, or `Canvas::lose` if it can't.
+  pixels depend on, or `Canvas::lose` if it can't. A layer has a trace of
+  its own, which `Canvas::note_layer` takes in.
 - `filter.rs`: the CSS filter functions over a layer. A blur is three box
   passes, on a copy up to 8 times smaller when it is wide, with its
   deviation capped at 100 device px.

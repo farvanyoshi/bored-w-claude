@@ -410,7 +410,8 @@ impl Document {
         let l = &mut self.changes;
         if l.list.len() >= MAX_CHANGES {
             l.overflow = true;
-        } else if l.list.last() != Some(&c) {
+        } else if matches!(c, Change::Child { .. }) || l.list.last() != Some(&c) {
+            // (a child that went and came back at once is there twice)
             l.list.push(c);
         }
     }

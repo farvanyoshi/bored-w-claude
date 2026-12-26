@@ -238,7 +238,7 @@ pub struct NativeEngine {
 
 /// Where the hosts are kept that want https only: next to the cookies.
 fn https_only_file(cookies: &Path) -> PathBuf {
-    cookies.with_file_name("native-https-only")
+    cookies.with_file_name("https-only")
 }
 
 impl NativeEngine {

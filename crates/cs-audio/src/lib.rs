@@ -39,7 +39,7 @@ const AHEAD: Duration = Duration::from_millis(50);
 const LINGER: Duration = Duration::from_secs(2);
 
 /// Somewhere to play sound.
-trait Sink {
+pub trait Sink {
     /// Play stereo samples, waiting until there is room for them.
     fn write(&mut self, pcm: &[f32]) -> io::Result<()>;
     /// Frames written but not heard yet.
@@ -87,7 +87,20 @@ fn frames(d: Duration) -> u64 {
     (d.as_secs_f64() * RATE as f64) as u64
 }
 
-fn open_device() -> Box<dyn Sink> {
+/// How this process opens the speakers, if not by itself.
+static ELSEWHERE: OnceLock<fn() -> Option<Box<dyn Sink>>> = OnceLock::new();
+
+/// Play sound with what `open` gives instead of this computer's device. Only
+/// the first call counts.
+pub fn play_elsewhere(open: fn() -> Option<Box<dyn Sink>>) {
+    let _ = ELSEWHERE.set(open);
+}
+
+/// The speakers, or silence that takes as long.
+pub fn open_device() -> Box<dyn Sink> {
+    if let Some(open) = ELSEWHERE.get() {
+        return open().unwrap_or_else(|| Box::new(Silent::new()));
+    }
     let off = std::env::var("CELLSURF_AUDIO").is_ok_and(|v| v == "off");
     #[cfg(target_os = "linux")]
     if !off {

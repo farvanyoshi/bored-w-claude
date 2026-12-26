@@ -6,6 +6,7 @@ mod dialogs;
 mod guard;
 mod hints;
 mod import;
+mod keys;
 mod lineedit;
 pub mod overlay;
 mod pickers;
@@ -53,6 +54,8 @@ const MAX_COPY: usize = 1 << 20;
 /// through the terminal and may start a program.
 const COPY_PAUSE: Duration = Duration::from_millis(500);
 
+const READER: &str = include_str!("reader.js");
+
 const ZOOM_STEPS: &[f32] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
 ];
@@ -97,6 +100,8 @@ struct TabEntry {
     asked: Rc<RefCell<Asked>>,
     /// What the user let sites use, or not, until the tab leaves the site.
     answers: Vec<(String, Permission, bool)>,
+    /// The script that switches the reader view, until it answers.
+    reader: Option<u64>,
 }
 
 impl TabEntry {
@@ -120,6 +125,7 @@ impl TabEntry {
             asleep: false,
             asked: Rc::default(),
             answers: Vec::new(),
+            reader: None,
         }
     }
 
@@ -141,6 +147,8 @@ impl TabEntry {
 
     fn log(&mut self, level: LogLevel, msg: String) {
         for line in msg.lines() {
+            // (a line is a row of the console)
+            let line = &line[..line.floor_char_boundary(8 << 10)];
             self.console.push_back((level, line.to_string()));
         }
         while self.console.len() > 1000 {
@@ -160,6 +168,7 @@ enum MenuAction {
     Open(String),
     CopyText(String),
     BookmarkPage,
+    Reader,
     OtherEngine,
     ViewSource,
     /// Of the list that the menu shows.
@@ -246,7 +255,9 @@ pub struct Shell {
     /// What a page copied, until it is on the clipboard.
     page_copy: Option<String>,
     page_copied: Option<Instant>,
-    chord: String,
+    keys: keys::Keys,
+    /// The keys pressed so far, of several for one command.
+    chord: Vec<KeyInput>,
     url_edit: Option<UrlEdit>,
     prompt: Option<Prompt>,
     last_find: String,
@@ -272,6 +283,9 @@ pub struct Shell {
     chrome_dirty: bool,
     overlay_dirty: bool,
     prev_overlays: Vec<CellRect>,
+    /// The toolbar rows and the status line as the terminal shows them
+    /// (empty: unknown), so that low-data mode sends only what changed.
+    chrome_sent: [Vec<u8>; 3],
     tab_regions: Vec<(u32, u32, usize)>,
     new_tab_region: (u32, u32),
     nav_regions: Vec<(u32, u32, &'static str)>,
@@ -412,7 +426,8 @@ impl Shell {
             selecting: None,
             page_copy: None,
             page_copied: None,
-            chord: String::new(),
+            keys: keys::Keys::default(),
+            chord: Vec::new(),
             url_edit: None,
             prompt: None,
             last_find: String::new(),
@@ -442,6 +457,7 @@ impl Shell {
             chrome_dirty: true,
             overlay_dirty: true,
             prev_overlays: Vec::new(),
+            chrome_sent: Default::default(),
             tab_regions: Vec::new(),
             new_tab_region: (0, 0),
             nav_regions: Vec::new(),
@@ -462,13 +478,16 @@ impl Shell {
             // the address asked for goes after the restored tabs
             (true, Some(url)) => {
                 shell.active = shell.tabs.len() - 1;
+                shell.chosen(&url);
                 shell.open_tab(&url, None, true);
             }
             (false, url) => {
                 let url = url.unwrap_or_else(|| shell.home_url());
+                shell.chosen(&url);
                 shell.open_tab(&url, None, true);
             }
         }
+        shell.load_keys(&[]);
         if let Some(n) = opts.notice {
             shell.flash_error(n);
         }
@@ -481,6 +500,11 @@ impl Shell {
         } else {
             self.address(&self.homepage)
         }
+    }
+
+    /// The user typed or picked `url`, which is opened next.
+    fn chosen(&mut self, url: &str) {
+        self.engines.iter_mut().for_each(|e| e.chosen(url));
     }
 
     /// The address for what the user typed.
@@ -755,6 +779,8 @@ impl Shell {
             let drawn = self.asker.take_drawn();
             if !drawn.is_empty() {
                 self.prev_overlays.extend(drawn);
+                // (a script's dialog writes on the status line too)
+                self.chrome_sent = Default::default();
                 self.overlay_dirty = true;
                 self.chrome_dirty = true;
             }
@@ -947,6 +973,12 @@ impl Shell {
                     self.overlay_dirty = true;
                 }
             }
+            TabEvent::JsResult { id, result } if self.tabs[i].reader == Some(id) => {
+                self.tabs[i].reader = None;
+                if active {
+                    self.reader_answer(result);
+                }
+            }
             TabEvent::JsResult { result, .. } => {
                 match result {
                     Ok(v) => self.tabs[i].log(LogLevel::Debug, format!("← {v}")),
@@ -1045,7 +1077,7 @@ impl Shell {
                     self.flash(format!(
                         "downloading {} — {}%",
                         crate::paths::tidy(&d.path),
-                        d.received * 100 / d.total.max(1)
+                        d.received.saturating_mul(100) / d.total.max(1)
                     ));
                 }
             }
@@ -1195,124 +1227,9 @@ impl Shell {
             .max(1.0) as i32
     }
 
-    fn normal_key(&mut self, k: KeyInput) {
-        let plain = |c: char| k.is_char(c);
-        if !self.chord.is_empty() {
-            let chord = std::mem::take(&mut self.chord);
-            let c = match k.key {
-                Key::Char(c) => c,
-                _ => '\0',
-            };
-            match (chord.as_str(), c) {
-                ("g", 'g') => self.tab().tab.scroll_to_edge(false),
-                ("g", 't') => self.next_tab(1),
-                ("g", 'T') => self.next_tab(-1),
-                ("g", 'e') => self.start_url_edit(false, true),
-                ("g", 'h') => {
-                    let h = self.home_url();
-                    self.tab().tab.navigate(&h);
-                }
-                ("g", 'u') => self.go_up(),
-                ("g", d) if d.is_ascii_digit() && d != '0' => {
-                    self.switch_tab((d as usize - '1' as usize).min(self.tabs.len() - 1))
-                }
-                _ => {}
-            }
-            self.chrome_dirty = true;
-            return;
-        }
+    /// A key of NORMAL mode that has no command.
+    fn unbound_key(&mut self, k: KeyInput) {
         match k.key {
-            Key::Char('g') if plain('g') => {
-                self.chord = "g".into();
-                self.chrome_dirty = true;
-            }
-            Key::Char('j') | Key::Down if k.mods.is_empty() => self.scroll(0, 1),
-            Key::Char('k') | Key::Up if k.mods.is_empty() => self.scroll(0, -1),
-            Key::Char('h') | Key::Left if k.mods.is_empty() => self.scroll(-1, 0),
-            Key::Char('l') | Key::Right if k.mods.is_empty() => self.scroll(1, 0),
-            Key::Char('d') if plain('d') => {
-                let n = self.page_notches(0.5);
-                self.scroll(0, n)
-            }
-            Key::Char('u') if plain('u') => {
-                let n = self.page_notches(0.5);
-                self.scroll(0, -n)
-            }
-            Key::Char(' ') | Key::PageDown if k.mods.is_empty() => {
-                let n = self.page_notches(0.85);
-                self.scroll(0, n)
-            }
-            Key::PageUp => {
-                let n = self.page_notches(0.85);
-                self.scroll(0, -n)
-            }
-            Key::Char(' ') if k.mods.shift => {
-                let n = self.page_notches(0.85);
-                self.scroll(0, -n)
-            }
-            Key::Char('G') if !k.mods.ctrl => self.tab().tab.scroll_to_edge(true),
-            Key::Char('H') => self.tab().tab.go_back(),
-            Key::Char('L') => self.tab().tab.go_forward(),
-            Key::Char('r') if plain('r') => self.tab().tab.reload(false),
-            Key::Char('R') => self.tab().tab.reload(true),
-            Key::Char('o') if plain('o') => self.start_url_edit(false, true),
-            Key::Char('O') | Key::Char('t') if !k.mods.ctrl => self.start_url_edit(true, false),
-            Key::Char('P') => {
-                self.start_url_edit(true, false);
-                if let Some(u) = self.url_edit.as_mut() {
-                    u.private = true;
-                }
-                self.flash("private tab: type an address, or Enter for the start page");
-            }
-            Key::Char('f') if plain('f') => self.start_hints(false),
-            Key::Char('F') => self.start_hints(true),
-            Key::Char('J') => self.next_tab(1),
-            Key::Char('K') => self.next_tab(-1),
-            Key::Char('x') if plain('x') => self.close_tab(self.active),
-            Key::Char('X') => {
-                if let Some((url, engine)) = self.closed.pop() {
-                    self.open_tab_as(&url, Some(engine), true, false);
-                }
-            }
-            Key::Char('/') => {
-                self.prompt = Some(Prompt::Find(LineEdit::new("")));
-                self.chrome_dirty = true;
-            }
-            Key::Char(':') => {
-                self.prompt = Some(Prompt::Command(LineEdit::new("")));
-                self.chrome_dirty = true;
-            }
-            Key::Char('n') if plain('n') => self.find_next(true),
-            Key::Char('N') => self.find_next(false),
-            Key::Char('+') | Key::Char('=') => self.zoom(1),
-            Key::Char('-') => self.zoom(-1),
-            Key::Char('0') => self.zoom(0),
-            Key::Char('c') if plain('c') => {
-                self.console.open = true;
-                self.console.scroll = 0;
-                self.overlay_dirty = true;
-                self.chrome_dirty = true;
-            }
-            Key::Char('y') if plain('y') => {
-                if !self.copy_selection() {
-                    let url = self.tab().url.clone();
-                    self.copy(&url);
-                }
-            }
-            Key::Char('v') if plain('v') => self.start_selecting(),
-            Key::Char('B') => self.bookmark_page(),
-            Key::Char('b') if plain('b') => self.show_bookmarks(),
-            Key::Char('E') => self.reopen_in_other_engine(),
-            Key::Char('i') if plain('i') => {
-                self.insert = true;
-                self.chrome_dirty = true;
-            }
-            Key::Char('?') => {
-                self.help = true;
-                self.overlay_dirty = true;
-                self.chrome_dirty = true;
-            }
-            Key::Char('q') if plain('q') => self.quit = true,
             Key::Char('c') if k.mods.ctrl => {
                 if !self.copy_selection() {
                     self.flash("press q or Ctrl-Q to quit")
@@ -1333,12 +1250,37 @@ impl Shell {
         }
     }
 
+    /// Scroll by so many pages.
+    fn scroll_pages(&mut self, pages: f32) {
+        let n = self.page_notches(pages.abs());
+        self.scroll(0, if pages < 0.0 { -n } else { n })
+    }
+
+    /// Show only the page's article, or the page again.
+    fn toggle_reader(&mut self) {
+        let t = self.tab();
+        t.reader = Some(t.tab.eval_js(READER));
+    }
+
+    /// (The page may have made this up. It says nothing about the browser.)
+    fn reader_answer(&mut self, answer: Result<String, String>) {
+        match answer.as_deref().map(|a| a.trim_matches(['"', '\''])) {
+            Ok("open") => self.flash("reader view: once more for the whole page"),
+            Ok("closed") => self.flash("the whole page"),
+            Ok(_) => self.flash("no article found on this page"),
+            Err(_) => {
+                self.flash_error("the reader view needs scripts, which are off or failed here")
+            }
+        }
+    }
+
     fn go_up(&mut self) {
         let url = self.tab().url.clone();
         let trimmed = url.trim_end_matches('/');
         if let Some(pos) = trimmed.rfind('/') {
             if pos > trimmed.find("//").map(|p| p + 1).unwrap_or(0) {
                 let up = format!("{}/", &trimmed[..pos]);
+                self.chosen(&up);
                 self.tab().tab.navigate(&up);
             }
         }
@@ -1555,6 +1497,7 @@ impl Shell {
                     None if u.private && u.edit.value().trim().is_empty() => self.home_url(),
                     None => self.address(&u.edit.value()),
                 };
+                self.chosen(&target);
                 if u.private {
                     self.open_tab_as(&target, None, true, true);
                 } else if u.new_tab {
@@ -1639,8 +1582,86 @@ impl Shell {
             .unwrap_or((cmd, ""));
         match name {
             "q" | "quit" | "qa" | "wq" => self.quit = true,
+            "down" => self.scroll(0, 1),
+            "up" => self.scroll(0, -1),
+            "left" => self.scroll(-1, 0),
+            "right" => self.scroll(1, 0),
+            "half-down" => self.scroll_pages(0.5),
+            "half-up" => self.scroll_pages(-0.5),
+            "page-down" => self.scroll_pages(0.85),
+            "page-up" => self.scroll_pages(-0.85),
+            "top" => self.tab().tab.scroll_to_edge(false),
+            "bottom" => self.tab().tab.scroll_to_edge(true),
+            "back" => self.tab().tab.go_back(),
+            "forward" => self.tab().tab.go_forward(),
+            "reload" => self.tab().tab.reload(false),
+            "hard-reload" => self.tab().tab.reload(true),
+            "home" => {
+                let h = self.home_url();
+                self.chosen(&h);
+                self.tab().tab.navigate(&h);
+            }
+            "parent" => self.go_up(),
+            "reader" => self.toggle_reader(),
+            "hint" => self.start_hints(false),
+            "hint-tab" => self.start_hints(true),
+            "next-tab" => self.next_tab(1),
+            "previous-tab" => self.next_tab(-1),
+            "tab" => match arg.parse::<usize>() {
+                Ok(n @ 1..) => self.switch_tab((n - 1).min(self.tabs.len() - 1)),
+                _ => self.flash_error("usage: :tab N"),
+            },
+            "new-tab" => self.start_url_edit(true, false),
+            "new-private-tab" => {
+                self.start_url_edit(true, false);
+                if let Some(u) = self.url_edit.as_mut() {
+                    u.private = true;
+                }
+                self.flash("private tab: type an address, or Enter for the start page");
+            }
+            "reopen" => {
+                if let Some((url, engine)) = self.closed.pop() {
+                    self.open_tab_as(&url, Some(engine), true, false);
+                }
+            }
+            "find" => {
+                self.prompt = Some(Prompt::Find(LineEdit::new("")));
+                self.chrome_dirty = true;
+            }
+            "find-next" => self.find_next(true),
+            "find-previous" => self.find_next(false),
+            "command" => {
+                self.prompt = Some(Prompt::Command(LineEdit::new("")));
+                self.chrome_dirty = true;
+            }
+            "zoom-in" => self.zoom(1),
+            "zoom-out" => self.zoom(-1),
+            "zoom-reset" => self.zoom(0),
+            "console" => {
+                self.console.open = true;
+                self.console.scroll = 0;
+                self.overlay_dirty = true;
+                self.chrome_dirty = true;
+            }
+            "copy" => {
+                if !self.copy_selection() {
+                    let url = self.tab().url.clone();
+                    self.copy(&url);
+                }
+            }
+            "select" => self.start_selecting(),
+            "insert" => {
+                self.insert = true;
+                self.chrome_dirty = true;
+            }
+            "bookmark" => self.bookmark_page(),
+            "other-engine" => self.reopen_in_other_engine(),
+            "keys" => self.show_keys(),
+            "bind" => self.bind_command(arg),
+            "o" | "open" if arg.is_empty() => self.start_url_edit(false, true),
             "o" | "open" => {
                 let u = self.address(arg);
+                self.chosen(&u);
                 self.tab().tab.navigate(&u)
             }
             "t" | "tabopen" | "tabnew" | "private" | "normal" => {
@@ -1649,6 +1670,7 @@ impl Shell {
                 } else {
                     self.address(arg)
                 };
+                self.chosen(&u);
                 match name {
                     "private" => self.open_tab_as(&u, None, true, true),
                     "normal" => self.open_tab_as(&u, None, true, false),
@@ -1691,7 +1713,8 @@ impl Shell {
             }
             "help" | "h" => {
                 self.help = true;
-                self.overlay_dirty = true
+                self.overlay_dirty = true;
+                self.chrome_dirty = true;
             }
             "js" => {
                 if !arg.is_empty() {
@@ -1937,6 +1960,7 @@ impl Shell {
             MenuAction::Forward => self.tab().tab.go_forward(),
             MenuAction::Reload => self.tab().tab.reload(false),
             MenuAction::OpenNewTab(u) => {
+                self.chosen(&u);
                 self.open_tab(&u, None, true);
             }
             MenuAction::OpenLink(u) => self.open_from_page(self.active, &u, None, true),
@@ -1946,9 +1970,13 @@ impl Shell {
                 }
             }
             MenuAction::Setting(i) => self.change_setting(i),
-            MenuAction::Open(u) => self.tab().tab.navigate(&u),
+            MenuAction::Open(u) => {
+                self.chosen(&u);
+                self.tab().tab.navigate(&u)
+            }
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
+            MenuAction::Reader => self.toggle_reader(),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
             MenuAction::ViewSource => {
                 let u = format!("view-source:{}", self.tab().url);
@@ -2007,6 +2035,7 @@ impl Shell {
             MenuAction::CopyText(t.url.clone()),
         ));
         items.push(("Bookmark this page".into(), MenuAction::BookmarkPage));
+        items.push(("Reader view on or off".into(), MenuAction::Reader));
         items.push(("View page source".into(), MenuAction::ViewSource));
         let other = if t.tab.engine_name() == "cef" {
             "native"
@@ -2551,6 +2580,7 @@ impl Shell {
                     }
                     "home" => {
                         let h = self.home_url();
+                        self.chosen(&h);
                         self.tab().tab.navigate(&h)
                     }
                     "engine" => self.reopen_in_other_engine(),
@@ -2586,6 +2616,15 @@ impl Shell {
             self.damage
                 .push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
             self.full_redraw = false;
+            self.chrome_sent = Default::default();
+        }
+        // what lay under an overlay has to be written again
+        let last = self.session.borrow().rows - 1;
+        for (sent, row) in self.chrome_sent.iter_mut().zip([0, 1, last]) {
+            let under = |r: &CellRect| (r.row..r.row + r.h).contains(&row);
+            if self.prev_overlays.iter().any(under) {
+                sent.clear();
+            }
         }
         // (dialogs cover part of the toolbar)
         let over_chrome = self.chrome_dirty && self.asking();
@@ -2693,7 +2732,9 @@ impl Shell {
         spans.push((" + ".into(), theme::BUTTON));
         self.new_tab_region = (c, c + 3);
         let sp: Vec<(&str, Style)> = spans.iter().map(|(s, st)| (s.as_str(), *st)).collect();
+        let from = out.len();
         text::write_spans(out, 0, 0, cols, &sp, theme::BAR);
+        self.unless_shown(0, from, out);
 
         // Row 1: navigation bar
         let t = &self.tabs[self.active];
@@ -2774,7 +2815,11 @@ impl Shell {
         nav.push((" ".into(), theme::BAR));
         nav.push((engine_tag, theme::MODE_OTHER));
         let sp: Vec<(&str, Style)> = nav.iter().map(|(s, st)| (s.as_str(), *st)).collect();
+        let from = out.len();
         text::write_spans(out, 1, 0, cols, &sp, theme::BAR);
+        self.unless_shown(1, from, out);
+
+        let t = &self.tabs[self.active];
 
         // Last row: status line
         let row = self.session.borrow().rows - 1;
@@ -2852,7 +2897,7 @@ impl Shell {
                 } else if self.hints.is_some() {
                     ("type a hint label · Esc cancels".into(), theme::STATUS)
                 } else if !self.chord.is_empty() {
-                    (format!("{}…", self.chord), theme::STATUS)
+                    (format!("{}…", self.chord_text()), theme::STATUS)
                 } else if let Some(h) = &t.hover {
                     (guard::address_line(h, left_w), theme::STATUS)
                 } else {
@@ -2868,7 +2913,22 @@ impl Shell {
         st.push((" ".repeat(pad), theme::STATUS));
         st.push((right, theme::STATUS));
         let sp: Vec<(&str, Style)> = st.iter().map(|(s, stl)| (s.as_str(), *stl)).collect();
+        let from = out.len();
         text::write_spans(out, row, 0, cols, &sp, theme::STATUS);
+        self.unless_shown(2, from, out);
+    }
+
+    /// In low-data mode, take back the row written at `out[from..]` if the
+    /// terminal shows it already.
+    fn unless_shown(&mut self, i: usize, from: usize, out: &mut Vec<u8>) {
+        if !self.session.borrow().low_data {
+            return;
+        }
+        if out[from..] == self.chrome_sent[i][..] {
+            out.truncate(from);
+        } else {
+            self.chrome_sent[i] = out[from..].to_vec();
+        }
     }
 }
 
@@ -2941,7 +3001,7 @@ fn block_status(s: &cs_block::Status) -> String {
 }
 
 const HELP_TEXT: &str = "\
-NORMAL mode
+NORMAL mode (:keys lists the keys in force, yours too)
   o / O / t        open URL (here / new tab)       ge  edit current URL
   f / F            follow link by hint (here / new background tab)
   j k h l, arrows  scroll                          d u  half page
@@ -2952,12 +3012,13 @@ NORMAL mode
   B / b            bookmark page / bookmarks       y  copy selection or URL
   v                select with the keys: move with h j k l w b 0 $ g G,
                    v or Space starts, y copies, Esc leaves
+  gr               reader view: the article only (again: the page)
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab
   :                command (open, tabopen, private, normal, engine, zoom,
                    protocol, js, permissions, block, settings, set,
-                   restore, import, q)
+                   reader, keys, bind, restore, import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

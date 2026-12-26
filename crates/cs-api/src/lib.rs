@@ -430,6 +430,9 @@ pub trait Engine {
     ) -> Result<Box<dyn Tab>, String> {
         Err(format!("the {} engine has no private tabs", self.name()))
     }
+    /// The user typed or picked `url`, and it is opened next. (Any other
+    /// address may be one that a page led to.)
+    fn chosen(&mut self, _url: &str) {}
     /// The tab a page opened, once per [`TabEvent::Popup`].
     fn take_popup(&mut self, _id: u64) -> Option<Box<dyn Tab>> {
         None

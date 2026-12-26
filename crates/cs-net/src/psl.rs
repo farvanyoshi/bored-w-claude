@@ -3,12 +3,17 @@
 //! says under which names anybody can register one, such as `co.uk` or
 //! `github.io`.
 
+use std::sync::LazyLock;
+
 /// One rule a line, sorted by byte.
-static RULES: &str = include_str!("psl.txt");
+static RULES: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/psl.txt.z"));
+    cs_codec::zlib::decompress(packed).expect("packed by build.rs")
+});
 
 /// Is `rule` in the list?
 fn has(rule: &str) -> bool {
-    let bytes = RULES.as_bytes();
+    let bytes = &RULES[..];
     let (mut lo, mut hi) = (0, bytes.len());
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
@@ -70,7 +75,7 @@ mod tests {
 
     #[test]
     fn every_rule_is_found() {
-        let rules: Vec<&str> = RULES.lines().collect();
+        let rules: Vec<&str> = std::str::from_utf8(&RULES).unwrap().lines().collect();
         assert!(rules.len() > 9000 && rules.windows(2).all(|w| w[0] < w[1]));
         assert!(rules.iter().all(|r| has(r)));
         for r in ["", "a", "co.u", "co.ukk", "zzzz", "!", "\u{7f}"] {

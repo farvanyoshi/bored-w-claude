@@ -18,6 +18,8 @@ sound still inside the device. Video follows that clock.
 - Without a device, and with `CELLSURF_AUDIO=off`, sound goes nowhere at
   the right speed, so videos still play.
 - Over SSH the sound comes out of the machine cellsurf runs on.
+- `play_elsewhere` gives the samples to someone else in place of the device:
+  the page process of `cs-remote`, which may open none.
 - `unsafe` is used only to call ALSA and AudioToolbox, in `linux.rs` and
   `mac.rs`.
 

@@ -38,8 +38,12 @@ enum Profile {
 
 #[path = "e2e/dialogs.rs"]
 mod dialogs;
+#[path = "e2e/keys.rs"]
+mod keys;
 #[path = "e2e/media.rs"]
 mod media;
+#[path = "e2e/reader.rs"]
+mod reader;
 #[path = "e2e/sessions.rs"]
 mod sessions;
 
@@ -582,17 +586,26 @@ fn chromium_pages_run_in_a_sandbox() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The same on macOS, where the system says whether a process is confined.
+#[cfg(target_os = "macos")]
+extern "C" {
+    // (of libSystem, and what Chromium itself asks)
+    fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
+}
+
+/// macOS says whether a process is confined.
+#[cfg(target_os = "macos")]
+fn is_confined(pid: i32) -> bool {
+    // SAFETY: no operation, so there are no further arguments.
+    unsafe { sandbox_check(pid, std::ptr::null(), 0) == 1 }
+}
+
+/// The same on macOS.
 #[test]
 #[cfg(target_os = "macos")]
 fn chromium_pages_run_in_a_sandbox() {
     if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
         eprintln!("skipped: needs CELLSURF_E2E_CEF=1");
         return;
-    }
-    extern "C" {
-        // (of libSystem, and what Chromium itself asks)
-        fn sandbox_check(pid: i32, operation: *const i8, kind: i32, ...) -> i32;
     }
     let port = serve(vec![("/", "<!doctype html><title>confined</title>".into())]);
     let home = temp_home("cef-sandbox");
@@ -621,9 +634,7 @@ fn chromium_pages_run_in_a_sandbox() {
         assert!(!line.contains("--no-sandbox"), "{line}");
         if line.contains("--type=renderer") {
             renderers += 1;
-            // SAFETY: no operation, so there are no further arguments.
-            let confined = unsafe { sandbox_check(pid, std::ptr::null(), 0) };
-            assert_eq!(confined, 1, "{line}");
+            assert!(is_confined(pid), "{line}");
         }
     }
     assert!(renderers > 0, "no renderer found");
@@ -631,7 +642,7 @@ fn chromium_pages_run_in_a_sandbox() {
 }
 
 /// cellsurf gives up writing outside its directories as it starts
-/// (src/confine.rs has the test of what that means).
+/// (cs-remote's src/jail.rs has the test of what that means).
 #[test]
 #[cfg(target_os = "linux")]
 fn it_confines_itself() {
@@ -646,6 +657,130 @@ fn it_confines_itself() {
         let got = status.lines().find_map(|l| l.strip_prefix("NoNewPrivs:"));
         assert_eq!(got.map(str::trim), Some(want), "{args:?}");
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The process that runs the native engine for the cellsurf in `t`.
+#[cfg(target_os = "linux")]
+fn page_process(t: &Term) -> u32 {
+    let of = format!("/proc/{0}/task/{0}/children", t.child.id());
+    let children = std::fs::read_to_string(of).unwrap();
+    children
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .find(|p: &u32| {
+            let line = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+            contains(&line, b"--page-process")
+        })
+        .expect("a page process")
+}
+
+#[cfg(target_os = "macos")]
+fn page_process(t: &Term) -> u32 {
+    let ps = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    let us = t.child.id().to_string();
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter(|l| l.contains("--page-process"))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|words| words[1] == us)
+        .map(|words| words[0].parse().unwrap())
+        .expect("a page process")
+}
+
+/// The page process `pid` is locked up, not of the terminal's session, and
+/// holds no file of the user's.
+#[cfg(target_os = "linux")]
+fn assert_locked(pid: u32, _: &std::path::Path) {
+    let read = |f: &str| std::fs::read_to_string(format!("/proc/{pid}/{f}")).unwrap();
+    let status = read("status");
+    for want in ["NoNewPrivs:\t1", "Seccomp:\t2"] {
+        assert!(status.contains(want), "{want}: {status}");
+    }
+    let stat = read("stat");
+    let after = stat.rsplit(')').next().unwrap();
+    let session = after.split_whitespace().nth(3).unwrap();
+    assert_eq!(session, pid.to_string());
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .flatten()
+    {
+        let to = std::fs::read_link(fd.path()).unwrap_or_default();
+        let to = to.display().to_string();
+        let fine = to.starts_with("socket:") || to.ends_with("/cellsurf.log");
+        assert!(fine, "{to}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn assert_locked(pid: u32, home: &std::path::Path) {
+    let id = pid as i32;
+    assert!(is_confined(id));
+    for what in [
+        "network-outbound",
+        "process-fork",
+        "process-exec*",
+        "mach-lookup",
+    ] {
+        let name = std::ffi::CString::new(what).unwrap();
+        // SAFETY: the name of an operation, and no filter.
+        assert_eq!(unsafe { sandbox_check(id, name.as_ptr(), 0) }, 1, "{what}");
+    }
+    const PATH: i32 = 1; // `SANDBOX_FILTER_PATH`
+    let secret = home.canonicalize().unwrap().join("secret.txt");
+    std::fs::write(&secret, "secret").unwrap();
+    let path = std::ffi::CString::new(secret.to_str().unwrap()).unwrap();
+    for what in [c"file-read-data", c"file-write-data"] {
+        // SAFETY: an operation, and the path that this filter asks for.
+        let refused = unsafe { sandbox_check(id, what.as_ptr(), PATH, path.as_ptr()) };
+        assert_eq!(refused, 1, "{what:?}");
+        // SAFETY: the same for this test's own process, which may.
+        let own = std::process::id() as i32;
+        let refused = unsafe { sandbox_check(own, what.as_ptr(), PATH, path.as_ptr()) };
+        assert_eq!(refused, 0, "{what:?}");
+    }
+    let open = std::process::Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "0-999", "-Fn"])
+        .output()
+        .unwrap();
+    let open = String::from_utf8_lossy(&open.stdout).into_owned();
+    let files: Vec<&str> = open.lines().filter(|l| l.starts_with("n/")).collect();
+    let log = |l: &&str| l.ends_with("/cellsurf.log");
+    assert!(open.contains("\nn") && files.iter().all(log), "{open}");
+}
+
+/// The native engine's pages run in a process of their own, which is locked
+/// up (cs-remote's src/jail.rs and jail_mac.rs have the tests of what that
+/// means). If it dies, the browser stays, and the pages come back when asked
+/// for.
+#[test]
+fn native_pages_run_in_a_locked_process() {
+    let page = "<!doctype html><title>alive</title><h1>Hello</h1>";
+    let port = serve(vec![("/", page.into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let home = temp_home("page-process");
+    let mut t = Term::spawn(&["--engine", "native", &url], &home);
+    let limit = Duration::from_secs(20);
+    t.wait_for("the page", limit, |s| s.row_text(0).contains("alive"));
+    let pid = page_process(&t);
+    assert_locked(pid, &home);
+
+    // SAFETY: no pointers.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    t.wait_for("word of the crash", limit, |s| {
+        status_shows(s, "page crashed")
+    });
+    t.send(b"r");
+    t.wait_for("the page again", limit, |s| {
+        !status_shows(s, "page crashed")
+    });
+    assert_ne!(page_process(&t), pid);
+    t.wait_for("its title", limit, |s| s.row_text(0).contains("alive"));
+    t.send(b"q");
+    assert!(t.wait_exit(limit));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1385,6 +1520,45 @@ fn low_data_waits_for_the_terminal() {
     t.send(&answer);
     t.pump(Duration::from_millis(700));
     assert!(t.raw.len() > first, "not drawn after the answer");
+}
+
+/// Low-data mode: typing an address sends the toolbar row that changed,
+/// not the tab strip and the status line again.
+#[test]
+fn low_data_sends_only_changed_rows() {
+    let port = serve(vec![(
+        "/",
+        "<!doctype html><title>rows</title>".to_string(),
+    )]);
+    let home = temp_home("low-data-rows");
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "native", "--temp-profile", "--low-data", &url];
+    let mut t = Term::spawn(&args, &home);
+    let status = ROWS as usize - 1;
+    t.wait_for("the page", Duration::from_secs(20), |s| {
+        s.row_text(status).contains("rows")
+    });
+    t.send(b"o");
+    t.wait_for("the address bar", Duration::from_secs(5), |s| {
+        s.row_text(status).contains("URL")
+    });
+    t.send(b"a");
+    t.pump(Duration::from_millis(500));
+    let start = t.raw.len();
+    t.send(b"b");
+    t.wait_for("what was typed", Duration::from_secs(5), |s| {
+        s.row_text(1).contains("ab")
+    });
+    t.pump(Duration::from_millis(300));
+    let sent = &t.raw[start..];
+    assert!(contains(sent, b"\x1b[2;1H"), "the address bar");
+    assert!(!contains(sent, b"\x1b[1;1H"), "the tab strip again");
+    let last = format!("\x1b[{ROWS};1H");
+    assert!(!contains(sent, last.as_bytes()), "the status line again");
+    t.send(b"\x1b");
+    t.wait_for("the status line", Duration::from_secs(5), |s| {
+        s.row_text(status).contains("NORMAL")
+    });
 }
 
 /// The demo with half-blocks: no image protocol at all, only `▀` cells
@@ -2969,8 +3143,8 @@ fn temp_profile_keeps_native_storage_off_the_disk() {
     let port = serve(vec![("/", page.to_string())]);
     let url = format!("http://127.0.0.1:{port}/");
     let home = temp_home("temp-profile");
-    let storage = home.join(".cellsurf/native-storage");
-    let cookies = home.join(".cellsurf/native-cookies");
+    let storage = home.join(".cellsurf/native/storage");
+    let cookies = home.join(".cellsurf/native/cookies");
     let run = |temp: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
         cmd.args(["--engine", "native", "--size", "200x100", "--dump-png"])

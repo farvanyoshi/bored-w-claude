@@ -123,6 +123,7 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 | `B` / `b` | bookmark page / bookmarks list |
 | `y` | copy URL (OSC 52) |
 | `c` | JavaScript console (evaluate in the page) |
+| `gr` | reader view: only the page's article; again for the whole page |
 | `E` | open the page in the other engine |
 | `i` / `Esc` | INSERT mode (keys go to the page) / back to NORMAL |
 | `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |
@@ -130,6 +131,10 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 
 Unbound keys (Enter, Tab, …) go to the page. Clicking a text field switches
 to INSERT mode automatically.
+
+**Your own keys:** `:bind gn next-tab` changes a key at once and for good, and
+`:keys` lists them all. In the config file it is a line `key gn = next-tab`.
+[More on keys](crates/cellsurf/README.md#keys-of-your-own).
 
 **Mouse:** everything in the viewport goes to the page; middle-click opens
 links in a new tab; right-click opens cellsurf's menu (Shift+right-click
@@ -204,12 +209,12 @@ of about 80 primitives in Rust. It covers:
   `DOMParser`, `atob`/`btoa`, `matchMedia` (with `change` events when the
   window is resized or zoomed).
 - **Storage:** `localStorage` is kept per site, shared by all tabs, and
-  saved under `~/.cellsurf/native-storage/` (5 MB per site; other tabs of
+  saved under `~/.cellsurf/native/storage/` (5 MB per site; other tabs of
   the site get `storage` events). `sessionStorage` belongs to one tab.
   `indexedDB` is kept the same way, up to 50 MiB per site. With
   `--temp-profile` nothing is written to disk.
 - **Cookies:** those with an expiry date (which is what keeps you logged
-  in) are saved to `~/.cellsurf/native-cookies`, readable by you only, and
+  in) are saved to `~/.cellsurf/native/cookies`, readable by you only, and
   not encrypted. Session cookies are forgotten on exit. Cellsurfs running at
   once share the file without losing each other's logins, though each sees
   the others' only after a restart.
@@ -237,7 +242,12 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
 
-**Hostile pages.** A failure inside the native engine ends only that page:
+**Hostile pages.** The native engine runs in a process of its own
+that can't open your files, connect by itself or start programs; the browser
+hands it what it may have ([`docs/SECURITY.md`](docs/SECURITY.md)). A page from
+the disk gets web files only (HTML, CSS, scripts, pictures, fonts, sound,
+video), and no hidden ones; to see another file, type its address or open its
+directory. A failure inside the native engine ends only that page:
 a crash in its scripts turns JavaScript off for the page, and a crash
 anywhere else (parsing, style, layout, paint, input) replaces the page with
 an error page while the other tabs carry on. Page input is bounded:
@@ -369,8 +379,8 @@ result, and `--jobs N` and `--timeout SECS` tune the workers.
 
 `~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
 `cellsurf.log`, `cef.log`, `cef-profile/` (Chromium's profile) and
-`native-storage/` (the native engine's `localStorage`, one file per site)
-and `native-cookies` (its persistent cookies).
+`native/` (the native engine's: `storage/` with a file per site, and
+`cookies`, the persistent ones).
 `--temp-profile` uses a throw-away Chromium profile and keeps the native
 engine's storage and cookies in memory. Example `config`:
 
@@ -385,6 +395,7 @@ homepage = https://news.ycombinator.com
 dither = true
 low_data = auto       # send less over a slow link: auto (on over SSH), on or off
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
+key gn = next-tab     # a key of your own (:keys lists them)
 ```
 
 ## Command line

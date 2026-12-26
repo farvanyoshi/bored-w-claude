@@ -31,14 +31,31 @@ pub enum Origin {
     Author,
 }
 
+#[derive(Clone)]
 struct Sheet {
     parsed: Arc<ParsedSheet>,
     origin: Origin,
     source: SheetSource,
 }
 
+impl Sheet {
+    fn is(&self, o: &Sheet) -> bool {
+        Arc::ptr_eq(&self.parsed, &o.parsed) && self.origin == o.origin && self.source == o.source
+    }
+
+    /// The rules that count.
+    fn rules(&self) -> &[Rule] {
+        let rules = &self.parsed.rules[..];
+        if !self.source.leading_layers_only {
+            return rules;
+        }
+        let leading = |r: &&Rule| matches!(r, Rule::LayerOrder(_) | Rule::Other);
+        &rules[..rules.iter().take_while(leading).count()]
+    }
+}
+
 /// Where an author sheet comes from (see [`Cascade::add_sheet`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SheetSource {
     /// The cascade layer of an `@import ... layer(a.b)`: `["a", "b"]`.
     pub layer: Vec<String>,
@@ -172,11 +189,7 @@ struct Registered {
 #[derive(Default)]
 struct Compiled {
     rules: Vec<CompiledRule>,
-    by_id: HashMap<String, Vec<u32>>,
-    by_class: HashMap<String, Vec<u32>>,
-    by_tag: HashMap<String, Vec<u32>>,
-    by_attr: HashMap<String, Vec<u32>>,
-    universal: Vec<u32>,
+    index: Index,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
     features: Features,
@@ -188,8 +201,96 @@ struct Compiled {
     host: Vec<u32>,
     slotted: Vec<u32>,
     part: Vec<u32>,
-    /// What [`CompiledRule::source`] is in.
-    sheets: Vec<Arc<ParsedSheet>>,
+    /// What the rules are from ([`CompiledRule::source`] points into it),
+    /// and the order of each one's first.
+    sheets: Vec<(Sheet, u32)>,
+    /// The rank of the rules outside any layer.
+    top_layer: u32,
+}
+
+impl Compiled {
+    /// Take in `new`, the rules of `sheet` alone, as those of the sheet
+    /// `at`. The new rules come last in `rules`, whatever their order.
+    fn insert(&mut self, at: usize, sheet: Sheet, new: Compiled) {
+        let (first, n) = (self.rules.len() as u32, new.rules.len() as u32);
+        let order = self.sheets.get(at).map_or(first, |s| s.1);
+        for r in self.rules.iter_mut().filter(|r| r.order >= order) {
+            r.order += n;
+        }
+        for s in &mut self.sheets[at..] {
+            s.1 += n;
+        }
+        self.sheets.insert(at, (sheet, order));
+        self.rules
+            .extend(new.rules.into_iter().map(|r| CompiledRule {
+                order: r.order + order,
+                layer: self.top_layer,
+                ..r
+            }));
+        self.index.merge(new.index, first);
+        self.host.extend(new.host.iter().map(|i| i + first));
+        self.slotted.extend(new.slotted.iter().map(|i| i + first));
+        self.keyframes.extend(new.keyframes);
+        self.features.merge(&new.features);
+        self.style_queries |= new.style_queries;
+    }
+}
+
+/// Rules by something an element must have to match them.
+#[derive(Clone, Default)]
+struct Index {
+    by_id: HashMap<String, Vec<u32>>,
+    by_class: HashMap<String, Vec<u32>>,
+    by_tag: HashMap<String, Vec<u32>>,
+    by_attr: HashMap<String, Vec<u32>>,
+    universal: Vec<u32>,
+}
+
+impl Index {
+    /// Add those of `other`, whose rules are `by` further on here.
+    fn merge(&mut self, other: Index, by: u32) {
+        let maps = [
+            (&mut self.by_id, other.by_id),
+            (&mut self.by_class, other.by_class),
+            (&mut self.by_tag, other.by_tag),
+            (&mut self.by_attr, other.by_attr),
+        ];
+        for (map, new) in maps {
+            for (k, v) in new {
+                map.entry(k).or_default().extend(v.iter().map(|i| i + by));
+            }
+        }
+        self.universal
+            .extend(other.universal.iter().map(|i| i + by));
+    }
+
+    fn is_empty(&self) -> bool {
+        let maps = [&self.by_id, &self.by_class, &self.by_tag, &self.by_attr];
+        self.universal.is_empty() && maps.iter().all(|m| m.is_empty())
+    }
+
+    /// File rule `i`, which has the selector `s`.
+    fn add(&mut self, s: &Selector, i: u32, quirks: bool) {
+        fn push(map: &mut HashMap<String, Vec<u32>>, key: &str, i: u32) {
+            match map.get_mut(key) {
+                Some(list) => list.push(i),
+                None => drop(map.insert(key.into(), vec![i])),
+            }
+        }
+        for key in bucket_keys(s.key()) {
+            if let Some(id) = &key.id {
+                push(&mut self.by_id, &fold(quirks, id), i);
+            } else if let Some(class) = key.classes.first() {
+                push(&mut self.by_class, &fold(quirks, class), i);
+            } else if let Some(t) = &key.tag {
+                push(&mut self.by_tag, t, i);
+            } else if let Some(a) = key.attrs.first() {
+                push(&mut self.by_attr, &a.name, i);
+            } else {
+                self.universal.push(i);
+            }
+        }
+    }
 }
 
 /// A style sheet, parsed (see [`Cascade::add_parsed`] and
@@ -408,6 +509,8 @@ pub struct Cascade {
     quirks: bool,
     inline_cache: HashMap<String, Arc<Vec<Declaration>>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
+    /// The containers whose size changed since the last pass.
+    resized: HashSet<NodeId>,
     /// The parent style of the root element.
     initial: Arc<ComputedStyle>,
     shared: HashMap<StyleKey, Shared>,
@@ -422,6 +525,8 @@ pub struct Cascade {
     customs: HashMap<NodeId, Customs>,
     /// What all compiled rules look at.
     features: Features,
+    /// The state of the elements when they were last styled.
+    state: ElementState,
 }
 
 /// What [`Cascade::update`] did.
@@ -941,6 +1046,7 @@ impl Cascade {
             quirks: false,
             inline_cache: HashMap::new(),
             container_sizes: HashMap::new(),
+            resized: HashSet::new(),
             initial: Arc::default(),
             shared: HashMap::new(),
             pass: 0,
@@ -949,6 +1055,7 @@ impl Cascade {
             shadows: Shadows::default(),
             customs: HashMap::new(),
             features: Features::default(),
+            state: ElementState::default(),
         }
     }
 
@@ -1083,13 +1190,18 @@ impl Cascade {
 
     /// The content box sizes of the query containers
     /// ([`StyleMap::containers`]), from the last layout. The next
-    /// [`Self::compute`] uses them for `@container` and the `cq*` units. A
+    /// [`Self::compute`] or [`Self::update`] uses them for `@container` and
+    /// the `cq*` units. A
     /// container without a size matches no size query. Returns whether they
     /// changed.
     pub fn set_container_sizes(&mut self, sizes: HashMap<NodeId, (f32, f32)>) -> bool {
-        let changed = sizes != self.container_sizes;
-        self.container_sizes = sizes;
-        changed
+        let old = std::mem::replace(&mut self.container_sizes, sizes);
+        let new = &self.container_sizes;
+        let gone = old.keys().filter(|n| !new.contains_key(n));
+        let other = new.iter().filter(|(n, s)| old.get(n) != Some(s));
+        let before = self.resized.len();
+        self.resized.extend(gone.chain(other.map(|(n, _)| n)));
+        self.resized.len() > before
     }
 
     /// Do the rules see what form controls hold (`:invalid`)?
@@ -1152,20 +1264,62 @@ impl Cascade {
             let sheet = self.quirks_sheet.get_or_insert_with(parse);
             w.rules(&sheet.rules, 0, None);
         }
+        let mut sheets = Vec::with_capacity(self.sheets.len());
         for s in &self.sheets {
             w.origin = s.origin;
             w.scope_root = s.source.scope_root;
             let layer = w.layers.path(0, &s.source.layer);
-            let mut rules = &s.parsed.rules[..];
-            if s.source.leading_layers_only {
-                let leading = |r: &&Rule| matches!(r, Rule::LayerOrder(_) | Rule::Other);
-                rules = &rules[..rules.iter().take_while(leading).count()];
-            }
-            w.rules(rules, layer, None);
+            sheets.push((s.clone(), w.order));
+            w.rules(s.rules(), layer, None);
         }
         let mut c = w.finish();
-        c.sheets = self.sheets.iter().map(|s| s.parsed.clone()).collect();
+        c.sheets = sheets;
         c
+    }
+
+    /// If the sheets are those of `compiled` and a few more, compile only
+    /// these. Returns the places of their rules and the names of their
+    /// `@keyframes`; `None`: compile them all.
+    fn insert_sheets(&mut self, ctx: &MediaContext) -> Option<(Vec<Index>, HashSet<String>)> {
+        let (_, c) = self.compiled.as_mut()?;
+        let mut new = Vec::new();
+        let mut old = c.sheets.iter().map(|s| &s.0).peekable();
+        for (at, s) in self.sheets.iter().enumerate() {
+            if old.next_if(|o| o.is(s)).is_some() {
+                continue;
+            }
+            if !s.source.layer.is_empty() || !insertable(s.rules()) {
+                return None;
+            }
+            let mut w = Walk::new(ctx, self.quirks);
+            w.origin = s.origin;
+            w.scope_root = s.source.scope_root;
+            w.rules(s.rules(), 0, None);
+            let rules = w.finish();
+            let known = |k: &String| c.keyframes.contains_key(k);
+            if !rules.part.is_empty() || rules.keyframes.keys().any(known) {
+                return None;
+            }
+            new.push((at, s.clone(), rules));
+        }
+        let scoped = |r: &CompiledRule| r.cond.as_deref().is_some_and(Cond::is_scoped);
+        // (the same name twice among the new ones)
+        let mut names = HashSet::new();
+        let twice = |k: &String| !names.insert(k.clone());
+        let mut keyframes = new.iter().flat_map(|(_, _, r)| r.keyframes.keys());
+        if old.next().is_some() || keyframes.any(twice) || c.rules.iter().any(scoped) {
+            return None;
+        }
+        let mut found = Vec::new();
+        for (at, sheet, rules) in new {
+            let mut index = Index::default();
+            index.merge(rules.index.clone(), c.rules.len() as u32);
+            found.push(index);
+            self.features.merge(&rules.features);
+            c.insert(at, sheet, rules);
+        }
+        self.sheets_changed = false;
+        Some((found, names))
     }
 
     /// Compute styles for every element of `doc`.
@@ -1195,8 +1349,10 @@ impl Cascade {
         crate::selector::reset_has_budget();
         self.play.touched.clear();
         self.play.targets.clear();
+        self.resized.clear();
         // the answers of `:has()` that `update` remembers
         self.features.refresh(doc, state);
+        self.state = state.clone();
         crate::selector::reset_has_budget();
         let mut map = StyleMap {
             styles: vec![None; doc.nodes.len()],
@@ -1284,8 +1440,8 @@ impl Cascade {
     }
 
     /// Bring `map`, the last result of [`Self::compute`] or this for `doc`,
-    /// up to date with what changed in `doc` since. The media context, the
-    /// fonts and the element state must be the same as then. `None`: that
+    /// up to date with what changed in `doc` and the element state since. The
+    /// media context and the fonts must be the same as then. `Err`: that
     /// takes computing every style again (`map` is then of no use).
     pub fn update(
         &mut self,
@@ -1307,16 +1463,32 @@ impl Cascade {
         crate::selector::reset_has_budget();
         // (what matched a rule that went, and no longer would, is known to
         // the old rules)
-        let mut stale = self.features.stale(doc, changes, state)?;
+        let mut stale = self.features.stale(doc, changes, &self.state, state)?;
+        self.state = state.clone();
         // `@keyframes` that came or went leave the styles that name them as
         // they were, but what plays may be another
         let other_rules = self.sheets_changed || !self.shadows.dirty.is_empty();
         if self.sheets_changed {
-            let new = self.compile_sheets(ctx);
-            let old = self.compiled.take();
-            let old = old.map(|(_, c)| c).unwrap_or_default();
-            let found = rules_reach(&old, &new, self.quirks, doc, state, map);
-            self.use_compiled(ctx, new);
+            let found = match self.insert_sheets(ctx) {
+                Some((new, keyframes)) => {
+                    let rules = self.compiled.as_ref().map(|(_, c)| c).ok_or("no rules")?;
+                    let lone: Vec<_> = new.into_iter().map(|i| (rules, i)).collect();
+                    let mut out = match keyframes.is_empty() {
+                        true => Vec::new(),
+                        false => animated(map, |n| keyframes.contains(n)),
+                    };
+                    out.extend(matching(&lone, self.quirks, doc, state));
+                    Ok(out)
+                }
+                None => {
+                    let new = self.compile_sheets(ctx);
+                    let old = self.compiled.take();
+                    let old = old.map(|(_, c)| c).unwrap_or_default();
+                    let found = rules_reach(&old, &new, self.quirks, doc, state, map);
+                    self.use_compiled(ctx, new);
+                    found
+                }
+            };
             for n in found? {
                 stale.own.insert(n);
                 for a in doc.flat_ancestors(n) {
@@ -1357,6 +1529,12 @@ impl Cascade {
                 ticked.insert(n);
             }
             stale.above.extend(doc.flat_ancestors(n));
+        }
+        for n in std::mem::take(&mut self.resized) {
+            if map.get(n).is_some() {
+                stale.deep.insert(n);
+                stale.above.extend(doc.flat_ancestors(n));
+            }
         }
         let mut moving = Vec::new();
         self.pass = self.pass.wrapping_add(1);
@@ -1403,15 +1581,16 @@ impl Cascade {
                     if let Some(old) = old.as_ref().filter(equal) {
                         new.own = old.clone();
                     }
-                    match &old {
-                        Some(old) if container(old) != container(&new.own) => {
-                            return Err("a container changed");
-                        }
-                        None if new.own.container_type != ContainerType::Normal => {
-                            map.containers.push(el);
-                        }
+                    let sized = |s: &Arc<ComputedStyle>| s.container_type != ContainerType::Normal;
+                    match (old.as_ref().is_some_and(sized), sized(&new.own)) {
+                        (false, true) => map.containers.push(el),
+                        (true, false) => map.containers.retain(|n| *n != el),
                         _ => {}
                     }
+                    // so do the rules for what is inside
+                    deep |= old
+                        .as_ref()
+                        .is_some_and(|o| container(o) != container(&new.own));
                     let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
                         a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
                     };
@@ -1634,7 +1813,7 @@ impl Cascade {
         let mut sources = vec![Source {
             rules: compiled,
             id: 0,
-            cands: candidates(compiled, e, self.quirks, above_filter),
+            cands: candidates(compiled, &compiled.index, e, self.quirks, above_filter),
             depth: 0,
             host: None,
             ua_only: false,
@@ -1873,8 +2052,10 @@ fn rules_reach(
     // those in both must stand in the same order
     let place = |r: &CompiledRule| (name(r), r.layer);
     let kept = |c: &Compiled, other: &HashSet<_>| -> Vec<_> {
-        let both = c.rules.iter().filter(|r| other.contains(&name(r)));
-        both.map(place).collect()
+        let mut both: Vec<_> = c.rules.iter().collect();
+        both.retain(|r| other.contains(&name(r)));
+        both.sort_by_key(|r| r.order);
+        both.into_iter().map(place).collect()
     };
     if kept(old, &is) != kept(new, &was) {
         return Err("other places of the rules");
@@ -1890,31 +2071,67 @@ fn rules_reach(
     let mut out = Vec::new();
     if old.keyframes != new.keyframes {
         let differ = |n: &str| old.keyframes.get(n) != new.keyframes.get(n);
-        let uses = |s: &ComputedStyle| {
-            let animations = s.motion().animations();
-            animations
-                .iter()
-                .filter_map(|a| a.name.as_deref())
-                .any(differ)
-        };
-        let all = (0..map.styles.len() as u32).map(NodeId);
-        out.extend(all.filter(|n| {
-            let own = map.get(*n).or_else(|| map.svg_hidden.get(n));
-            let around = [map.before.get(n), map.after.get(n)];
-            own.into_iter()
-                .chain(around.into_iter().flatten())
-                .any(|s| uses(s))
-        }));
+        out = animated(map, differ);
+    }
+    // the rules that only one of them has
+    let mut lone = Vec::new();
+    for (c, other) in sides {
+        let mut index = Index::default();
+        let apart: HashSet<u32> = [&c.host, &c.slotted]
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let mut any = false;
+        for (i, r) in (0..).zip(&c.rules) {
+            if !other.contains(&name(r)) && !apart.contains(&i) {
+                index.add(r.selector(), i, quirks);
+                any = true;
+            }
+        }
+        if any {
+            lone.push((c, index));
+        }
+    }
+    out.extend(matching(&lone, quirks, doc, state));
+    Ok(out)
+}
+
+/// The elements with an animation whose name is `one`.
+fn animated(map: &StyleMap, one: impl Fn(&str) -> bool) -> Vec<NodeId> {
+    let uses = |s: &ComputedStyle| {
+        let animations = s.motion().animations();
+        let mut names = animations.iter().filter_map(|a| a.name.as_deref());
+        names.any(&one)
+    };
+    let all = (0..map.styles.len() as u32).map(NodeId);
+    all.filter(|n| {
+        let own = map.get(*n).or_else(|| map.svg_hidden.get(n));
+        let around = [map.before.get(n), map.after.get(n)];
+        let styles = own.into_iter().chain(around.into_iter().flatten());
+        styles.into_iter().any(|s| uses(s))
+    })
+    .collect()
+}
+
+/// The elements that match a rule in one of the indices.
+fn matching(
+    rules: &[(&Compiled, Index)],
+    quirks: bool,
+    doc: &Document,
+    state: &ElementState,
+) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    if rules.iter().all(|(_, i)| i.is_empty()) {
+        return out;
     }
     let mut stack: Vec<_> = doc.document_element().into_iter().collect();
     let mut filters = vec![AncestorFilter::default(); stack.len()];
     while let (Some(n), Some(filter)) = (stack.pop(), filters.pop()) {
         let Some(e) = doc.element(n) else { continue };
-        let hit = sides.iter().any(|(c, other)| {
-            candidates(c, e, quirks, &filter).iter().any(|&i| {
-                let r = &c.rules[i as usize];
-                !other.contains(&name(r)) && matches(r.selector(), doc, n, state)
-            })
+        let hit = rules.iter().any(|(c, index)| {
+            let mut found = candidates(c, index, e, quirks, &filter).into_iter();
+            found.any(|i| matches(c.rules[i as usize].selector(), doc, n, state))
         });
         if hit {
             out.push(n);
@@ -1925,7 +2142,7 @@ fn rules_reach(
             filters.push(inside);
         }
     }
-    Ok(out)
+    out
 }
 
 /// Add to `sources` the rules of shadow trees that could apply to `el`, and
@@ -1965,7 +2182,9 @@ fn shadow_sources<'a>(
         };
     // the sheets of its own tree
     if let Some(root) = tree {
-        add(sources, root, &|c| candidates(c, e, quirks, filter));
+        add(sources, root, &|c| {
+            candidates(c, &c.index, e, quirks, filter)
+        });
     }
     // `:host` in its shadow tree's sheets
     if let Some(root) = doc.shadow_root(el) {
@@ -2024,9 +2243,10 @@ struct Source<'a> {
     ua_only: bool,
 }
 
-/// The rules of `compiled` that are filed under something `e` has.
+/// The rules of `compiled` that `index` has filed under something `e` has.
 fn candidates(
     compiled: &Compiled,
+    index: &Index,
     e: &ElementData,
     quirks: bool,
     above_filter: &AncestorFilter,
@@ -2034,17 +2254,17 @@ fn candidates(
     let by_class = e
         .classes
         .iter()
-        .filter_map(|c| compiled.by_class.get(&*fold(quirks, c)));
-    let by_attr = match compiled.by_attr.is_empty() {
+        .filter_map(|c| index.by_class.get(&*fold(quirks, c)));
+    let by_attr = match index.by_attr.is_empty() {
         true => &[][..],
         false => &e.attrs[..],
     }
     .iter()
-    .filter_map(|a| compiled.by_attr.get(&*a.name));
+    .filter_map(|a| index.by_attr.get(&*a.name));
     let mut cands: Vec<u32> = [
-        Some(&compiled.universal),
-        compiled.by_tag.get(&e.name),
-        e.id().and_then(|id| compiled.by_id.get(&*fold(quirks, id))),
+        Some(&index.universal),
+        index.by_tag.get(&e.name),
+        e.id().and_then(|id| index.by_id.get(&*fold(quirks, id))),
     ]
     .into_iter()
     .flatten()
@@ -2350,6 +2570,19 @@ fn style_query(q: &[Cv], s: &ComputedStyle) -> bool {
     }
 }
 
+/// Do `rules` only add to what other sheets say, whichever they are?
+fn insertable(rules: &[Rule]) -> bool {
+    rules.iter().all(|r| match r {
+        Rule::Style { .. } | Rule::Keyframes(_) | Rule::Import { .. } | Rule::Other => true,
+        Rule::Media { rules, .. }
+        | Rule::Supports { rules, .. }
+        | Rule::Container { rules, .. } => insertable(rules),
+        Rule::LayerOrder(_) | Rule::Layer { .. } | Rule::Scope { .. } | Rule::Property { .. } => {
+            false
+        }
+    })
+}
+
 /// Collects the rules that apply in a media context.
 struct Walk<'a> {
     ctx: &'a MediaContext,
@@ -2381,6 +2614,7 @@ impl<'a> Walk<'a> {
     fn finish(self) -> Compiled {
         let ranks = self.layers.ranks();
         let mut c = self.out;
+        c.top_layer = ranks[0];
         for r in &mut c.rules {
             r.layer = ranks[r.layer as usize];
         }
@@ -2523,31 +2757,9 @@ impl<'a> Walk<'a> {
                 _ if s.key().pseudos.iter().any(is_host) => Some(&mut c.host),
                 _ => None,
             };
-            let keys = match apart {
-                Some(list) => {
-                    list.push(idx);
-                    Vec::new()
-                }
-                None => bucket_keys(s.key()),
-            };
-            for key in keys {
-                if let Some(id) = &key.id {
-                    c.by_id
-                        .entry(fold(self.quirks, id).into())
-                        .or_default()
-                        .push(idx);
-                } else if let Some(cl) = key.classes.first() {
-                    c.by_class
-                        .entry(fold(self.quirks, cl).into())
-                        .or_default()
-                        .push(idx);
-                } else if let Some(t) = &key.tag {
-                    c.by_tag.entry(t.clone()).or_default().push(idx);
-                } else if let Some(a) = key.attrs.first() {
-                    c.by_attr.entry(a.name.clone()).or_default().push(idx);
-                } else {
-                    c.universal.push(idx);
-                }
+            match apart {
+                Some(list) => list.push(idx),
+                None => c.index.add(s, idx, self.quirks),
             }
             c.features.add(s);
             c.rules.push(CompiledRule {

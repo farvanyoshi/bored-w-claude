@@ -72,7 +72,7 @@ struct Term {
     answered: bool,
 }
 
-/// What a finished process used over its life.
+/// What cellsurf and its page process used over their lives.
 struct Usage {
     cpu_ms: f64,
     peak_mib: f64,
@@ -202,11 +202,42 @@ impl Term {
         (ms, (self.raw.len() - from) as f64)
     }
 
+    /// cellsurf and the process that runs its pages.
+    fn processes(&self) -> Vec<String> {
+        let id = self.child.id();
+        let children = std::fs::read_to_string(format!("/proc/{id}/task/{id}/children"));
+        let mut all = vec![id.to_string()];
+        all.extend(children.unwrap().split_whitespace().map(String::from));
+        all
+    }
+
+    /// The most memory that both have held (MiB). What they share, the
+    /// program itself, counts once.
+    fn peak(&self) -> f64 {
+        let mut shared = 0.0;
+        let mut sum = 0.0;
+        for id in self.processes() {
+            let status = std::fs::read_to_string(format!("/proc/{id}/status")).unwrap();
+            let kib = |key: &str| {
+                let line = status.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+                let n = line.trim().split(' ').next().unwrap();
+                n.parse::<f64>().unwrap()
+            };
+            let file = kib("RssFile:");
+            sum += kib("VmHWM:") - f64::min(shared, file);
+            shared = file;
+        }
+        sum / 1024.0
+    }
+
     /// CPU time of every live thread (ms) and how often they slept.
     fn activity(&self) -> (f64, f64) {
         let (mut ns, mut switches) = (0u64, 0u64);
-        let tasks = format!("/proc/{}/task", self.child.id());
-        for t in std::fs::read_dir(tasks).unwrap().flatten() {
+        let tasks = self
+            .processes()
+            .into_iter()
+            .flat_map(|id| std::fs::read_dir(format!("/proc/{id}/task")).unwrap());
+        for t in tasks.flatten() {
             let read = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap_or_default();
             let first = |s: &str| s.split_whitespace().next().and_then(|v| v.parse().ok());
             ns += first(&read("schedstat")).unwrap_or(0);
@@ -219,6 +250,7 @@ impl Term {
     }
 
     fn quit(mut self) -> Usage {
+        let peak_mib = self.peak();
         self.send(b"q");
         let mut status = 0;
         let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
@@ -233,7 +265,7 @@ impl Term {
         let ms = |t: libc::timeval| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3;
         Usage {
             cpu_ms: ms(ru.ru_utime) + ms(ru.ru_stime),
-            peak_mib: ru.ru_maxrss as f64 / 1024.0,
+            peak_mib,
         }
     }
 }
