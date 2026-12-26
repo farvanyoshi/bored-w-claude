@@ -19,12 +19,20 @@ pub(crate) const KEEP: u64 = 2;
 /// What the engine needs besides its files: the processor's kind and
 /// number of cores, its own threads, and pairs of sockets, on which its
 /// requests go. (Connecting such a socket is `network-outbound`.)
+///
+/// Two system calls are refused altogether, because the sandbox lets them
+/// through: with `sysctl` (not `sysctlbyname`) a program can read the
+/// environment of the user's others, where some keep passwords, and with
+/// `proc_info` see which there are.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow sysctl-read (sysctl-name-prefix "hw."))
 (allow signal (target self))
 (allow process-info* (target self))
 (allow system-socket (socket-domain AF_UNIX))
+(deny dynamic-code-generation)
+(deny syscall-unix)
+(allow syscall-unix (require-not (syscall-number SYS_sysctl SYS_proc_info)))
 "#;
 
 /// Make this the page process: from now on it opens only the paths in

@@ -4,15 +4,10 @@ B='(version 1)(deny default)(allow signal (target self))(allow system-socket (so
 H='(allow sysctl-read (sysctl-name-prefix "hw."))'
 try(){ echo "=== $1"; /tmp/p "$2"; echo "exit $?"; }
 echo "=== free"; /tmp/p ""
-try "as now" "$B$H(allow process-info* (target self))"
-try "no process-info" "$B$H"
-try "deny name" "$B$H(allow process-info* (target self))(deny sysctl-read (sysctl-name \"kern.procargs2\"))"
-try "deny procinfo others" "$B$H(allow process-info* (target self))(deny process-info* (target others))"
-try "deny __sysctl" "$B$H(allow process-info* (target self))(deny syscall-unix (syscall-number 202))"
-try "deny __sysctl, no info" "$B$H(deny syscall-unix (syscall-number 202))"
-try "no sysctl at all" "$B"
-try "deny jit" "$B$H(deny dynamic-code-generation)"
-try "deny sysctl" "$B(deny sysctl*)(allow process-info* (target self))"
-try "all calls but few" "$B$H(deny syscall-unix)(allow syscall-unix (syscall-number 1 3 4 5 6 20 73 74 97 197 220 274 327 398 399))"
-grep -rhoE "\(syscall-number [^)]*sysctl[^)]*\)|SYS_[a-z_]*sysctl[a-z_]*" /System/Library/Sandbox/Profiles | sort | uniq -c | head
+N='(deny syscall-unix)(allow syscall-unix (require-not (syscall-number'
+try "not 202" "$B$H$N 202))))"
+try "not 202 336" "$B$H(deny dynamic-code-generation)$N 202 336))))"
+try "not 202 sysctl-mib" "$B$H(deny dynamic-code-generation)$N SYS_sysctl SYS_proc_info))))"
 log show --last 1m --style compact --predicate 'eventMessage CONTAINS "deny("' | grep "p(" | sed 's/.*deny/deny/' | sort | uniq -c | head -40
+grep -rhn -A12 "syscall-unix" /System/Library/Sandbox/Profiles/com.apple.WebKit.WebContent*.sb /System/Library/Frameworks/WebKit.framework/Versions/A/Resources/*.sb 2>/dev/null | head -60
+sw_vers; uname -m
