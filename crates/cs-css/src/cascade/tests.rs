@@ -596,6 +596,9 @@ fn updates_match_a_full_pass() {
         ":focus-within > p",
         "p:active:first-child b",
         ":nth-child(2 of :hover)",
+        ":is(.a, div > .b:hover) p",
+        ":where(#x > :not(:first-child), .a + .b:last-child) p",
+        ":is(.b + .a, li):first-child p",
         ":target .a",
         ":not(:nth-last-child(2) + p) .b",
         ".a:last-child ~ p",
@@ -762,8 +765,8 @@ fn updates_match_a_full_pass() {
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
                 let inside: Vec<NodeId> = doc.shadow_including_descendants(cs_dom::ROOT).collect();
-                match rnd(if shadows { 19 } else { 14 }) {
-                    14 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
+                match rnd(if shadows { 20 } else { 15 }) {
+                    19 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
                     15 => doc.set_attr(n, "name", ["", "s"][rnd(2)]),
                     16 => doc.set_attr(n, "part", ["q", "r", "q r", ""][rnd(4)]),
                     17 => doc.set_attr(n, "exportparts", ["q", "q: r", "r: q", ""][rnd(4)]),
@@ -800,7 +803,8 @@ fn updates_match_a_full_pass() {
                     10 => doc.set_text_content(n, ["", "t", "\u{5d0}"][rnd(3)]),
                     11 => doc.set_attr(n, "dir", ["auto", "auto", "rtl", ""][rnd(4)]),
                     12 => doc.remove_attr(n, "dir"),
-                    _ => doc.set_defined(n),
+                    13 => doc.set_defined(n),
+                    _ => doc.set_checked(n, rnd(2) == 0),
                 }
             }
             let changes = doc.take_changes();

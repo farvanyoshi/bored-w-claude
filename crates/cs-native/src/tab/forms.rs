@@ -261,8 +261,8 @@ impl TabCore {
                 let on = kind == "radio" || !p.doc.is_checked(n);
                 p.doc.set_checked(n, on);
                 p.doc.form.touched.insert(n);
+                p.state_changed(n);
                 p.layout_dirty = true;
-                p.style_dirty = true;
             }
             "submit" | "image" => {
                 let f = p.doc.form_owner(n);

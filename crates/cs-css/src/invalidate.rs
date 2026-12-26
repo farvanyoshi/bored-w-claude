@@ -8,8 +8,7 @@ use cs_dom::{Change, Changes, Document, ElementData, NodeId, ROOT};
 use crate::cascade::name_hash;
 use crate::direction;
 use crate::selector::{
-    has_any, match_compound, matches, AttrSel, Combinator, Compound, ElementState, PseudoClass,
-    Selector,
+    has_any, matches, AttrSel, Combinator, Compound, ElementState, PseudoClass, Selector,
 };
 
 /// How far a change of an element reaches beyond the element itself.
@@ -66,6 +65,36 @@ fn without_pseudos(parts: &[(Compound, Combinator)]) -> Selector {
     }
 }
 
+/// The first compound of `parts` and what is above it, without what depends
+/// on the element's place or state: matches at least what `parts` does, and
+/// whatever changes that is noticed on its own.
+fn lasting(parts: &[(Compound, Combinator)]) -> Selector {
+    let bare = |c: &Compound| Compound {
+        pseudos: Vec::new(),
+        ..c.clone()
+    };
+    let mut first = bare(&parts[0].0);
+    for p in &parts[0].0.pseudos {
+        if let PseudoClass::Is(l) | PseudoClass::Where(l) = p {
+            let l = l.iter().map(|s| lasting(&s.parts)).collect();
+            first.pseudos.push(PseudoClass::Is(l));
+        }
+    }
+    let mut kept = vec![(first, parts[0].1)];
+    for (i, (c, left)) in parts.iter().enumerate().skip(1) {
+        let above = matches!(parts[i - 1].1, Combinator::Descendant | Combinator::Child);
+        if !above || !c.pseudos.is_empty() {
+            break;
+        }
+        kept.push((bare(c), *left));
+    }
+    Selector {
+        parts: kept,
+        specificity: (0, 0, 0),
+        pseudo_element: None,
+    }
+}
+
 /// A compound and those to its left.
 struct Parts<'a> {
     list: &'a [(Compound, Combinator)],
@@ -85,8 +114,8 @@ struct AttrAt {
 /// A compound with a pseudo-class of [`ElementState`].
 #[derive(Clone)]
 struct StateAt {
-    /// Without its pseudo-classes.
-    compound: Compound,
+    /// What an element with it matches (see [`lasting`]).
+    place: Selector,
     reach: u8,
     /// The place in `has_at` of the `:has()` it is in.
     has: Option<usize>,
@@ -110,8 +139,8 @@ pub(crate) struct Features {
     /// How far they look ahead for that.
     ahead: Ahead,
     /// The compounds that do so for a descendant: the `li` of
-    /// `li:first-child a`.
-    place_above: Vec<(Compound, Ahead)>,
+    /// `li:first-child a` (see [`lasting`]).
+    place_above: Vec<(Selector, Ahead)>,
     /// What an element has that a `:has()` looks for, and which of `has_at`
     /// those are.
     has: HashMap<u32, Vec<usize>>,
@@ -201,15 +230,7 @@ impl Features {
                 if reach & HAS != 0 {
                     self.has_any.push(self.has_at.len() - 1);
                 } else if nested || reach & DESCENDANTS != 0 {
-                    let c = Compound {
-                        pseudos: Vec::new(),
-                        ..if nested {
-                            Compound::default()
-                        } else {
-                            c.clone()
-                        }
-                    };
-                    let at = (c, ahead);
+                    let at = (lasting(&s.parts[i..]), ahead);
                     if !self.place_above.contains(&at) {
                         self.place_above.push(at);
                     }
@@ -321,10 +342,7 @@ impl Features {
                         _ => "focus",
                     };
                     let at = StateAt {
-                        compound: Compound {
-                            pseudos: Vec::new(),
-                            ..c.clone()
-                        },
+                        place: lasting(parts.list),
                         reach,
                         has: (reach & HAS != 0).then(|| self.has_at.len() - 1),
                     };
@@ -450,7 +468,7 @@ impl Features {
         let many = self.reach.contains_key(&hash);
         let mut reach = many.then(|| self.reach(':', name, ask));
         for at in self.states.get(&hash).into_iter().flatten() {
-            if match_compound(&at.compound, doc, n, state) {
+            if matches(&at.place, doc, n, state) {
                 *reach.get_or_insert(0) |= at.reach;
                 ask.extend(at.has);
             }
@@ -603,8 +621,7 @@ impl Features {
                 if self.ahead < sees {
                     continue;
                 }
-                let above =
-                    |(c, a): &(Compound, Ahead)| *a >= sees && match_compound(c, doc, k, state);
+                let above = |(s, a): &(Selector, Ahead)| *a >= sees && matches(s, doc, k, state);
                 if self.place_above.iter().any(above) {
                     out.deep.insert(k);
                 } else {
