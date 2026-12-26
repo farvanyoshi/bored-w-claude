@@ -19,6 +19,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/pickers.rs` | what form fields open in the native engine: the list of a `<select>`, the calendar of a date, the palette of a colour |
 | `src/shell/hints.rs` | hint-label generation (Vimium style) |
 | `src/shell/keys.rs` | the keys of NORMAL mode and their commands, `:bind`, `:keys` |
+| `src/shell/reader.js` | the reader view: finds the article and shows it alone |
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
 | `src/shell/restore.rs` | the open tabs, written as they change and reopened at the next start |
@@ -28,6 +29,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/demo.rs` | `--demo`: terminal self-test without an engine |
 | `src/chromium.rs` | loads Chromium, and downloads it for `--install-chromium` |
 | `tests/e2e/dialogs.rs` | the questions to the user, each in both engines |
+| `tests/e2e/reader.rs` | the reader view, in both engines |
 | `tests/e2e/sessions.rs` | restored tabs, private tabs, settings, search, import |
 | `tests/e2e/keys.rs` | keys of the user's own |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
@@ -100,6 +102,7 @@ key x = none          # goes to the page
 - **Commands** besides those of `?`: `down`, `up`, `left`, `right`,
   `half-down`, `half-up`, `page-down`, `page-up`, `top`, `bottom`, `back`,
   `forward`, `reload`, `hard-reload`, `home`, `parent`, `hint`, `hint-tab`,
+  `reader`,
   `new-tab`, `new-private-tab`, `next-tab`, `previous-tab`, `tab N`, `close`,
   `reopen`, `find`, `find-next`, `find-previous`, `zoom-in`, `zoom-out`,
   `zoom-reset`, `command`, `console`, `copy`, `select`, `insert`, `bookmark`,
@@ -109,6 +112,21 @@ key x = none          # goes to the page
   with: with `key g = top` there is no `gt`.
 - Esc and Ctrl-Q always do what they do. In INSERT mode all other keys go to
   the page.
+
+## Reader view
+
+`gr`, `:reader` or the right-click menu shows only the article of a page, with
+its title, author and site; the same again brings the page back as it was. It
+works in both engines, with graphics and without.
+
+`reader.js` runs in the page. It goes to where most of the running text is,
+copies text, headings, lists, tables, code, pictures and links, and puts them
+in the place of the page. Menus, forms, videos, side columns, sharing buttons,
+comments and hidden parts stay out. It reads at most 60,000 nodes.
+
+- It needs scripts: with `--no-js` the native engine has no reader view.
+- Text inside a frame or a shadow root isn't found.
+- A page's scripts can spoil their own page's reader view, and nothing else.
 
 ## Questions to the user
 

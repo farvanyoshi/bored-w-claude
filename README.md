@@ -123,6 +123,7 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 | `B` / `b` | bookmark page / bookmarks list |
 | `y` | copy URL (OSC 52) |
 | `c` | JavaScript console (evaluate in the page) |
+| `gr` | reader view: only the page's article; again for the whole page |
 | `E` | open the page in the other engine |
 | `i` / `Esc` | INSERT mode (keys go to the page) / back to NORMAL |
 | `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |
