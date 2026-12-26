@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cs_codec::{bzip2, sha2, tar};
+use cs_codec::{sha2, tar, xz};
 use cs_net::http::{Client, Request};
 use cs_net::url::Url;
 
@@ -24,8 +24,9 @@ struct Build {
     sha256: &'static str,
 }
 
-/// The CEF build for this machine. To update: change `cef`'s version in
-/// Cargo.toml and take the names and sizes (`minimal`) from
+/// The CEF build for this machine: the newest of Chrome's extended stable
+/// line, which gets security fixes for longer than the other versions do.
+/// To update: change `cef`'s version in Cargo.toml and take the names and sizes (`minimal`) from
 /// https://cef-builds.spotifycdn.com/index.json; compute the SHA-256 after
 /// checking the SHA-1 given there.
 fn this_build() -> Build {
@@ -33,36 +34,36 @@ fn this_build() -> Build {
         if cfg!(target_arch = "aarch64") {
             (
                 "macosarm64",
-                135_024_501,
-                "a27f1d856e84047657ed2a14caf355fb04480c4fe1963f04249a8a3184af1c30",
+                105_549_160,
+                "0e5581353f2afa0dcc514a11e64a69e3b168da04d5e85d92b8c820b69847d6fd",
             )
         } else {
             (
                 "macosx64",
-                141_647_289,
-                "e2aedb3cb41cc293ff2db81245f3462c61c49e13ac137f628872889c8a36c702",
+                117_356_276,
+                "a07feffbbd3ad136cdb3e088868ee222d852898b7d1c6c8165f4bb432fd0cc35",
             )
         }
     } else if cfg!(target_arch = "aarch64") {
         (
             "linuxarm64",
-            431_229_830,
-            "806663a9eca2a8f7be185480ce7e779c5864b5cdd52bd77489053bdb1933feb8",
+            320_355_300,
+            "0b846011517d8e712add0ecb2b5642c8bc23e10c0885c45eca78819a58e2a575",
         )
     } else {
         (
             "linux64",
-            333_318_600,
-            "6873f975bb047316680ea1839980ed5bd4c33c8cd4ce45761c94211856605388",
+            262_448_892,
+            "97cfc0203daef493db706a177155d45ff086f6f34c6cf7dda9869c11f8cae663",
         )
     };
-    let version = "156.0.15";
+    let version = "156.0.35";
     Build {
         version,
         platform,
         url: format!(
-            "https://cef-builds.spotifycdn.com/cef_binary_{version}%2Bgcf671c0\
-             %2Bchromium-156.0.8078.80_{platform}_minimal.tar.bz2"
+            "https://cef-builds.spotifycdn.com/cef_binary_{version}%2Bgee5e2fa\
+             %2Bchromium-156.0.8078.149_{platform}_minimal.tar.xz"
         ),
         size,
         sha256,
@@ -282,7 +283,7 @@ fn destination(path: &str) -> Option<&str> {
 fn unpack(archive: &[u8], to: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let mut tar = tar::Archive::new(bzip2::Reader::new(archive, threads));
+    let mut tar = tar::Archive::new(xz::Reader::new(archive, threads));
     let mut buf = vec![0; 1 << 20];
     while let Some(entry) = tar.next_entry()? {
         let Some(name) = destination(&entry.path).filter(|_| entry.is_file) else {
@@ -345,7 +346,7 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
-    const ARCHIVE: &[u8] = include_bytes!("../../../tests/fixtures/codec/pax.tar.bz2");
+    const ARCHIVE: &[u8] = include_bytes!("../../../tests/fixtures/codec/pax.tar.xz");
 
     /// Serve ARCHIVE, one byte range per connection; the ranges asked for
     /// are recorded.

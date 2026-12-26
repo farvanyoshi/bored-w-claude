@@ -251,6 +251,13 @@ pub const TARGETS: &[Target] = &[
         run: net::run_zstd,
     },
     Target {
+        name: "xz",
+        about: "xz files (the Chromium download)",
+        weight: 5,
+        generate: net::gen_xz,
+        run: net::run_xz,
+    },
+    Target {
         name: "screen",
         about: "page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through",
         weight: 10,

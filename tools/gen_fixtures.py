@@ -398,9 +398,9 @@ def webp_fixtures():
 
 
 def archives():
-    """bzip2'd tar archives, GNU and pax, three 100 kB blocks each, with a
-    name too long for the ustar header and every byte value in use."""
-    import bz2, io, tarfile
+    """tar.xz archives with a name too long for the ustar header: GNU in one
+    block, pax in blocks of 100 KiB that say how long they are."""
+    import io, tarfile
     big = b"".join(bytes([i * i % 256]) * (i % 700) for i in range(700))
     for fmt, name in ((tarfile.GNU_FORMAT, "gnu"), (tarfile.PAX_FORMAT, "pax")):
         raw = io.BytesIO()
@@ -413,8 +413,15 @@ def archives():
                 info.type = tarfile.DIRTYPE if data is None else tarfile.REGTYPE
                 info.size = len(data or b"")
                 t.addfile(info, io.BytesIO(data or b""))
-        with open(f"{OUT}/{name}.tar.bz2", "wb") as f:
-            f.write(bz2.compress(raw.getvalue(), 1))
+        blocks = ["-T2", "--block-size=100KiB"] if name == "pax" else ["-T1"]
+        with open(f"{OUT}/{name}.tar.xz", "wb") as f:
+            subprocess.run(["xz", *blocks], input=raw.getvalue(), stdout=f, check=True)
+    # a block longer than the decoder takes at once, repeating at a distance
+    # near the dictionary's size
+    period = bytes(((i * i) >> 7) & 0xFF for i in range(60_000))
+    with open(f"{OUT}/long.xz", "wb") as f:
+        subprocess.run(["xz", "-T1", "--check=crc32", "--lzma2=dict=64KiB"],
+                       input=(period * 334)[:20_000_000], stdout=f, check=True)
 
 
 if __name__ == "__main__":

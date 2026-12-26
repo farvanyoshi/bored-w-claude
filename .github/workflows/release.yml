@@ -108,7 +108,7 @@ jobs:
 
             ## Chromium
 
-            **Chromium** is optional (135 to 431 MB). The installer asks, or takes `--with-chromium` (`curl ... | sh -s -- --with-chromium`); add it later with `cellsurf --install-chromium`.
+            **Chromium** is optional (105 to 320 MB). The installer asks, or takes `--with-chromium` (`curl ... | sh -s -- --with-chromium`); add it later with `cellsurf --install-chromium`.
 
             **Ubuntu 23.10 and later need one setup command for it:** after installing it, run `cellsurf --engine cef` once and it prints the command. Until then, plain `cellsurf` uses the native engine.
 

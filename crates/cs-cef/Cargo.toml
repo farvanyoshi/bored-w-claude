@@ -13,7 +13,7 @@ cs-font.workspace = true
 cs-net.workspace = true
 libc.workspace = true
 # `dox`: don't download and link Chromium at build time (see src/loader.rs)
-cef = { version = "=156.3.0", default-features = false, features = ["dox"] }
+cef = { version = "=156.7.0", default-features = false, features = ["dox"] }
 
 [lints]
 workspace = true

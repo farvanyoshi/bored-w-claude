@@ -428,6 +428,30 @@ pub fn run_zstd(d: &[u8]) -> Result<(), String> {
     }
 }
 
+pub fn gen_xz(rng: &mut Rng) -> Vec<u8> {
+    use std::sync::OnceLock;
+    static SEEDS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    let seeds = SEEDS.get_or_init(|| {
+        let dir = crate::targets::repo().join("tests/fixtures/codec");
+        let mut out = Vec::new();
+        crate::targets::files(&dir, &["xz"], &mut out);
+        out
+    });
+    if seeds.is_empty() {
+        return Vec::new();
+    }
+    let mut d = rng.pick(seeds).clone();
+    mutate(&mut d, rng, &[b"\xfd7zXZ\0", b"\x21\x01\x16"], seeds);
+    d
+}
+
+pub fn run_xz(d: &[u8]) -> Result<(), String> {
+    use std::io::Read;
+    let mut file = cs_codec::xz::Reader::new(d, 2).take(1 << 24);
+    let _ = std::io::copy(&mut file, &mut std::io::sink());
+    Ok(())
+}
+
 // -------------------------------------------------------- to the terminal
 
 pub fn gen_screen(rng: &mut Rng) -> Vec<u8> {
