@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cs_api::{Engine, Tab, TabEvent, Viewport, Waker};
+use cs_api::{DialogKind, DialogResponse, Engine, Tab, TabEvent, Viewport, Waker};
 use cs_native::{NativeEngine, NativeOptions};
 
 /// A loopback server that answers `GET path` with `(path, headers, body)`.
@@ -251,5 +251,78 @@ fn a_page_can_ask_to_say_nothing_of_itself() {
             !head.contains(&format!("127.0.0.1:{port}")),
             "{path}: {head}"
         );
+    }
+}
+
+/// A page can ask for a file to be saved; only the user's yes writes it.
+#[test]
+fn a_page_cannot_save_a_file_without_asking() {
+    let port = serve(vec![
+        (
+            "/go",
+            "Content-Type: text/html\r\n",
+            "<title>page</title><script>location.href = '/file'</script>",
+        ),
+        (
+            "/open",
+            "Content-Type: text/html\r\n",
+            "<script>window.open('/file')</script>",
+        ),
+        (
+            "/file",
+            "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n",
+            "evil",
+        ),
+    ]);
+    let url = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    for (path, yes) in [("/go", false), ("/go", true), ("/open", true)] {
+        let home = temp_dir("asked-download");
+        let opts = NativeOptions {
+            download_dir: home.join("Downloads"),
+            ..Default::default()
+        };
+        let (mut engine, mut tab) = open(opts, &url(path));
+        if path == "/open" {
+            let events = until(&mut engine, &mut tab, |e| {
+                matches!(e, TabEvent::OpenTab { .. })
+            });
+            let new = events.iter().find_map(|e| match e {
+                TabEvent::OpenTab { url, .. } => Some(url.clone()),
+                _ => None,
+            });
+            let vp = Viewport {
+                width: 400,
+                height: 300,
+                scale: 1.0,
+            };
+            tab = engine.create_tab(&new.unwrap(), vp).expect("tab");
+        }
+        let question =
+            |e: &TabEvent| matches!(e, TabEvent::Dialog(d) if d.kind == DialogKind::Download);
+        let events = until(&mut engine, &mut tab, question);
+        let Some(TabEvent::Dialog(d)) = events.into_iter().find(|e| question(e)) else {
+            unreachable!()
+        };
+        assert!(d.message.contains("a.bin"), "{}", d.message);
+        assert!(files(&home).is_empty(), "{path}: written before the answer");
+        // the page stays; a new tab doesn't keep the file's address
+        let stays = if path == "/open" {
+            "about:blank".into()
+        } else {
+            url(path)
+        };
+        assert_eq!(tab.url(), stays);
+        tab.respond_dialog(
+            d.id,
+            if yes {
+                DialogResponse::Accept(None)
+            } else {
+                DialogResponse::Cancel
+            },
+        );
+        engine.pump();
+        let want: &[&str] = if yes { &["Downloads/a.bin"] } else { &[] };
+        assert_eq!(files(&home), want, "{path}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

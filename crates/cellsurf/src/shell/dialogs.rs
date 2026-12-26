@@ -353,6 +353,7 @@ impl Dialog {
             DialogKind::Confirm => "Confirm",
             DialogKind::Prompt { .. } => "Prompt",
             DialogKind::BeforeUnload => "Leave page?",
+            DialogKind::Download => "Download",
             DialogKind::Permission(_) => "Permission",
             DialogKind::SignIn { .. } => "Sign in",
             DialogKind::Files(Pick::Save(_)) => "Save",

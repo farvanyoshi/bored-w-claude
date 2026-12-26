@@ -116,6 +116,8 @@ pub enum DialogKind {
         default: String,
     },
     BeforeUnload,
+    /// May the file that a page asked for be saved? `message` says which.
+    Download,
     /// May the site use these?
     Permission(Vec<Permission>),
     /// A user name and password for the server or proxy named in
@@ -433,6 +435,10 @@ pub trait Engine {
     /// The user typed or picked `url`, and it is opened next. (Any other
     /// address may be one that a page led to.)
     fn chosen(&mut self, _url: &str) {}
+    /// `url` is that of a tab the user had, which the shell opens again (of
+    /// the last run, or closed, or of another engine). Only for an address
+    /// that an engine showed: not one that a page names now.
+    fn restored(&mut self, _url: &str) {}
     /// The tab a page opened, once per [`TabEvent::Popup`].
     fn take_popup(&mut self, _id: u64) -> Option<Box<dyn Tab>> {
         None

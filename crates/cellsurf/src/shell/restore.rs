@@ -311,9 +311,10 @@ impl Shell {
         let vp = self.viewport();
         let mut made = None;
         for engine in [saved, fallback.as_str()] {
-            let tab = self
-                .engine_index(engine)
-                .and_then(|e| self.engines[e].create_tab(&url, vp));
+            let tab = self.engine_index(engine).and_then(|e| {
+                self.engines[e].restored(&url);
+                self.engines[e].create_tab(&url, vp)
+            });
             match tab {
                 Ok(t) => {
                     made = Some(t);

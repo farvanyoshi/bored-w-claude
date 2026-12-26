@@ -924,6 +924,17 @@ fn attachments_in_frames() {
     assert!(!h.texts().contains("evil"));
     assert!(!dir.exists());
     h.press(20.0, 120.0);
+    let asked = |h: &H| {
+        h.events.iter().find_map(|e| match e {
+            TabEvent::Dialog(d) if d.kind == cs_api::DialogKind::Download => Some(d.id),
+            _ => None,
+        })
+    };
+    h.wait("the question", |h| asked(h).is_some());
+    assert!(!dir.exists(), "written before the answer");
+    let id = asked(&h).unwrap();
+    h.tab
+        .respond_dialog(id, cs_api::DialogResponse::Accept(None));
     h.wait("the file", |h| {
         h.events
             .iter()

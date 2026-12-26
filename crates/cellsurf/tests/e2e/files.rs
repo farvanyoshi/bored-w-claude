@@ -4,11 +4,12 @@ use super::*;
 
 const S20: Duration = Duration::from_secs(20);
 
-/// A page from the disk that names a hidden file and a file of no web type,
+/// A page from the disk that names hidden files (one of them HTML) and a file of no web type,
 /// by every way a page has to open one, with and without the user's clicks.
 /// Neither is shown, in this tab or a new one, and neither comes back after a
-/// restart. What holds this is that the shell drops every address of a file
-/// that the page process may not have (`Core::check` in cs-remote).
+/// restart. Two things hold this: the shell drops every address of a file
+/// that the page process may not have (`Core::check` in cs-remote), and
+/// opening a tab gives it no right to a file.
 #[test]
 fn a_page_from_the_disk_cannot_get_other_files_shown() {
     if cfg!(not(target_os = "linux")) {
@@ -22,6 +23,10 @@ fn a_page_from_the_disk_cannot_get_other_files_shown() {
     let notes = home.join("notes.txt");
     std::fs::write(&secret, "TOPSECRET-KEY").unwrap();
     std::fs::write(&notes, "TOPSECRET-NOTES").unwrap();
+    // (shown, it would run with the rights of a page from the disk)
+    let saved = home.join(".ssh/saved.html");
+    std::fs::write(&saved, "<p>TOPSECRET-PAGE</p>").unwrap();
+    let h = format!("file://{}", saved.display());
     let (s, n) = (
         format!("file://{}", secret.display()),
         format!("file://{}", notes.display()),
@@ -32,8 +37,9 @@ fn a_page_from_the_disk_cannot_get_other_files_shown() {
 <p><a id=a href="{s}" target=_blank>steal-blank</a></p>
 <p><a href="{n}" target=_blank>notes-blank</a></p>
 <p><button onclick="window.open('{s}')">steal-open</button></p>
+<p><a href="{h}" target=_blank>html-blank</a></p>
 <p><a href="{n}">notes-same</a></p>
-<script>a.click(); window.open('{n}')</script>"#
+<script>a.click(); window.open('{n}'); window.open('{h}')</script>"#
     );
     std::fs::write(&page, html).unwrap();
     let url = format!("file://{}", page.display());
@@ -49,7 +55,7 @@ fn a_page_from_the_disk_cannot_get_other_files_shown() {
     t.wait_for("the page", S20, |s| find_text(s, "notes-same").is_some());
     t.pump(Duration::from_secs(1));
     unseen(&t, "by script alone");
-    for label in ["steal-blank", "notes-blank", "steal-open"] {
+    for label in ["steal-blank", "notes-blank", "steal-open", "html-blank"] {
         // left (open) and middle (open behind)
         for button in [0, 1] {
             let (x, y) = find_text(&t.screen, label).expect(label);
@@ -81,7 +87,9 @@ fn a_page_from_the_disk_cannot_get_other_files_shown() {
     let session = std::fs::read_to_string(store.join("session")).unwrap_or_default();
     assert!(session.contains("page.html"), "{session}");
     assert!(
-        !session.contains("id_rsa") && !session.contains("notes.txt"),
+        !session.contains("id_rsa")
+            && !session.contains("notes.txt")
+            && !session.contains("saved.html"),
         "{session}"
     );
 }

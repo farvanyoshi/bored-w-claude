@@ -342,13 +342,29 @@ fn downloads_stay_in_the_download_directory() {
         files.sort();
         files
     };
+    let asked = |h: &H| {
+        h.events.iter().find_map(|e| match e {
+            cs_api::TabEvent::Dialog(d) if d.kind == cs_api::DialogKind::Download => Some(d.id),
+            _ => None,
+        })
+    };
+    h.wait("the question", |h| asked(h).is_some());
+    assert!(saved(&h).is_empty(), "written before the answer");
+    let id = asked(&h).unwrap();
+    h.tab
+        .respond_dialog(id, cs_api::DialogResponse::Accept(None));
     h.wait("the file", |h| saved(h) == ["_note_txt.exe"]);
     assert_eq!(h.url(), url, "saving doesn't leave the page");
     assert_eq!(
         std::fs::read(dir.join("a/b/_note_txt.exe")).unwrap(),
         b"mine"
     );
+    h.events.clear();
     h.click("#e");
+    h.wait("the second question", |h| asked(h).is_some());
+    let id = asked(&h).unwrap();
+    h.tab
+        .respond_dialog(id, cs_api::DialogResponse::Accept(None));
     h.wait("the second file", |h| {
         saved(h) == ["_note_txt.exe", "evil.bin"]
     });

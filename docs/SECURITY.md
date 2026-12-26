@@ -26,6 +26,14 @@ terminal emulator, and a hostile certificate authority.
   `cs_net::download`: one cleaned file name in the download directory, a new
   file each time, no links followed. `Content-Disposition: attachment` is
   saved, not shown.
+- **A page can't save a file on its own** (native engine): a download that a
+  page or a link in it leads to is written only after the user says yes
+  (`offer_download` in `cs-native/src/tab/asking.rs`). An address that the
+  user types or picks is saved at once. The Chromium engine does not ask yet.
+- **Other sites learn who asks, and no more than the page wants:** a form or
+  other post to another site names its origin, so a server can refuse it. A
+  page's referrer policy (header, `<meta>`, `rel=noreferrer`,
+  `referrerpolicy`) is followed where it tells less than the default.
 - **Page text never reaches the terminal raw.** Everything drawn goes
   through `cs_term::text` (`safe_text`, `escape_controls`).
 - **Web pages can't open local files**, and pages from the disk can't read

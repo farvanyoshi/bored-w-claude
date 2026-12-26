@@ -543,8 +543,13 @@ impl TabCore {
         if self.page_may_open(&url, true) && self.may_open_tab(&url) {
             if let Some(from) = self.initiator() {
                 let mut asked = cs_net::lock(&self.shared.asked);
-                asked.truncate(15);
-                asked.insert(0, (url.clone(), from));
+                // one that is forgotten would open as the user's own, so
+                // no more are let out than are remembered
+                asked.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));
+                if asked.len() >= 64 {
+                    return;
+                }
+                asked.insert(0, (url.clone(), from, std::time::Instant::now()));
             }
             self.events.push(TabEvent::OpenTab { url, background });
         }
@@ -768,6 +773,39 @@ impl TabCore {
         format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>{text}</p>")
     }
 
+    /// A navigation that a page asked for turned out to be a file. The page
+    /// stays as it is and the user is asked. A new tab, or a step in the
+    /// history, gets a page of its own to ask on.
+    fn offer_after_nav(&mut self, r: cs_net::http::Response, how: Arrival) {
+        if self.is_framed() && !self.may_download() {
+            if self.page.is_none() {
+                self.refuse(&r.url, "The address is a file to save.", how.kind);
+            }
+            return;
+        }
+        let entry = matches!(how.kind, NavKind::History(_));
+        if self.page.is_none() || entry {
+            // not the file's address in a new tab: a restored tab would
+            // fetch it without asking
+            let at = match entry {
+                true => r.url.clone(),
+                false => Url::parse("about:blank").expect("a valid URL"),
+            };
+            let mut init = DocInit::of(&at);
+            init.origin = init.origin.into_opaque();
+            let html = "<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>A file to save.";
+            self.commit(at, html, init, how);
+        } else {
+            if let Some(p) = &self.page {
+                self.url = p.url.to_string();
+            }
+            self.events.push(TabEvent::UrlChanged(self.url.clone()));
+            self.update_loading();
+            self.loading_event();
+        }
+        self.offer_download(r, "");
+    }
+
     fn finish_nav(&mut self, (_, res): FetchResult) {
         let Some(mut nav) = self.nav.take() else {
             return;
@@ -800,15 +838,8 @@ impl TabCore {
                     || mime.ends_with("javascript")
                     || mime.ends_with("xml");
                 let file = !shown || cs_net::download::is_attachment(&r);
-                if file && framed {
-                    // the page stays as it is
-                    if self.may_download() {
-                        let _ = self.save(&r, "");
-                    }
-                    if self.page.is_none() {
-                        self.refuse(&r.url, "The address is a file to save.", nav.how.kind);
-                    }
-                    return;
+                if file && nav.from.is_some() {
+                    return self.offer_after_nav(r, nav.how);
                 }
                 let html = if file {
                     self.download(&r)
@@ -990,15 +1021,13 @@ impl TabCore {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
                 self.finish_nav(r);
             } else if let Some(name) = self.downloads.remove(&r.0) {
-                let saved = match r.1 {
-                    Ok(resp) => self.save(&resp, &name),
-                    Err(e) => Err(e.message),
-                };
-                let text = match saved {
-                    Ok(path) => format!("saved {path}"),
-                    Err(why) => format!("download failed: {why}"),
-                };
-                self.events.push(TabEvent::StatusText(Some(text)));
+                match r.1 {
+                    Ok(resp) => self.offer_download(resp, &name),
+                    Err(e) => {
+                        let text = format!("download failed: {}", e.message);
+                        self.events.push(TabEvent::StatusText(Some(text)));
+                    }
+                }
             } else if let Some(p) = self.page.as_mut() {
                 warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
             }
@@ -2809,7 +2838,10 @@ impl Tab for NativeTab {
                 true => CacheMode::Reload,
                 false => CacheMode::NoCache,
             };
-            let from = c.initiator();
+            // a tab that a page opened and that has nothing yet is still the
+            // page's asking
+            let loading = c.nav.as_ref().and_then(|n| n.from.clone());
+            let from = c.initiator().or(loading);
             let kind = match c.index < c.history.len() {
                 true => NavKind::History(c.index),
                 false => NavKind::Replace,

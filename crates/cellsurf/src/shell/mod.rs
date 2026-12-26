@@ -503,6 +503,14 @@ impl Shell {
         self.engines.iter_mut().for_each(|e| e.chosen(url));
     }
 
+    /// The engine `name` is to open again a tab of the user's at `url`
+    /// (see [`Engine::restored`]).
+    fn restored(&mut self, url: &str, name: &str) {
+        if let Ok(i) = self.engine_index(name) {
+            self.engines[i].restored(url);
+        }
+    }
+
     /// The address for what the user typed.
     fn address(&self, typed: &str) -> String {
         fixup_url_with(typed, self.config.get("search").unwrap_or("duckduckgo"))
@@ -1423,6 +1431,7 @@ impl Shell {
         let other = if current == "cef" { "native" } else { "cef" };
         let url = self.tab().url.clone();
         let before = self.tabs.len();
+        self.restored(&url, other);
         self.open_tab(&url, Some(other), true);
         if self.tabs.len() > before {
             self.flash(format!("opened in the {other} engine"));
@@ -1615,6 +1624,7 @@ impl Shell {
             }
             "reopen" => {
                 if let Some((url, engine)) = self.closed.pop() {
+                    self.restored(&url, engine);
                     self.open_tab_as(&url, Some(engine), true, false);
                 }
             }
@@ -1679,6 +1689,7 @@ impl Shell {
             "engine" => {
                 let url = self.tab().url.clone();
                 let e = if arg.is_empty() { "native" } else { arg };
+                self.restored(&url, e);
                 self.open_tab(&url, Some(e), true);
             }
             "zoom" => {
