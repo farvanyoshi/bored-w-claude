@@ -38,7 +38,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | Crate | What it is |
 |---|---|
 | [`cs-cef`](cs-cef/) | the Chromium engine (CEF 156, off-screen rendering); cargo feature `cef` |
-| [`cs-remote`](cs-remote/) | runs the native engine in a locked-up process of its own (Linux) |
+| [`cs-remote`](cs-remote/) | runs the native engine in a locked-up process of its own |
 | [`cs-native`](cs-native/) | our own engine: page loading, scripts, input → DOM events, the Web APIs for kelp |
 
 ## Native engine stack

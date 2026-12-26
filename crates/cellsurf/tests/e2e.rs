@@ -722,7 +722,7 @@ fn assert_locked(pid: u32, home: &std::path::Path) {
     for what in [
         "network-outbound",
         "process-fork",
-        "process-exec",
+        "process-exec*",
         "mach-lookup",
     ] {
         let name = std::ffi::CString::new(what).unwrap();
