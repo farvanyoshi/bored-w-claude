@@ -283,6 +283,9 @@ pub struct Shell {
     chrome_dirty: bool,
     overlay_dirty: bool,
     prev_overlays: Vec<CellRect>,
+    /// The toolbar rows and the status line as the terminal shows them
+    /// (empty: unknown), so that low-data mode sends only what changed.
+    chrome_sent: [Vec<u8>; 3],
     tab_regions: Vec<(u32, u32, usize)>,
     new_tab_region: (u32, u32),
     nav_regions: Vec<(u32, u32, &'static str)>,
@@ -454,6 +457,7 @@ impl Shell {
             chrome_dirty: true,
             overlay_dirty: true,
             prev_overlays: Vec::new(),
+            chrome_sent: Default::default(),
             tab_regions: Vec::new(),
             new_tab_region: (0, 0),
             nav_regions: Vec::new(),
@@ -775,6 +779,8 @@ impl Shell {
             let drawn = self.asker.take_drawn();
             if !drawn.is_empty() {
                 self.prev_overlays.extend(drawn);
+                // (a script's dialog writes on the status line too)
+                self.chrome_sent = Default::default();
                 self.overlay_dirty = true;
                 self.chrome_dirty = true;
             }
@@ -2610,6 +2616,15 @@ impl Shell {
             self.damage
                 .push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
             self.full_redraw = false;
+            self.chrome_sent = Default::default();
+        }
+        // what lay under an overlay has to be written again
+        let last = self.session.borrow().rows - 1;
+        for (sent, row) in self.chrome_sent.iter_mut().zip([0, 1, last]) {
+            let under = |r: &CellRect| (r.row..r.row + r.h).contains(&row);
+            if self.prev_overlays.iter().any(under) {
+                sent.clear();
+            }
         }
         // (dialogs cover part of the toolbar)
         let over_chrome = self.chrome_dirty && self.asking();
@@ -2717,7 +2732,9 @@ impl Shell {
         spans.push((" + ".into(), theme::BUTTON));
         self.new_tab_region = (c, c + 3);
         let sp: Vec<(&str, Style)> = spans.iter().map(|(s, st)| (s.as_str(), *st)).collect();
+        let from = out.len();
         text::write_spans(out, 0, 0, cols, &sp, theme::BAR);
+        self.unless_shown(0, from, out);
 
         // Row 1: navigation bar
         let t = &self.tabs[self.active];
@@ -2798,7 +2815,11 @@ impl Shell {
         nav.push((" ".into(), theme::BAR));
         nav.push((engine_tag, theme::MODE_OTHER));
         let sp: Vec<(&str, Style)> = nav.iter().map(|(s, st)| (s.as_str(), *st)).collect();
+        let from = out.len();
         text::write_spans(out, 1, 0, cols, &sp, theme::BAR);
+        self.unless_shown(1, from, out);
+
+        let t = &self.tabs[self.active];
 
         // Last row: status line
         let row = self.session.borrow().rows - 1;
@@ -2892,7 +2913,22 @@ impl Shell {
         st.push((" ".repeat(pad), theme::STATUS));
         st.push((right, theme::STATUS));
         let sp: Vec<(&str, Style)> = st.iter().map(|(s, stl)| (s.as_str(), *stl)).collect();
+        let from = out.len();
         text::write_spans(out, row, 0, cols, &sp, theme::STATUS);
+        self.unless_shown(2, from, out);
+    }
+
+    /// In low-data mode, take back the row written at `out[from..]` if the
+    /// terminal shows it already.
+    fn unless_shown(&mut self, i: usize, from: usize, out: &mut Vec<u8>) {
+        if !self.session.borrow().low_data {
+            return;
+        }
+        if out[from..] == self.chrome_sent[i][..] {
+            out.truncate(from);
+        } else {
+            self.chrome_sent[i] = out[from..].to_vec();
+        }
     }
 }
 
