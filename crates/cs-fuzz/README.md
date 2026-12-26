@@ -40,6 +40,7 @@ findings as a regression corpus.
 | `hpack` | HTTP/2 header blocks; what is decoded survives a round trip, within the limit |
 | `text` | Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
 | `zstd` | Zstandard streams, within the limit |
+| `xz` | xz files (the Chromium download) |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
 | `filters` | block lists (ad blocking) and requests; more rules never block less |
 | `remote` | what a page process says to the browser (Linux): whole and damaged messages, cut anywhere; no `file:` address that the user didn't open reaches the shell |

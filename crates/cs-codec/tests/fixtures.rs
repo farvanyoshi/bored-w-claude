@@ -70,19 +70,19 @@ fn zlib_deflate_and_brotli_streams() {
 }
 
 #[test]
-fn tar_bz2_archives_from_cpython() {
+fn tar_xz_archives_from_cpython() {
     use std::io::Read;
     let big: Vec<u8> = (0..700usize)
         .flat_map(|i| std::iter::repeat_n((i * i % 256) as u8, i % 700))
         .collect();
     for name in ["gnu", "pax"] {
-        let file = fs::read(dir().join(format!("{name}.tar.bz2"))).unwrap();
+        let file = fs::read(dir().join(format!("{name}.tar.xz"))).unwrap();
         // two streams, one after the other, decode as one
         let twice = [&file[..], &file[..]].concat();
-        let once = cs_codec::bzip2::decompress(&file).unwrap();
-        assert!(cs_codec::bzip2::decompress(&twice).unwrap() == [&once[..], &once[..]].concat());
+        let once = cs_codec::xz::decompress(&file).unwrap();
+        assert!(cs_codec::xz::decompress(&twice).unwrap() == [&once[..], &once[..]].concat());
 
-        let mut tar = cs_codec::tar::Archive::new(cs_codec::bzip2::Reader::new(&file, 3));
+        let mut tar = cs_codec::tar::Archive::new(cs_codec::xz::Reader::new(&file, 3));
         let mut seen = Vec::new();
         while let Some(e) = tar.next_entry().unwrap() {
             let mut data = Vec::new();
@@ -102,8 +102,16 @@ fn tar_bz2_archives_from_cpython() {
         ];
         assert!(seen == want, "{name}");
         let cut = &file[..file.len() / 2];
-        assert!(cs_codec::bzip2::decompress(cut).is_err());
+        assert!(cs_codec::xz::decompress(cut).is_err());
     }
+}
+
+#[test]
+fn long_xz_block_decodes_in_pieces() {
+    let out = cs_codec::xz::decompress(&fs::read(dir().join("long.xz")).unwrap()).unwrap();
+    assert_eq!(out.len(), 20_000_000);
+    let at = |i: usize| ((i % 60_000).pow(2) >> 7) as u8;
+    assert!(out.iter().enumerate().all(|(i, b)| *b == at(i)));
 }
 
 fn expected(name: &str) -> (u32, u32, Vec<u8>) {

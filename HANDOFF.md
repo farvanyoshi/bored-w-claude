@@ -183,7 +183,7 @@ git checkout claude/friendly-dirac-656yjf
 - The `cef` cargo feature is on by default. Building needs no Chromium:
   cellsurf opens the library at run time (`crates/cs-cef/src/loader.rs`)
   and downloads it when asked (`--install-chromium`; `crates/cs-cef/src/install.rs`),
-  CEF **156.0.15**, 333 MB on Linux x86-64.
+  CEF **156.0.35**, 262 MB on Linux x86-64.
 - `.cargo/config.toml` sets `CELLSURF_CHROMIUM=.cache/chromium` for
   `cargo run` and `cargo test`; `.cache/` is git-ignored. Get it ahead of
   time with `cargo run --release -- --install-chromium`.
@@ -413,7 +413,7 @@ feature has to keep these invariants:
   under `KELP_GC_STRESS=7`.
 - **test262:** fetches test262 at the pinned commit and runs the
   `--baseline` gate.
-- **chromium:** downloads CEF (~330 MB, cached), then runs clippy and the
+- **chromium:** downloads CEF (~260 MB, cached), then runs clippy and the
   tests of `cs-cef` and the end-to-end tests with `CELLSURF_E2E_CEF=1`.
 
 The other jobs leave out `cs-cef` and build with `--no-default-features`.

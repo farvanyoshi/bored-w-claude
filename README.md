@@ -54,7 +54,7 @@ cargo build --release
 
 **The Chromium engine is optional and downloaded only when you ask**, with
 `cellsurf --install-chromium` or when the installer asks (Linux x86-64
-333 MB, Linux arm64 431 MB, macOS about 140 MB; 362 MB on disk on Linux
+262 MB, Linux arm64 320 MB, macOS about 110 MB; 362 MB on disk on Linux
 x86-64). It comes from the CEF project's server and is used only if its SHA-256
 is the one built into cellsurf. It goes to `~/.cellsurf/chromium`, or the
 directory `CELLSURF_CHROMIUM` names. An interrupted download continues the next

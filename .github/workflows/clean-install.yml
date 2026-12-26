@@ -14,7 +14,7 @@ on:
       - crates/cs-remote/**
       - crates/cellsurf/src/chromium.rs
       - crates/cellsurf/src/main.rs
-      - crates/cs-codec/src/bzip2.rs
+      - crates/cs-codec/src/xz.rs
       - crates/cs-codec/src/tar.rs
       - crates/cs-term/src/tty.rs
   pull_request:
