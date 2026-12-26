@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// To read what is there.
 pub(crate) const READ: u64 = 1;
@@ -95,6 +95,33 @@ impl Rules {
     }
 }
 
+/// Where `path` leads, with all directories and links on the way there: a
+/// link may lead to another (`/usr/share/zoneinfo` does).
+fn follow(path: &Path, way: &mut BTreeSet<PathBuf>, links: &mut u32) -> PathBuf {
+    let mut at = PathBuf::from("/");
+    way.insert(at.clone());
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(name) => {
+                let next = at.join(name);
+                way.insert(next.clone());
+                at = match next.read_link() {
+                    Ok(to) if *links > 0 => {
+                        *links -= 1;
+                        follow(&at.join(to), way, links)
+                    }
+                    _ => next,
+                };
+            }
+            _ => {}
+        }
+    }
+    at
+}
+
 fn rules(files: &[(PathBuf, u64)]) -> Rules {
     let mut r = Rules {
         text: PROFILE.into(),
@@ -118,10 +145,7 @@ fn rules(files: &[(PathBuf, u64)]) -> Rules {
             let write = "file-write-create file-write-data file-write-unlink file-write-mode";
             r.allow(write, kind, &real);
         }
-        for p in [path, &real] {
-            way.extend(p.ancestors().skip(1).map(PathBuf::from));
-        }
-        way.insert(path.clone());
+        follow(path, &mut way, &mut 32);
     }
     for p in way {
         // (of a directory not what is in it)
