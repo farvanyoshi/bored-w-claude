@@ -924,6 +924,17 @@ fn attachments_in_frames() {
     assert!(!h.texts().contains("evil"));
     assert!(!dir.exists());
     h.press(20.0, 120.0);
+    let asked = |h: &H| {
+        h.events.iter().find_map(|e| match e {
+            TabEvent::Dialog(d) if d.kind == cs_api::DialogKind::Download => Some(d.id),
+            _ => None,
+        })
+    };
+    h.wait("the question", |h| asked(h).is_some());
+    assert!(!dir.exists(), "written before the answer");
+    let id = asked(&h).unwrap();
+    h.tab
+        .respond_dialog(id, cs_api::DialogResponse::Accept(None));
     h.wait("the file", |h| {
         h.events
             .iter()
@@ -970,4 +981,23 @@ fn standards_mode_without_a_doctype() {
     for (i, quirk) in [(0, "false"), (1, "true"), (2, "false")] {
         h.wait_frame(&[i], "t.offsetWidth === 50", quirk);
     }
+}
+
+/// A script of a frame that replaces its document asks for something of the
+/// old one in the same turn: that must not reach the new one.
+#[test]
+fn a_script_cannot_act_on_the_document_that_replaced_its_own() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><iframe srcdoc="<form></form><script>open('about:k', '_self'); document.forms[0].submit()</script>"></iframe>"#,
+    )]);
+    h.wait("the new document", |h| h.core.borrow().is_settled());
+    assert!(
+        !h.console()
+            .iter()
+            .any(|m| m.contains("engine failed") || m.contains("out of bounds")),
+        "{:?}",
+        h.console()
+    );
+    assert_eq!(h.js("frames[0].location.href"), "about:k");
 }

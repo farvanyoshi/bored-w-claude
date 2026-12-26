@@ -137,7 +137,13 @@ impl TabCore {
             }
         }
         self.sync_policy();
+        // an action may put another document here at once (`about:blank` in
+        // a frame): what the script still asked for was of the old one
+        let doc = self.doc_seq;
         for a in actions {
+            if self.doc_seq != doc {
+                break;
+            }
             self.apply_action(a);
         }
     }

@@ -104,9 +104,10 @@ impl Files {
         }
     }
 
-    /// The shell goes to `url`. `chosen`: the user typed or picked it. A page
-    /// process may have named any other: where it could already open the
-    /// file, it gets no more by that.
+    /// The user is to see `url`. `chosen`: they typed or picked it now, else
+    /// it is a tab of theirs that is opened again. An address that a page
+    /// leads to never comes here: the page process may open what it could
+    /// already, and no more.
     pub fn visit(&self, url: &str, chosen: bool) {
         if !chosen && self.may_name(url) {
             return;

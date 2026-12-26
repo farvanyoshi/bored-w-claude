@@ -1033,6 +1033,17 @@ impl Page {
                 }
                 "meta" if !self.metas.contains(&n) => {
                     let of = |k| self.doc.attr(n, k).unwrap_or("").trim();
+                    if of("name").eq_ignore_ascii_case("referrer") {
+                        // (with the older words that only a `<meta>` may use)
+                        let word = match of("content").to_ascii_lowercase().as_str() {
+                            "never" => "no-referrer".into(),
+                            w => w.to_string(),
+                        };
+                        if let Some(p) = cs_net::http::ReferrerPolicy::parse(&word) {
+                            self.origin.referrer = p;
+                            self.metas.insert(n);
+                        }
+                    }
                     let policy = of("http-equiv").eq_ignore_ascii_case("content-security-policy");
                     let head = self.doc.parent(n).is_some_and(|p| self.doc.is(p, "head"));
                     if policy && head {

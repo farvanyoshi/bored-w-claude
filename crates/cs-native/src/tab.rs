@@ -32,7 +32,7 @@ use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
-use cs_net::http::{referrer_for, ErrorKind, Request};
+use cs_net::http::{ErrorKind, ReferrerPolicy, Request};
 use cs_net::url::Url;
 use find::{fold, FindText};
 use frames::{show_kid, Found, Frames, Spill};
@@ -75,8 +75,9 @@ struct Arrival {
     kind: NavKind,
     /// Where to scroll to.
     restore: Option<f32>,
-    /// The `Referer` the request went with.
+    /// The `Referer` the request went with, and the policy it went under.
     referrer: Option<String>,
+    policy: ReferrerPolicy,
     /// A hard reload: what the page loads isn't taken from the cache either.
     fresh: bool,
     /// For [`HistEntry::by`].
@@ -542,8 +543,13 @@ impl TabCore {
         if self.page_may_open(&url, true) && self.may_open_tab(&url) {
             if let Some(from) = self.initiator() {
                 let mut asked = cs_net::lock(&self.shared.asked);
-                asked.truncate(15);
-                asked.insert(0, (url.clone(), from));
+                // one that is forgotten would open as the user's own, so
+                // no more are let out than are remembered
+                asked.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));
+                if asked.len() >= 64 {
+                    return;
+                }
+                asked.insert(0, (url.clone(), from, std::time::Instant::now()));
             }
             self.events.push(TabEvent::OpenTab { url, background });
         }
@@ -655,12 +661,25 @@ impl TabCore {
             return;
         }
         let mut req = Request::get(u.clone());
+        let policy = from.as_ref().map(|f| f.origin.referrer).unwrap_or_default();
+        req.referrer_policy = policy;
         if let Some((body, ctype)) = &post {
             req.method = "POST".into();
             req.headers.set("Content-Type", ctype);
             req.body = body.clone();
+            // which site sent the form, so that a server can refuse others'
+            // (`null` as for the referrer: nothing leaves https for http)
+            if let Some(f) = &from {
+                let origin = match policy.hides(&f.origin.url, &u) {
+                    true => "null".to_string(),
+                    false => f.origin.serialized(),
+                };
+                req.headers.set("Origin", &origin);
+            }
         }
-        let referrer = from.as_ref().and_then(|f| referrer_for(&f.origin.url, &u));
+        let referrer = from
+            .as_ref()
+            .and_then(|f| policy.referrer(&f.origin.url, &u));
         if let Some(r) = &referrer {
             req.headers.set("Referer", r);
         }
@@ -689,6 +708,7 @@ impl TabCore {
                 kind,
                 restore,
                 referrer,
+                policy,
                 fresh: cache == CacheMode::Reload,
                 by,
             },
@@ -696,11 +716,26 @@ impl TabCore {
             post,
             login,
         });
-        self.url = u.to_string();
+        self.show_address(&u);
         self.loading = true;
-        self.events.push(TabEvent::UrlChanged(self.url.clone()));
         self.loading_event();
         self.events.push(TabEvent::Progress(0.05));
+    }
+
+    /// A navigation to `u` has begun. The address says whose page is on
+    /// show, so what a page asks for is named only once it is there: else
+    /// the page that is still running could pass for that one. What the
+    /// user typed or picked is named at once.
+    fn show_address(&mut self, u: &Url) {
+        let asked = self.nav.as_ref().is_some_and(|n| n.from.is_some());
+        let shown = match &self.page {
+            Some(p) if asked && !self.is_framed() => p.url.to_string(),
+            _ => u.to_string(),
+        };
+        if shown != self.url {
+            self.url = shown;
+            self.events.push(TabEvent::UrlChanged(self.url.clone()));
+        }
     }
 
     fn scroll_to_fragment(&mut self, u: &Url) {
@@ -753,6 +788,39 @@ impl TabCore {
         format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>{text}</p>")
     }
 
+    /// A navigation that a page asked for turned out to be a file. The page
+    /// stays as it is and the user is asked. A new tab, or a step in the
+    /// history, gets a page of its own to ask on.
+    fn offer_after_nav(&mut self, r: cs_net::http::Response, how: Arrival) {
+        if self.is_framed() && !self.may_download() {
+            if self.page.is_none() {
+                self.refuse(&r.url, "The address is a file to save.", how.kind);
+            }
+            return;
+        }
+        let entry = matches!(how.kind, NavKind::History(_));
+        if self.page.is_none() || entry {
+            // not the file's address in a new tab: a restored tab would
+            // fetch it without asking
+            let at = match entry {
+                true => r.url.clone(),
+                false => Url::parse("about:blank").expect("a valid URL"),
+            };
+            let mut init = DocInit::of(&at);
+            init.origin = init.origin.into_opaque();
+            let html = "<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>A file to save.";
+            self.commit(at, html, init, how);
+        } else {
+            if let Some(p) = &self.page {
+                self.url = p.url.to_string();
+            }
+            self.events.push(TabEvent::UrlChanged(self.url.clone()));
+            self.update_loading();
+            self.loading_event();
+        }
+        self.offer_download(r, "");
+    }
+
     fn finish_nav(&mut self, (_, res): FetchResult) {
         let Some(mut nav) = self.nav.take() else {
             return;
@@ -785,15 +853,8 @@ impl TabCore {
                     || mime.ends_with("javascript")
                     || mime.ends_with("xml");
                 let file = !shown || cs_net::download::is_attachment(&r);
-                if file && framed {
-                    // the page stays as it is
-                    if self.may_download() {
-                        let _ = self.save(&r, "");
-                    }
-                    if self.page.is_none() {
-                        self.refuse(&r.url, "The address is a file to save.", nav.how.kind);
-                    }
-                    return;
+                if file && nav.from.is_some() {
+                    return self.offer_after_nav(r, nav.how);
                 }
                 let html = if file {
                     self.download(&r)
@@ -857,7 +918,7 @@ impl TabCore {
         self.referrer = how
             .referrer
             .and_then(|r| Url::parse(&r).ok())
-            .and_then(|r| referrer_for(&r, &final_url))
+            .and_then(|r| how.policy.referrer(&r, &final_url))
             .unwrap_or_default();
         // the new document hears only about storage changes from now on
         self.storage_seen = self
@@ -975,15 +1036,13 @@ impl TabCore {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
                 self.finish_nav(r);
             } else if let Some(name) = self.downloads.remove(&r.0) {
-                let saved = match r.1 {
-                    Ok(resp) => self.save(&resp, &name),
-                    Err(e) => Err(e.message),
-                };
-                let text = match saved {
-                    Ok(path) => format!("saved {path}"),
-                    Err(why) => format!("download failed: {why}"),
-                };
-                self.events.push(TabEvent::StatusText(Some(text)));
+                match r.1 {
+                    Ok(resp) => self.offer_download(resp, &name),
+                    Err(e) => {
+                        let text = format!("download failed: {}", e.message);
+                        self.events.push(TabEvent::StatusText(Some(text)));
+                    }
+                }
             } else if let Some(p) = self.page.as_mut() {
                 warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
             }
@@ -1703,7 +1762,8 @@ impl TabCore {
                                 .unwrap_or(true);
                             if ok {
                                 if let Some(url) = self.link_for(t) {
-                                    self.open_tab_from_page(url, true);
+                                    let el = self.link_element(t);
+                                    self.under_policy_of(el, |c| c.open_tab_from_page(url, true));
                                 }
                             }
                         }
@@ -1796,8 +1856,10 @@ impl TabCore {
                 }
             }
             MouseKind::Up(MouseButton::Middle) => {
-                if let Some(url) = self.hit(ev.x, ev.y).and_then(|n| self.link_for(n)) {
-                    self.open_tab_from_page(url, true);
+                let hit = self.hit(ev.x, ev.y);
+                if let Some((n, url)) = hit.and_then(|n| Some((n, self.link_for(n)?))) {
+                    let el = self.link_element(n);
+                    self.under_policy_of(el, |c| c.open_tab_from_page(url, true));
                 }
             }
             MouseKind::Down(MouseButton::Back) => self.go(-1),
@@ -1964,6 +2026,30 @@ impl TabCore {
         (own && crate::cors::may_request(&p.origin, &u).is_ok()).then(|| name.to_string())
     }
 
+    /// Do `then` under what the link or form `el` says about the referrer:
+    /// `rel=noreferrer`, or a link's `referrerpolicy`.
+    pub(super) fn under_policy_of(&mut self, el: Option<NodeId>, then: impl FnOnce(&mut Self)) {
+        let asked = self.page.as_ref().zip(el).and_then(|(p, el)| {
+            let rel = p.doc.attr(el, "rel").unwrap_or("");
+            let mut rels = rel.split_ascii_whitespace();
+            if rels.any(|r| r.eq_ignore_ascii_case("noreferrer")) {
+                return Some(ReferrerPolicy::NoReferrer);
+            }
+            p.doc
+                .attr(el, "referrerpolicy")
+                .and_then(ReferrerPolicy::parse)
+        });
+        let (Some(asked), Some(p)) = (asked, self.page.as_mut()) else {
+            return then(self);
+        };
+        let own = std::mem::replace(&mut p.origin.referrer, asked);
+        let doc = self.doc_seq;
+        then(self);
+        if let Some(p) = self.page.as_mut().filter(|_| self.doc_seq == doc) {
+            p.origin.referrer = own;
+        }
+    }
+
     fn follow(&mut self, link: NodeId, mods: Modifiers) {
         let Some(url) = self.link_for(link) else {
             return;
@@ -1986,12 +2072,16 @@ impl TabCore {
                     self.downloads.insert(id, name);
                 }
             }
-        } else if mods.ctrl || mods.meta {
-            self.open_tab_from_page(url, true);
-        } else if mods.shift {
-            self.open_tab_from_page(url, false);
         } else {
-            self.go_to(&url, None, &target);
+            self.under_policy_of(Some(el), |c| {
+                if mods.ctrl || mods.meta {
+                    c.open_tab_from_page(url, true);
+                } else if mods.shift {
+                    c.open_tab_from_page(url, false);
+                } else {
+                    c.go_to(&url, None, &target);
+                }
+            });
         }
     }
 
@@ -2763,7 +2853,10 @@ impl Tab for NativeTab {
                 true => CacheMode::Reload,
                 false => CacheMode::NoCache,
             };
-            let from = c.initiator();
+            // a tab that a page opened and that has nothing yet is still the
+            // page's asking
+            let loading = c.nav.as_ref().and_then(|n| n.from.clone());
+            let from = c.initiator().or(loading);
             let kind = match c.index < c.history.len() {
                 true => NavKind::History(c.index),
                 false => NavKind::Replace,

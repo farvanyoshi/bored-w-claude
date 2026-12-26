@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cs_api::{Engine, Tab, TabEvent, Viewport, Waker};
+use cs_api::{DialogKind, DialogResponse, Engine, Tab, TabEvent, Viewport, Waker};
 use cs_native::{NativeEngine, NativeOptions};
 
 /// A loopback server that answers `GET path` with `(path, headers, body)`.
@@ -154,4 +154,224 @@ fn an_attachment_is_saved_not_shown() {
     assert!(events.contains(&TabEvent::TitleChanged("Download".into())));
     assert_eq!(files(&home), ["Downloads/a.html"]);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_form_says_which_site_sent_it() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = target.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in target.incoming().flatten() {
+            let mut chunk = [0u8; 4096];
+            let n = s.read(&mut chunk).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let page: &'static str = Box::leak(
+        format!(
+            "<form id=f method=post action=http://localhost:{to}/x><input name=a value=1></form>\
+             <script>f.submit()</script>"
+        )
+        .into_boxed_str(),
+    );
+    let port = serve(vec![("/p", "Content-Type: text/html\r\n", page)]);
+    let (mut engine, _tab) = open(Default::default(), &format!("http://127.0.0.1:{port}/p"));
+    let start = Instant::now();
+    let head = loop {
+        engine.pump();
+        if let Ok(head) = rx.try_recv() {
+            break head.to_ascii_lowercase();
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no form arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        head.contains(&format!("\r\norigin: http://127.0.0.1:{port}\r\n")),
+        "{head}"
+    );
+}
+
+#[test]
+fn a_page_can_ask_to_say_nothing_of_itself() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = target.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in target.incoming().flatten() {
+            let mut chunk = [0u8; 4096];
+            let n = s.read(&mut chunk).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let form = format!(
+        "<form id=f method=post action=http://localhost:{to}/x></form><script>f.submit()</script>"
+    );
+    let meta: &'static str =
+        Box::leak(format!("<meta name=referrer content=no-referrer>{form}").into_boxed_str());
+    let header: &'static str = Box::leak(form.into_boxed_str());
+    let link: &'static str = Box::leak(
+        format!(
+            "<a id=a rel=noreferrer href=http://localhost:{to}/x>x</a><script>a.click()</script>"
+        )
+        .into_boxed_str(),
+    );
+    let port = serve(vec![
+        ("/meta", "Content-Type: text/html\r\n", meta),
+        (
+            "/header",
+            "Content-Type: text/html\r\nReferrer-Policy: no-referrer\r\n",
+            header,
+        ),
+        ("/link", "Content-Type: text/html\r\n", link),
+    ]);
+    for path in ["meta", "header", "link"] {
+        let (mut engine, _tab) = open(
+            Default::default(),
+            &format!("http://127.0.0.1:{port}/{path}"),
+        );
+        let start = Instant::now();
+        let head = loop {
+            engine.pump();
+            if let Ok(head) = rx.try_recv() {
+                break head.to_ascii_lowercase();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{path}: nothing arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!head.contains("\r\nreferer:"), "{path}: {head}");
+        assert!(
+            !head.contains(&format!("127.0.0.1:{port}")),
+            "{path}: {head}"
+        );
+    }
+}
+
+/// A page can ask for a file to be saved; only the user's yes writes it.
+#[test]
+fn a_page_cannot_save_a_file_without_asking() {
+    let port = serve(vec![
+        (
+            "/go",
+            "Content-Type: text/html\r\n",
+            "<title>page</title><script>location.href = '/file'</script>",
+        ),
+        (
+            "/open",
+            "Content-Type: text/html\r\n",
+            "<script>window.open('/file')</script>",
+        ),
+        (
+            "/file",
+            "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n",
+            "evil",
+        ),
+    ]);
+    let url = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    for (path, yes) in [("/go", false), ("/go", true), ("/open", true)] {
+        let home = temp_dir("asked-download");
+        let opts = NativeOptions {
+            download_dir: home.join("Downloads"),
+            ..Default::default()
+        };
+        let (mut engine, mut tab) = open(opts, &url(path));
+        if path == "/open" {
+            let events = until(&mut engine, &mut tab, |e| {
+                matches!(e, TabEvent::OpenTab { .. })
+            });
+            let new = events.iter().find_map(|e| match e {
+                TabEvent::OpenTab { url, .. } => Some(url.clone()),
+                _ => None,
+            });
+            let vp = Viewport {
+                width: 400,
+                height: 300,
+                scale: 1.0,
+            };
+            tab = engine.create_tab(&new.unwrap(), vp).expect("tab");
+        }
+        let question =
+            |e: &TabEvent| matches!(e, TabEvent::Dialog(d) if d.kind == DialogKind::Download);
+        let events = until(&mut engine, &mut tab, question);
+        let Some(TabEvent::Dialog(d)) = events.into_iter().find(|e| question(e)) else {
+            unreachable!()
+        };
+        assert!(d.message.contains("a.bin"), "{}", d.message);
+        assert!(files(&home).is_empty(), "{path}: written before the answer");
+        // the page stays; a new tab doesn't keep the file's address
+        let stays = if path == "/open" {
+            "about:blank".into()
+        } else {
+            url(path)
+        };
+        assert_eq!(tab.url(), stays);
+        tab.respond_dialog(
+            d.id,
+            if yes {
+                DialogResponse::Accept(None)
+            } else {
+                DialogResponse::Cancel
+            },
+        );
+        engine.pump();
+        let want: &[&str] = if yes { &["Downloads/a.bin"] } else { &[] };
+        assert_eq!(files(&home), want, "{path}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// While the next page loads, the one on show still runs: the address must
+/// stay its own, or it could pass for the next one.
+#[test]
+fn a_page_cannot_wear_the_address_of_the_one_it_leads_to() {
+    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = slow.local_addr().unwrap().port();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in slow.incoming().flatten() {
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = tx.send(());
+            let _ = wait.recv();
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<title>b</title");
+        }
+    });
+    let page: &'static str = Box::leak(
+        format!("<title>a</title><script>location.href = 'http://localhost:{to}/bank'</script>")
+            .into_boxed_str(),
+    );
+    let port = serve(vec![("/p", "Content-Type: text/html\r\n", page)]);
+    let own = format!("http://127.0.0.1:{port}/p");
+    let next = format!("http://localhost:{to}/bank");
+    let (mut engine, mut tab) = open(Default::default(), &own);
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    while rx.try_recv().is_err() {
+        engine.pump();
+        seen.extend(tab.poll_events());
+        assert!(start.elapsed() < Duration::from_secs(20), "not asked for");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.pump();
+    seen.extend(tab.poll_events());
+    assert_eq!(tab.url(), own);
+    assert!(
+        !seen.contains(&TabEvent::UrlChanged(next.clone())),
+        "{seen:?}"
+    );
+    go.send(()).unwrap();
+    until(
+        &mut engine,
+        &mut tab,
+        |e| matches!(e, TabEvent::UrlChanged(u) if *u == next),
+    );
+    assert_eq!(tab.url(), next);
 }

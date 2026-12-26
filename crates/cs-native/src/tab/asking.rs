@@ -76,6 +76,8 @@ pub(super) enum Question {
     Value(NodeId),
     Permission(Permission),
     SignIn(Box<SignIn>),
+    /// Save this response under this name?
+    Download(Box<(cs_net::http::Response, String)>),
 }
 
 /// The page to load again with a name and password.
@@ -88,6 +90,8 @@ pub(super) struct SignIn {
 
 /// The most a page is given at once.
 const MAX_FILES: usize = 10_000;
+/// Downloads that may wait for the user's answer in one page.
+const MAX_OFFERED: usize = 4;
 const MAX_FILE_BYTES: u64 = 64 << 20;
 
 impl TabCore {
@@ -170,7 +174,41 @@ impl TabCore {
             }
             // (the server's page for strangers is there already)
             (Question::SignIn(_), _) => {}
+            (Question::Download(file), DialogResponse::Accept(_)) => {
+                let (r, name) = *file;
+                if let Err(why) = self.save(&r, &name) {
+                    let why = format!("download failed: {why}");
+                    self.events.push(TabEvent::StatusText(Some(why)));
+                }
+            }
+            (Question::Download(_), _) => {}
         }
+    }
+
+    // ------------------------------------------------------------ downloads
+
+    /// A page asked for a file: nothing is written before the user says so.
+    pub(super) fn offer_download(&mut self, r: cs_net::http::Response, name: &str) {
+        let waiting = self.questions.iter();
+        let waiting = waiting.filter(|(_, q)| matches!(q, Question::Download(_)));
+        if waiting.count() >= MAX_OFFERED {
+            return self.log(
+                cs_api::LogLevel::Warn,
+                "Blocked a download: too many are waiting for an answer.".into(),
+            );
+        }
+        let name = cs_net::download::name_for(&r, name);
+        let origin = self.own_origin();
+        let mut from = r.url.origin();
+        if from == "null" {
+            from = "this page".into();
+        }
+        let message = format!(
+            "Save \"{name}\" ({} bytes) from {from} in your download folder?",
+            r.body.len()
+        );
+        let q = Question::Download(Box::new((r, name)));
+        self.ask_user(DialogKind::Download, message, origin, q);
     }
 
     // ------------------------------------------------------------ permissions
