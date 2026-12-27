@@ -320,3 +320,20 @@ test("an inherited getter can run its own read again on another prototype", () =
   for (let i = 0; i < 4; i++) eq(new A(new A(null)).depth, 1);
   eq(new A(new A(new B(null))).depth, 2);
 });
+
+test("default derived constructor does not invoke Array.prototype[Symbol.iterator]", () => {
+  let iterCalls = 0;
+  const orig = Array.prototype[Symbol.iterator];
+  Array.prototype[Symbol.iterator] = function () { iterCalls++; return orig.call(this); };
+  try {
+    let got;
+    class Base { constructor(a, b) { got = [a, b]; } }
+    class Sub extends Base {}
+    new Sub(1, 2);
+    eq(iterCalls, 0);
+    eq(got[0], 1);
+    eq(got[1], 2);
+  } finally {
+    Array.prototype[Symbol.iterator] = orig;
+  }
+});

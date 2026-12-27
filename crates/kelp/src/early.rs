@@ -936,6 +936,7 @@ impl Checker {
                 }
                 self.member_prop(prop)
             }
+            Expr::SuperCallForward(_) => Ok(()),
             Expr::SuperCall(args, line) => {
                 if self.in_field_init || !self.home.super_call {
                     self.line = *line;
@@ -992,6 +993,7 @@ fn contains_yield_await(e: &Expr, want_yield: bool, want_await: bool) -> bool {
             rec(obj) || matches!(prop, MemberProp::Computed(k) if rec(k))
         }
         Expr::SuperMember(prop) => matches!(prop, MemberProp::Computed(k) if rec(k)),
+        Expr::SuperCallForward(_) => false,
         Expr::SuperCall(args, _) => args.iter().any(|a| rec(&a.expr)),
         Expr::Seq(items) => items.iter().any(rec),
         Expr::Import(a, b) => rec(a) || b.as_deref().is_some_and(rec),

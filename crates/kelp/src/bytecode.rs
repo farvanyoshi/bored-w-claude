@@ -198,6 +198,7 @@ pub enum Op {
     NewSpread,
     SuperCall(u16),
     SuperCallSpread,
+    SuperCallForward,
     /// key → value (`super[key]`)
     SuperGetElem,
     SuperGet(u32),

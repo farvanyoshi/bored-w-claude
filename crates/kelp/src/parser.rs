@@ -1669,23 +1669,10 @@ impl Parser {
             Some(c) => c,
             None => {
                 if extends.is_some() {
-                    // constructor(...args) { super(...args); }
-                    let args: Name = "args".into();
-                    let mut f = synth(
-                        vec![Stmt::Expr(
-                            Expr::SuperCall(
-                                vec![ArrElem {
-                                    expr: Expr::Ident(args.clone(), line),
-                                    spread: true,
-                                }],
-                                line,
-                            ),
-                            line,
-                        )],
+                    synth(
+                        vec![Stmt::Expr(Expr::SuperCallForward(line), line)],
                         FnKind::DerivedCtor,
-                    );
-                    f.rest = Some(Pattern::Ident(args, line));
-                    f
+                    )
                 } else {
                     synth(Vec::new(), FnKind::ClassCtor)
                 }
