@@ -76,3 +76,14 @@ test("conversion", () => {
   eq(Object.prototype.toString.call(d), "[object Date]");
   throws(TypeError, () => Date.prototype.getTime.call({}));
 });
+
+test("ISO fractional milliseconds are exact and bare offsets work after midnight/slash dates", () => {
+  eq(new Date("2020-01-01T00:00:00.115Z").getUTCMilliseconds(), 115);
+  eq(new Date("2020-01-01T00:00:00.029Z").getUTCMilliseconds(), 29);
+  eq(new Date("2020-01-01T00:00:00.23Z").getUTCMilliseconds(), 230);
+  eq(new Date("2020-01-01T00:00:00.57Z").getUTCMilliseconds(), 570);
+  const a = Date.parse("Jan 1 2020 00:00 +0100");
+  const b = Date.parse("Jan 1 2020 00:00 GMT+0100");
+  eq(Number.isNaN(a), false);
+  eq(a, b);
+});
