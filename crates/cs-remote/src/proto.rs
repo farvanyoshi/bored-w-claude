@@ -77,6 +77,8 @@ pub(crate) enum Do {
     StopFind(bool),
     /// The result comes with this id.
     Eval(u64, String),
+    /// A login the user picked: the origin it is for, name and password.
+    FillLogin(u64, String, String, String),
     ScrollToEdge(bool),
     Hints,
     Respond(u64, DialogResponse),
@@ -246,7 +248,7 @@ wire_enum!(Do {
     8 Key(k), 9 Insert(t), 10 CaretMode(on), 11 MoveCaret { by, forward, extend },
     12 ClearSelection, 13 Zoom(z), 14 Find { query, forward, next }, 15 StopFind(c),
     16 Eval(id, code), 17 ScrollToEdge(b), 18 Hints, 19 Respond(id, r), 20 TextCells(c), 21 Seen,
-    22 SelectedText(id), 23 Close
+    22 SelectedText(id), 23 Close, 24 FillLogin(id, origin, user, password)
 });
 wire_enum!(FromPage {
     0 State { tab, url, title, failed, zoom }, 1 Events(tab, e),

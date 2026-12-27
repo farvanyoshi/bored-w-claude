@@ -2872,6 +2872,24 @@ impl Tab for NativeTab {
             .unwrap_or(0)
     }
 
+    fn fill_login(&mut self, origin: &str, user: &str, password: &str) -> u64 {
+        self.core
+            .borrow_mut()
+            .contained(|c| {
+                // by the origin the engine holds the page to, which for a
+                // sandboxed one is nobody's, whatever its address says
+                if c.page
+                    .as_ref()
+                    .is_some_and(|p| p.origin.serialized() == origin)
+                {
+                    c.eval(&cs_api::login::fill_script(origin, user, password))
+                } else {
+                    c.eval("'moved'")
+                }
+            })
+            .unwrap_or(0)
+    }
+
     fn scroll_to_edge(&mut self, bottom: bool) {
         self.core.borrow_mut().contained(|c| c.scroll_edge(bottom));
     }
