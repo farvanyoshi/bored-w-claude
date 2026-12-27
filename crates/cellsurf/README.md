@@ -129,6 +129,34 @@ comments and hidden parts stay out. It reads at most 60,000 nodes.
 - Text inside a frame or a shadow root isn't found.
 - A page's scripts can spoil their own page's reader view, and nothing else.
 
+## Scripts and pipes
+
+`--print text`, `md` or `json` loads a page without the interface, writes it
+to stdout and exits:
+
+```bash
+cellsurf --print md https://example.com > page.md
+cellsurf --print md --reader https://en.wikipedia.org/wiki/Terminal | less
+cellsurf --print json https://news.ycombinator.com | jq -r '.links[].url'
+```
+
+- `text` is what the page shows. `md` keeps headings, lists, links, pictures'
+  descriptions, code and tables with headings. `json` is `url` (after
+  redirects), `title`, `text` and `links` (`text` and `url` of each that shows).
+- `--reader` keeps only the article (see above). Without one you get the whole
+  page and a note on stderr.
+- The exit status is 1, with a message on stderr, if the page does not load.
+  A server's own error page, such as a 404, is a page like any other.
+- The page may take 30 seconds to load, and after that gets 5 to fall quiet.
+  `--wait MS` gives content that comes late more time.
+- It uses your cookies, so pages you are signed in to work; `--temp-profile`
+  leaves them out.
+- A page's alerts and questions are answered with no: nothing is downloaded.
+- It needs scripts. Text inside a frame or a shadow root isn't found, and
+  what one answer holds is cut at 4 MiB.
+- Nothing in the output can act on a terminal: control characters are taken
+  out (in `json`, written as `\u` escapes).
+
 ## Logins from a password manager
 
 Put `passwords = pass`, `bitwarden` or `1password` in `~/.cellsurf/config` and

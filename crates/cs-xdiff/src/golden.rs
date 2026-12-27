@@ -56,6 +56,8 @@ fn options() -> Options {
         probe: false,
         text: false,
         verbose: false,
+        patience: Duration::MAX,
+        scripts: Vec::new(),
     }
 }
 

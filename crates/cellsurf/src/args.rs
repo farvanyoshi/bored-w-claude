@@ -23,6 +23,10 @@ pub struct Args {
     pub dump_boxes: Option<String>,
     pub dump_text: Option<String>,
     pub dump_layout: Option<String>,
+    /// `--print`: write the page to stdout.
+    pub print: Option<Format>,
+    /// `--reader`: with `--print`, only the page's article.
+    pub reader: bool,
     pub size: (u32, u32),
     pub scale: f32,
     pub wait_ms: u64,
@@ -40,6 +44,13 @@ pub struct Args {
     /// From the config file.
     pub location: Option<(f64, f64)>,
     pub file_access: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Text,
+    Markdown,
+    Json,
 }
 
 pub const USAGE: &str = "\
@@ -70,6 +81,8 @@ usage: cellsurf [OPTIONS] [URL]
   --no-sandbox               run unconfined (only for pages you trust)
   --file-access              let pages opened from disk read the files next to them
                              (native engine; for developing one)
+  --print text|md|json       write the page to stdout and exit, for scripts
+  --reader                   with --print: only the page's article
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
   --dump-console FILE        also (or only) write its console messages, one per line
@@ -77,9 +90,9 @@ usage: cellsurf [OPTIONS] [URL]
   --dump-text FILE           also (or only) write its title, visible link count
                              and visible text
   --dump-layout FILE         write the native engine's fragment tree for URL
-  --size WxH                 viewport for --dump-png (default 1280x800)
-  --scale F                  device pixel ratio for --dump-png (default 1)
-  --wait MS                  extra settle time for --dump-png (default 500)
+  --size WxH                 viewport for --dump-png, --print (default 1280x800)
+  --scale F                  device pixel ratio for --dump-png, --print (default 1)
+  --wait MS                  extra settle time for --dump-png, --print (default 500)
   --demo                     terminal self-test (no web engine)
   -v, --verbose              print page console messages (dump mode)
   -h, --help                 show this help
@@ -109,6 +122,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         dump_boxes: None,
         dump_text: None,
         dump_layout: None,
+        print: None,
+        reader: false,
         size: (1280, 800),
         scale: 1.0,
         wait_ms: 500,
@@ -164,6 +179,15 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--dump-boxes" => a.dump_boxes = Some(val("--dump-boxes")?),
             "--dump-text" => a.dump_text = Some(val("--dump-text")?),
             "--dump-layout" => a.dump_layout = Some(val("--dump-layout")?),
+            "--print" => {
+                a.print = Some(match val("--print")?.as_str() {
+                    "text" => Format::Text,
+                    "md" | "markdown" => Format::Markdown,
+                    "json" => Format::Json,
+                    v => return Err(format!("--print expects text, md or json, not {v}")),
+                })
+            }
+            "--reader" => a.reader = true,
             "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
             "--scale" => {
                 a.scale = val("--scale")?
@@ -194,6 +218,12 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s => a.url = Some(s.to_string()),
         }
+    }
+    if a.print.is_some() && a.url.is_none() {
+        return Err("--print needs a URL".into());
+    }
+    if a.reader && a.print.is_none() {
+        return Err("--reader goes with --print (in the browser, press gr)".into());
     }
     Ok(a)
 }
