@@ -242,7 +242,7 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
 
-**Hostile pages.** On Linux the native engine runs in a process of its own
+**Hostile pages.** The native engine runs in a process of its own
 that can't open your files, connect by itself or start programs; the browser
 hands it what it may have ([`docs/SECURITY.md`](docs/SECURITY.md)). A page from
 the disk gets web files only (HTML, CSS, scripts, pictures, fonts, sound,

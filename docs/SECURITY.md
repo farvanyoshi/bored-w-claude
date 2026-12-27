@@ -43,13 +43,13 @@ terminal emulator, and a hostile certificate authority.
 - **Chromium's processes are confined** by its own sandbox, or it doesn't
   start (`cs-cef/src/sandbox.rs`, on macOS `macos.rs`). `--no-sandbox` is the
   user's call.
-- **On Linux the native engine runs in a page process that may do next to
-  nothing** (`cs-remote`): Landlock lets it open the fonts, the certificates
-  and its own cookies and storage, and a filter of system calls (seccomp)
-  keeps it from connecting, starting programs, making code and signalling
-  others. It asks cellsurf for connections, files, downloads and sound. What
-  it sends is taken for hostile: its form, its meaning, and the addresses the
-  shell would show or follow.
+- **The native engine runs in a page process that may do next to nothing**
+  (`cs-remote`): it can open the fonts, the certificates and its own cookies
+  and storage, but not connect, start programs or signal others. On Linux
+  Landlock and a filter of system calls (seccomp) see to that, on macOS the
+  system's sandbox, with a list of system calls as well. It asks cellsurf for
+  connections, files, downloads and sound. What it sends is taken for hostile:
+  its form, its meaning, and the addresses the shell would show or follow.
 - **A page from the disk gets what pages are made of**
   (`cs-remote/src/files.rs`): files with an extension of the web, and none
   that are hidden or lie in a hidden directory. Any other file is shown only
@@ -114,22 +114,21 @@ may send. `cs-remote`'s tests attack its lock-up from inside.
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. On macOS cellsurf doesn't confine itself (it would then be unable to
-   confine Chromium's processes, which may be started later), and the native
-   engine runs in its process. A page that takes the engine over there can do
-   what the user can.
-2. On Linux all native tabs share one page process, which holds the cookies
+1. All native tabs share one page process, which holds the cookies
    and storage of all sites. A page that takes it over gets those, and can
    ask for connections to the local network; the rule against that is kept
    in the page process, which alone knows who asks.
-3. Following a link may lead to a device of the local network, as in other
+2. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
-4. Of a Content Security Policy these parts have no effect: `style=`
+3. Of a Content Security Policy these parts have no effect: `style=`
    attributes, Trusted Types and reports.
-5. Certificates are not checked for having been revoked, and there is no list
+4. Certificates are not checked for having been revoked, and there is no list
    of sites that are https-only before the first visit (HSTS preload).
-6. Chromium's own network process isn't confined on Linux. Its security fixes
+5. Chromium's own network process isn't confined on Linux. Its security fixes
    come only with a new release of cellsurf.
+6. On macOS cellsurf doesn't confine itself, only the processes that run
+   pages, of both engines: it would be unable to confine Chromium's, which may
+   be started later.
 7. On Linux before 5.13 there is no Landlock: cellsurf doesn't confine itself,
    and the page process, though it can't connect or start programs, can read
    the user's files. Chromium's processes are confined there too.
