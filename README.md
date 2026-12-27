@@ -133,6 +133,10 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 | `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |
 | `?` | help, `q` / `Ctrl-Q` quit |
 
+**In scripts and pipes:** `cellsurf --print md URL` writes a page to stdout
+and exits, as `text`, `md` or `json`; add `--reader` for the article alone.
+[More](crates/cellsurf/README.md#scripts-and-pipes).
+
 The editor gets a temporary copy, and on Linux it is held to the same rule as
 cellsurf: it can write only in `~/.cellsurf`, the download folder and `/tmp`.
 So it may complain that it can't keep its history, and "save as" elsewhere

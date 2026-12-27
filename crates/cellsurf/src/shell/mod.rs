@@ -57,7 +57,7 @@ const MAX_COPY: usize = 1 << 20;
 /// through the terminal and may start a program.
 const COPY_PAUSE: Duration = Duration::from_millis(500);
 
-const READER: &str = include_str!("reader.js");
+pub(crate) const READER: &str = include_str!("reader.js");
 
 const ZOOM_STEPS: &[f32] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
