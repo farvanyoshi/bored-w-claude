@@ -124,10 +124,18 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 | `y` | copy URL (OSC 52) |
 | `c` | JavaScript console (evaluate in the page) |
 | `gr` | reader view: only the page's article; again for the whole page |
+| `e` | the page's text in `$VISUAL` or `$EDITOR` (`vi` without) |
+| `gc` | its code blocks there (the one under the pointer, or all) |
+| `Ctrl+E` | the focused text box there; what you save goes back into it |
 | `E` | open the page in the other engine |
 | `i` / `Esc` | INSERT mode (keys go to the page) / back to NORMAL |
 | `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |
 | `?` | help, `q` / `Ctrl-Q` quit |
+
+The editor gets a temporary copy, and on Linux it is held to the same rule as
+cellsurf: it can write only in `~/.cellsurf`, the download folder and `/tmp`.
+So it may complain that it can't keep its history, and "save as" elsewhere
+fails.
 
 Unbound keys (Enter, Tab, …) go to the page. Clicking a text field switches
 to INSERT mode automatically.
