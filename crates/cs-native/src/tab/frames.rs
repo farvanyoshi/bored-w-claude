@@ -10,6 +10,7 @@
 use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
+use cs_net::http::ReferrerPolicy;
 use cs_net::http::Response;
 use cs_paint::PaintOptions;
 
@@ -284,6 +285,7 @@ impl TabCore {
             if let Some(f) = from {
                 if matches!(url.scheme.as_str(), "about" | "data" | "blob") {
                     init.csp = f.csp.clone();
+                    init.origin.referrer = f.origin.referrer;
                 }
                 if about {
                     init.base = Some(f.base.clone());
@@ -295,6 +297,9 @@ impl TabCore {
             init.origin.space = r.space;
         }
         init.origin.reads_files = self.shared.opts.file_access;
+        if let Some(p) = r.and_then(|r| ReferrerPolicy::from_headers(&r.headers)) {
+            init.origin.referrer = p;
+        }
         if !init.sandbox.same_origin {
             init.origin = init.origin.into_opaque();
         }
@@ -498,6 +503,8 @@ impl TabCore {
         };
         let sandbox = Sandbox::of_frame(p.doc.attr(n, "sandbox"), p.sandbox);
         let srcdoc = p.doc.attr(n, "srcdoc").map(str::to_string);
+        let policy = p.doc.attr(n, "referrerpolicy");
+        let policy = policy.and_then(ReferrerPolicy::parse);
         let src = p.doc.attr(n, "src").unwrap_or("").trim().to_string();
         let url = match p.base.join(&src) {
             Ok(u) if !src.is_empty() => u.to_string(),
@@ -529,6 +536,10 @@ impl TabCore {
             if url.starts_with("javascript:") && c.page.is_none() {
                 let blank = Url::parse("about:blank").expect("a valid URL");
                 c.frame_took(&blank, NavKind::Replace, None, &Some(from.clone()));
+            }
+            let mut from = from;
+            if let Some(p) = policy {
+                from.origin.referrer = p;
             }
             c.start_nav(&url, None, kind, None, Some(from));
         });

@@ -379,7 +379,7 @@ wire_enum!(Permission {
 wire_enum!(DialogKind {
     0 Alert, 1 Confirm, 2 Prompt { default }, 3 BeforeUnload, 4 Permission(p),
     5 SignIn { proxy, again }, 6 Files(p), 7 Choose { items, multiple },
-    8 Value { of, value, min, max }
+    8 Value { of, value, min, max }, 9 Download
 });
 wire_enum!(DialogResponse {
     0 Accept(t), 1 SignIn { user, password }, 2 Files(f), 3 Chosen(c), 4 Cancel

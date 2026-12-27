@@ -26,6 +26,14 @@ terminal emulator, and a hostile certificate authority.
   `cs_net::download`: one cleaned file name in the download directory, a new
   file each time, no links followed. `Content-Disposition: attachment` is
   saved, not shown.
+- **A page can't save a file on its own** (native engine): a download that a
+  page or a link in it leads to is written only after the user says yes
+  (`offer_download` in `cs-native/src/tab/asking.rs`). An address that the
+  user types or picks is saved at once. The Chromium engine does not ask yet.
+- **Other sites learn who asks, and no more than the page wants:** a form or
+  other post to another site names its origin, so a server can refuse it. A
+  page's referrer policy (header, `<meta>`, `rel=noreferrer`,
+  `referrerpolicy`) is followed where it tells less than the default.
 - **Page text never reaches the terminal raw.** Everything drawn goes
   through `cs_term::text` (`safe_text`, `escape_controls`).
 - **Web pages can't open local files**, and pages from the disk can't read
@@ -79,7 +87,8 @@ terminal emulator, and a hostile certificate authority.
   sign-ins stay in memory and go only to the part of the site that asked. A
   refused certificate can't be overridden.
 - **The address tells the truth:** no user names, a long host keeps its end,
-  the host is bold. Pasted `javascript:` loses its scheme.
+  the host is bold. An address that a page asks for is shown once its page is
+  there, not while the old one still runs (native engine). Pasted `javascript:` loses its scheme.
 - **The profile is private:** `~/.cellsurf` is 0700, temporary profiles come
   from `mkdtemp`, and the history has limits (`cellsurf/src/paths.rs`,
   `shell/store.rs`).
