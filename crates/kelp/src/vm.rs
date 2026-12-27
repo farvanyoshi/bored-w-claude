@@ -425,6 +425,8 @@ pub struct Vm {
     pub join_stack: Vec<ObjRef>,
     /// How the coroutine being resumed continues (read by `YieldStar`).
     pub resume_mode: ResumeMode,
+    /// True when the last suspended yield returned an iterator result object verbatim (`yield*`).
+    pub raw_yield: bool,
     /// Compiled patterns by (source, flags).
     pub regex_cache: crate::fxhash::FxHashMap<(JsStr, JsStr), Rc<crate::regex::Regex>>,
     /// The legacy `RegExp.$1`-style statics: the last successful match.
@@ -541,6 +543,7 @@ impl Vm {
             temp_roots: Vec::new(),
             join_stack: Vec::new(),
             resume_mode: ResumeMode::Next,
+            raw_yield: false,
             regex_cache: crate::fxhash::map(),
             regexp_statics: Default::default(),
             modules: Vec::new(),
@@ -1795,6 +1798,7 @@ impl Vm {
                 }
             }
         }
+        self.raw_yield = false;
         self.native_depth += 1;
         let r = self.run();
         self.native_depth -= 1;
@@ -1810,6 +1814,19 @@ impl Vm {
                 self.finish_coroutine(e)
             }
         }
+    }
+
+    /// Resume a sync generator and return its iterator result object (passing
+    /// through `yield*` inner results verbatim).
+    pub fn resume_result(&mut self, g: ObjRef, v: Value, mode: ResumeMode) -> JsResult {
+        let r = self.resume(g, v, mode);
+        let raw = std::mem::take(&mut self.raw_yield);
+        let (v, done) = r?;
+        Ok(if raw && !done {
+            v
+        } else {
+            self.iter_result(v, done)
+        })
     }
 
     // ------------------------------------------------------------ the loop
@@ -3431,11 +3448,12 @@ impl Vm {
                     Op::YieldStar => {
                         // [rec sent] → forward `sent` to the inner iterator as
                         // next/throw/return (how we were resumed); yield its
-                        // value, or finish with it
+                        // result object verbatim, or finish with its value
+                        use crate::iter::YieldStep;
                         let sent = pop!();
                         let rec = top!().as_obj().unwrap();
                         let mode = std::mem::replace(&mut self.resume_mode, ResumeMode::Next);
-                        let (value, done) = match mode {
+                        let step = match mode {
                             ResumeMode::Next => tri!(self.iter_send(rec, sent)),
                             ResumeMode::Throw => {
                                 let tk = self.names.throw_.clone();
@@ -3443,7 +3461,7 @@ impl Vm {
                                     Some(r) => r,
                                     None => {
                                         tri!(self.iter_close(rec));
-                                        tri!(self.type_error::<(Value, bool)>(
+                                        tri!(self.type_error::<YieldStep>(
                                             "The iterator does not provide a 'throw' method"
                                         ))
                                     }
@@ -3452,26 +3470,34 @@ impl Vm {
                             ResumeMode::Return => {
                                 let rk = self.names.return_.clone();
                                 match tri!(self.iter_call_method(rec, &rk, sent.clone())) {
-                                    Some((v, false)) => (v, false),
-                                    Some((v, true)) => {
+                                    Some(YieldStep::Done(v)) => {
                                         let m = self.return_marker(v);
-                                        tri!(Err::<(Value, bool), Value>(m))
+                                        tri!(Err::<YieldStep, Value>(m))
                                     }
+                                    Some(r) => r,
                                     None => {
                                         let m = self.return_marker(sent);
-                                        tri!(Err::<(Value, bool), Value>(m))
+                                        tri!(Err::<YieldStep, Value>(m))
                                     }
                                 }
                             }
                         };
-                        if done {
-                            self.stack.pop();
-                            self.stack.push(value);
-                        } else {
-                            // re-run YieldStar on resume (the sent value is pushed then)
-                            let f = self.suspend_top(pc - 1);
-                            debug_assert!(f.stop);
-                            return Ok(value);
+                        match step {
+                            YieldStep::Done(value) => {
+                                self.stack.pop();
+                                self.stack.push(value);
+                            }
+                            YieldStep::Value(value) => {
+                                let f = self.suspend_top(pc - 1);
+                                debug_assert!(f.stop);
+                                return Ok(value);
+                            }
+                            YieldStep::Raw(result) => {
+                                self.raw_yield = true;
+                                let f = self.suspend_top(pc - 1);
+                                debug_assert!(f.stop);
+                                return Ok(result);
+                            }
                         }
                     }
                     Op::Await => {
