@@ -1689,3 +1689,20 @@ fn content_taller_than_an_aspect_ratio_is_not_aligned_within_it() {
         assert!(near(b.y, y), "{id}: {}", b.y);
     }
 }
+
+#[test]
+fn the_viewport_takes_the_overflow_of_the_root_or_body() {
+    // an app that is positioned over an empty body (YouTube)
+    let page = "<!doctype html><style>body{margin:0;overflow:hidden}</style>\
+        <body><div id=app style='position:absolute;top:0;left:0;width:100px;height:900px'></div>";
+    let (d, r) = lay(page, 800.0);
+    let body = frag(&d, &r, "app");
+    assert_eq!(body.rect.h, 900.0);
+    assert!(r.height >= 900.0, "{}", r.height);
+    // once the root has its own, the body's is the body's
+    let (_, r) = lay(
+        &page.replace("<style>", "<style>html{overflow:scroll}"),
+        800.0,
+    );
+    assert!(r.root.unwrap().children.iter().any(|c| c.clip));
+}
