@@ -84,12 +84,14 @@ opt-level = 3
 # Small instead of fast: no slower on pages that build elements, run React or
 # lay out long documents. Not for cs-video, whose decoders get 3 to 4 times
 # slower; sound takes a third longer, but is 250 times faster than it plays.
+# "z" is smaller still, for what mostly waits: not for cs-native and cs-html,
+# where it makes pages that build elements 5% slower.
 [profile.release.package.cs-media]
 opt-level = "s"
 [profile.release.package.cs-native]
 opt-level = "s"
 [profile.release.package.cs-remote]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.cs-html]
 opt-level = "s"
 [profile.release.package.cs-dom]
@@ -101,19 +103,19 @@ opt-level = "s"
 [profile.release.package.cs-layout]
 opt-level = "s"
 [profile.release.package.cs-player]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.cs-audio]
 opt-level = "s"
 [profile.release.package.cellsurf]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.cs-net]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.cs-block]
 opt-level = "s"
 [profile.release.package.rustls]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rustls-webpki]
-opt-level = "s"
+opt-level = "z"
 
 # One lint policy for every crate (`[lints] workspace = true`). CI runs
 # clippy with `-D warnings`; the lints below are style choices this

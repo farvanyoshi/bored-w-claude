@@ -1,5 +1,6 @@
 //! MP4 and QuickTime files (ISO/IEC 14496-12), whole or fragmented.
 
+use cs_mem::LeanSort;
 use std::collections::VecDeque;
 
 use super::{audio, Demuxer, Reader};
@@ -250,7 +251,7 @@ impl Mp4 {
         if self.duration_us.is_none() {
             self.duration_us = Some(scale(t, 1_000_000, units));
         }
-        self.index.sort();
+        self.index.lean_sort();
         Ok(())
     }
 

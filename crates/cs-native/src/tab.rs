@@ -15,6 +15,7 @@ pub(crate) use asking::Asking;
 pub use scripting::in_js_task;
 pub(crate) use scripting::only_js_here;
 
+use cs_mem::LeanSort;
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -2490,7 +2491,7 @@ impl TabCore {
         let mut text = FindText::default();
         text.collect(root, false, &q, &mut out);
         text.search(&q, &mut out);
-        out.sort_by(|a, b| {
+        out.lean_sort_by(|a, b| {
             (a[0].y, a[0].x)
                 .partial_cmp(&(b[0].y, b[0].x))
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -2547,7 +2548,7 @@ impl TabCore {
 
     pub fn hints(&mut self) {
         let mut out = self.hint_targets();
-        out.sort_by_key(|h| (h.rect.y, h.rect.x));
+        out.lean_sort_by_key(|h| (h.rect.y, h.rect.x));
         self.events.push(TabEvent::HintTargets(out));
     }
 

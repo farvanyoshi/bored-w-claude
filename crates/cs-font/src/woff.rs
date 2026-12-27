@@ -1,6 +1,7 @@
 //! WOFF 1 and WOFF 2 containers: unpacked into a plain TrueType/OpenType
 //! file for [`crate::ttf`]. Glyph programs (hints) are left out.
 
+use cs_mem::LeanSort;
 use std::ops::Range;
 
 use cs_codec::{brotli, zlib};
@@ -185,7 +186,7 @@ fn woff2(data: &[u8]) -> Option<Vec<u8>> {
         };
         out.push((e.tag, t));
     }
-    out.sort_by_key(|t| t.0);
+    out.lean_sort_by_key(|t| t.0);
     Some(build(flavor, &out))
 }
 

@@ -11,6 +11,7 @@ use crate::ttf::Font;
 use crate::ucd;
 use crate::unicode::{self, look_up};
 use crate::universal::Universal;
+use cs_mem::LeanSort;
 
 /// How the syllables of a script are shaped.
 pub(crate) trait Shaper: Send + Sync {
@@ -205,7 +206,7 @@ pub(crate) fn sort_by_place<T: Copy>(items: &mut [T], key: impl Fn(&T) -> u8) ->
     let mut order: Vec<usize> = (items.iter().enumerate())
         .map(|(i, t)| (key(t) as usize) << 24 | i)
         .collect();
-    order.sort();
+    order.lean_sort();
     let old = items.to_vec();
     for (to, from) in items.iter_mut().zip(&mut order) {
         *from &= 0xFF_FFFF;

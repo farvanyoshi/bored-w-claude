@@ -40,6 +40,7 @@ pub use web::{WebFace, WebState};
 
 pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis, GLYPH_CACHE_BYTES, MAX_GLYPH_PIXELS};
 
+use cs_mem::LeanSort;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -114,7 +115,7 @@ impl ShapedRun {
         }
         let g = &mut self.glyphs;
         let mut order: Vec<usize> = (0..g.len()).collect();
-        order.sort_by(|&a, &b| g[a].x.total_cmp(&g[b].x));
+        order.lean_sort_by(|&a, &b| g[a].x.total_cmp(&g[b].x));
         let mut add = 0.0;
         for (k, &i) in order.iter().enumerate() {
             g[i].x += add;

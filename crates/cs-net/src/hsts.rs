@@ -3,6 +3,7 @@
 //! whoever runs the network could answer the first `http:` request to a
 //! bank in its place.
 
+use cs_mem::LeanSort;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
@@ -184,7 +185,7 @@ impl Hsts {
             .iter()
             .map(|(h, r)| format!("{}\t{}\t{h}\n", r.until, u8::from(r.subdomains)))
             .collect();
-        lines.sort();
+        lines.lean_sort();
         write_private(
             path,
             format!("{FILE_HEADER}\n{}", lines.concat()).as_bytes(),

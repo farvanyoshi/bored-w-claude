@@ -5,6 +5,9 @@
 //! page is safe, and a page over the limit is ended by a panic carrying
 //! [`OOM`], which the tab's panic containment turns into a failure page.
 
+mod sort;
+pub use sort::LeanSort;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
