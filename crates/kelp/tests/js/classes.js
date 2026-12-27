@@ -333,3 +333,14 @@ test("class static blocks have isolated var scopes", () => {
   eq(C.b, 2);
   eq(seen, "undefined");
 });
+
+test("class static block still rejects duplicate let/var declarations", () => {
+  for (const bad of [
+    "class C { static { let x = 1; var x = 2; } }",
+    "class C { static { let x = 1; let x = 2; } }",
+  ]) {
+    let ok = false;
+    try { eval(bad); } catch (e) { ok = e instanceof SyntaxError; }
+    eq(ok, true, bad);
+  }
+});

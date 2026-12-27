@@ -1522,7 +1522,7 @@ impl Parser {
                         };
                         let b = self.block()?;
                         self.ctx = save_ctx;
-                        static_groups.push(b.body);
+                        static_groups.push(vec![Stmt::Block(b)]);
                         last_was_field = false;
                         continue;
                     }
