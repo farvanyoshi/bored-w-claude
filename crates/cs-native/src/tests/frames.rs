@@ -1001,3 +1001,42 @@ fn a_script_cannot_act_on_the_document_that_replaced_its_own() {
     );
     assert_eq!(h.js("frames[0].location.href"), "about:k");
 }
+
+/// What the user does in a frame goes on after its script has run, with an
+/// element that must still be there.
+#[test]
+fn input_goes_on_in_a_frame_that_is_leaving() {
+    let away = "window.open('about:k', '_self')";
+    let cases = [
+        ("onmousedown", away, "about:k"),
+        ("onmouseup", away, "about:k"),
+        ("onfocusin", away, "about:k"),
+        ("onbeforeinput", away, "about:k"),
+        ("onfocusout", away, "about:k"),
+        // the form is sent after this, and the newest address wins
+        ("onformdata", away, "about:x?t="),
+    ];
+    for (event, script, expected) in cases {
+        let page = format!(
+            r#"<!doctype html><style>*{{margin:0}}iframe{{border:0}}</style><iframe width=300 height=200 srcdoc="<style>*{{margin:0;padding:0}}input,button{{display:block;width:200px;height:20px;border:0}}</style>{filler}<form action='about:x' {event}=&quot;{script}&quot;><input id=t name=t><button>go</button></form>"></iframe>"#,
+            filler = "<b><i></i></b>".repeat(20),
+        );
+        let mut h = H::open(&[("index.html", page.leak())]);
+        h.wait("the frame", |h| h.core.borrow().is_settled());
+        h.press(20.0, 10.0);
+        h.key(Key::Char('a'));
+        h.press(20.0, 30.0);
+        h.press(20.0, 10.0);
+        h.key(Key::Enter);
+        h.wait("the frame to settle", |h| h.core.borrow().is_settled());
+        assert!(
+            !h.console()
+                .iter()
+                .any(|m| m.contains("engine failed") || m.contains("out of bounds")),
+            "{event}: {:?}",
+            h.console()
+        );
+        let at = h.js("frames[0].location.href");
+        assert!(at.starts_with(expected), "{event}: {at}");
+    }
+}

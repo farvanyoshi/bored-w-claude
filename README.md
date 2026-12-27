@@ -193,9 +193,9 @@ usual browser rules apply:
   allows it (CORS, including the preflight check for unusual requests);
 - cookies go to other sites only when the script asks
   (`credentials: 'include'`) and that site agrees;
-- an https page can't fetch plain http, a web page nothing on the local
-  network or this computer, and a `file:` page no other file (with
-  `--file-access` those in its own folder);
+- an https page can't fetch plain http, a page from the internet nothing
+  on the local network or this computer, and a `file:` page no other file
+  (with `--file-access` those in its own folder);
 - the site's Content-Security-Policy holds;
 - when a request is refused, the reason is in the console (`c`), and the
   script just sees `TypeError: Failed to fetch`.

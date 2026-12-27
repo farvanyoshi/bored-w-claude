@@ -657,6 +657,8 @@ impl TabCore {
         if let (Some(p), Some(e)) = (&self.page, self.history.get_mut(self.index)) {
             e.scroll_y = p.scroll_y;
         }
+        // (the newest address wins)
+        self.frames.leaving = None;
         if self.is_framed() && self.frame_took(&u, kind, restore, &from) {
             return;
         }
@@ -1031,6 +1033,7 @@ impl TabCore {
             t.history_len = self.history.len();
         }
         self.read_mail();
+        self.leave();
         let mut warnings = Vec::new();
         for r in self.fetcher.take_results() {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
@@ -2669,6 +2672,7 @@ impl TabCore {
     /// Loaded, rendered and idle (for headless dumps).
     pub fn is_settled(&self) -> bool {
         self.nav.is_none()
+            && self.frames.leaving.is_none()
             && self.kids_settled()
             && self
                 .page
