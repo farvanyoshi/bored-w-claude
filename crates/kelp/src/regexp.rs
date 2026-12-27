@@ -1068,6 +1068,23 @@ fn symbol_replace(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Str(out.finish()))
 }
 
+fn match_pristine(vm: &Vm, o: ObjRef) -> bool {
+    let mk = PropKey::Sym(vm.sym.match_.clone());
+    if vm.heap.get(o).props.contains(&mk) {
+        return false;
+    }
+    let Some(Slot::Data(Value::Obj(f))) = vm
+        .heap
+        .get(vm.realm.regexp_proto)
+        .props
+        .get(&mk)
+        .map(|p| &p.slot)
+    else {
+        return false;
+    };
+    matches!(&vm.heap.get(*f).kind, Kind::Native(n) if std::ptr::fn_addr_eq(n.f, symbol_match as NativeFn))
+}
+
 fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
     this_object(vm, &c.this, "[Symbol.split]")?;
     let rx = c.this.clone();
@@ -1076,12 +1093,20 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
     let ctor = species_ctor(vm, &rx, rc)?;
     let flags = flags_of(vm, &rx)?;
     let unicode = flags.contains('u') || flags.contains('v');
-    let new_flags = if flags.contains('y') {
-        flags.clone()
+    let direct = matches!(ctor, Value::Obj(o) if o == rc)
+        && is_pristine(vm, &rx)
+        && flags_pristine(vm, &rx)
+        && match_pristine(vm, rx.as_obj().unwrap());
+    let splitter = if direct {
+        rx.clone()
     } else {
-        format!("{flags}y")
+        let new_flags = if flags.contains('y') {
+            flags.clone()
+        } else {
+            format!("{flags}y")
+        };
+        vm.construct(&ctor, &[rx.clone(), Value::str(&new_flags)], None)?
     };
-    let splitter = vm.construct(&ctor, &[rx.clone(), Value::str(&new_flags)], None)?;
     let lim = if c.arg(1).is_undefined() {
         u32::MAX
     } else {
@@ -1094,10 +1119,32 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
         return finish(vm, out);
     }
     let size = s.len();
-    let pristine = is_pristine(vm, &splitter);
+    let pristine = direct || is_pristine(vm, &splitter);
     if size == 0 {
-        let z = regexp_exec(vm, &splitter, &s)?;
-        if matches!(z, Value::Null) {
+        let z = if direct {
+            let o = rx.as_obj().unwrap();
+            let re = matcher(vm, o);
+            let caps = match re.exec(s.units(), 0) {
+                Ok(c) => c,
+                Err(_) => {
+                    return vm.throw(
+                        ErrKind::Range,
+                        "Maximum regular expression backtracking exceeded",
+                    )
+                }
+            };
+            if let Some(c) = caps {
+                if legacy_enabled(vm, o) {
+                    record_match(vm, &s, &c);
+                }
+                false
+            } else {
+                true
+            }
+        } else {
+            matches!(regexp_exec(vm, &splitter, &s)?, Value::Null)
+        };
+        if z {
             out.push(Value::Str(s));
         }
         return finish(vm, out);
@@ -1107,15 +1154,21 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
     if pristine {
         // Searching forward finds the same split points as trying a sticky
         // match at every position, without the per-position attempts.
-        let (src, fl) = match &vm.heap.get(splitter.as_obj().unwrap()).kind {
-            Kind::RegExp(x) => (x.source.clone(), x.flags.to_rust().replace('y', "")),
+        let o = splitter.as_obj().unwrap();
+        let re = match &vm.heap.get(o).kind {
+            Kind::RegExp(x) if !x.re.flags.sticky => x.re.clone(),
+            Kind::RegExp(x) => {
+                let (src, fl) = (x.source.clone(), x.flags.to_rust().replace('y', ""));
+                compile(vm, &src, &JsStr::new(&fl))?
+            }
             _ => unreachable!(),
         };
-        let re = compile(vm, &src, &JsStr::new(&fl))?;
+        let legacy = legacy_enabled(vm, o);
         let u = s.units();
+        let mut sc = crate::regex::Scratch::default();
         while q < size {
-            let caps = match re.exec(u, q) {
-                Ok(c) => c,
+            let matched = match re.exec_into(u, q, &mut sc) {
+                Ok(m) => m,
                 Err(_) => {
                     return vm.throw(
                         ErrKind::Range,
@@ -1123,12 +1176,15 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
                     )
                 }
             };
-            let Some(caps) = caps else { break };
-            let (ms, e) = caps[0].unwrap();
+            if !matched {
+                break;
+            }
+            let (ms, e) = sc.cap(0).unwrap();
             if ms >= size {
                 break;
             }
-            if legacy_enabled(vm, splitter.as_obj().unwrap()) {
+            if legacy {
+                let caps = sc.caps(re.ncaps);
                 record_match(vm, &s, &caps);
             }
             let e = e.min(size);
@@ -1141,8 +1197,8 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
                 return finish(vm, out);
             }
             p = e;
-            for cv in &caps[1..] {
-                out.push(cap_value(&s, *cv));
+            for i in 1..re.ncaps {
+                out.push(cap_value(&s, sc.cap(i)));
                 if out.len() as u32 == lim {
                     return finish(vm, out);
                 }
@@ -1154,30 +1210,18 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
     }
     while q < size {
         set_last_index(vm, &splitter, q)?;
-        // (end of match, captures) or None
-        let z: Option<(usize, Vec<Value>)> = if pristine {
-            let o = splitter.as_obj().unwrap();
-            match builtin_match(vm, o, &s)? {
-                None => None,
-                Some(caps) => {
-                    let e = caps[0].unwrap().1;
-                    Some((e, caps[1..].iter().map(|c| cap_value(&s, *c)).collect()))
-                }
-            }
+        let z = regexp_exec(vm, &splitter, &s)?;
+        let z: Option<(usize, Vec<Value>)> = if matches!(z, Value::Null) {
+            None
         } else {
-            let z = regexp_exec(vm, &splitter, &s)?;
-            if matches!(z, Value::Null) {
-                None
-            } else {
-                let e = get_last_index(vm, &splitter)?;
-                let n = vm.length_of(&z)?;
-                let mut caps = Vec::new();
-                for i in 1..n.max(1) {
-                    vm.tick()?;
-                    caps.push(vm.get_elem(&z, &Value::Num(i as f64))?);
-                }
-                Some(((e as usize).min(size), caps))
+            let e = get_last_index(vm, &splitter)?;
+            let n = vm.length_of(&z)?;
+            let mut caps = Vec::new();
+            for i in 1..n.max(1) {
+                vm.tick()?;
+                caps.push(vm.get_elem(&z, &Value::Num(i as f64))?);
             }
+            Some(((e as usize).min(size), caps))
         };
         match z {
             None => q = advance(s.units(), q, unicode),
