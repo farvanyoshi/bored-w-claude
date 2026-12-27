@@ -1,6 +1,6 @@
-# cs-mem: the memory budget
+# cs-mem: the memory budget, and small sorting
 
-A single file, `src/lib.rs` (finding F9 in `VERIFICATION.md`).
+`src/lib.rs` (finding F9 in `VERIFICATION.md`).
 
 Rust ends the process when an allocation fails, and nothing can catch
 that. So the native engine stops a page *before* memory runs out:
@@ -23,5 +23,10 @@ Without `Counting` installed (library users, most tests) the count stays
 at zero and nothing is ever over budget. Tests install it and set a
 per-thread limit with [`set_thread_limit`], so parallel tests don't see
 each other.
+
+`src/sort.rs` has nothing to do with that: [`LeanSort`] sorts like the
+standard library, but with one copy of the code in the program instead of
+about 6 KiB for each type and closure. Use it where a list is short or
+rarely sorted. The matched rules of an element (`cs-css`) keep the fast one.
 
 `cargo test -p cs-mem`

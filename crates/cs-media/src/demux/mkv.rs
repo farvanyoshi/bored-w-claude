@@ -1,5 +1,6 @@
 //! Matroska and WebM (RFC 9559).
 
+use cs_mem::LeanSort;
 use std::collections::VecDeque;
 
 use super::{audio, Demuxer, Reader};
@@ -267,7 +268,7 @@ impl Mkv {
                 Ok(())
             })
         })?;
-        cues.sort();
+        cues.lean_sort();
         self.cues = cues;
         Ok(())
     }

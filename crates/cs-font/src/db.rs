@@ -3,6 +3,7 @@
 //! generic families) to faces, finds fallback faces for missing
 //! characters, and caches parsed fonts and rasterized glyphs.
 
+use cs_mem::LeanSort;
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -462,7 +463,7 @@ impl FontDb {
             walk(d, 0, &mut files);
         }
         files.retain(|f| keep(f));
-        files.sort();
+        files.lean_sort();
         files.dedup();
         let mut faces = Vec::new();
         for f in &files {
@@ -680,7 +681,7 @@ impl FontDb {
         }
         let mut order: Vec<usize> = (0..self.faces.len()).collect();
         // prefer regular-weight upright faces of common families
-        order.sort_by_key(|&i| {
+        order.lean_sort_by_key(|&i| {
             let f = &self.faces[i];
             let fam = f.family.to_lowercase();
             let pref = if fam.starts_with("dejavu sans") {

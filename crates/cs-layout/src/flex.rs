@@ -5,6 +5,7 @@
 
 use cs_css::style::{Align, FlexDirection, FlexWrap, Justify, Overflow};
 use cs_css::{ComputedStyle, LpAuto};
+use cs_mem::LeanSort;
 
 use crate::block::{
     self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, spec_height,
@@ -209,7 +210,7 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
             kids.push(c);
         }
     }
-    kids.sort_by_key(|c| c.style.order);
+    kids.lean_sort_by_key(|c| c.style.order);
     let row = matches!(
         s.flex_direction,
         FlexDirection::Row | FlexDirection::RowReverse

@@ -5,6 +5,7 @@
 //! [`Page::sync_resources`] picks up stylesheets and images that parsing
 //! or scripts add later.
 
+use cs_mem::LeanSort;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -567,7 +568,7 @@ fn picture_source(doc: &Document, img: NodeId, dpr: f32) -> Option<(String, f32)
             }
         }
         if !dens.is_empty() {
-            dens.sort_by(|a, b| a.1.total_cmp(&b.1));
+            dens.lean_sort_by(|a, b| a.1.total_cmp(&b.1));
             return dens
                 .iter()
                 .find(|c| c.1 >= dpr - 0.01)
@@ -575,7 +576,7 @@ fn picture_source(doc: &Document, img: NodeId, dpr: f32) -> Option<(String, f32)
                 .cloned();
         }
         if !widths.is_empty() {
-            widths.sort_by(|a, b| a.1.total_cmp(&b.1));
+            widths.lean_sort_by(|a, b| a.1.total_cmp(&b.1));
             let want = 640.0 * dpr;
             let w = widths.iter().find(|c| c.1 >= want).or(widths.last())?;
             return Some((w.0.clone(), 1.0));
@@ -648,7 +649,7 @@ fn pick_src(doc: &Document, n: NodeId, dpr: f32) -> Option<(String, f32)> {
                 cands.push((s.to_string(), 1.0));
             }
         }
-        cands.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        cands.lean_sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
         if let Some(c) = cands.iter().find(|c| c.1 >= dpr - 0.01).or(cands.last()) {
             return Some(c.clone());
         }
@@ -1866,7 +1867,7 @@ impl Page {
                 )
             })
             .collect();
-        top.sort();
+        top.lean_sort();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for (_, i) in top {

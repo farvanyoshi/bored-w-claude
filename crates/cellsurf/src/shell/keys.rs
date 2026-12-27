@@ -2,6 +2,7 @@
 //! the ones below, and the user's own from config lines such as
 //! `key gn = next-tab`.
 
+use cs_mem::LeanSort;
 use std::fmt::Write;
 
 use cs_api::{Key, KeyInput, Modifiers};
@@ -176,7 +177,7 @@ impl Keys {
         let mut wrong = Vec::new();
         let mut own: Vec<Binding> = Vec::new();
         let mut lines: Vec<_> = config.values.iter().collect();
-        lines.sort(); // (for the same complaint each time)
+        lines.lean_sort(); // (for the same complaint each time)
         for (key, command) in lines {
             let Some(text) = key.strip_prefix(PREFIX) else {
                 continue;

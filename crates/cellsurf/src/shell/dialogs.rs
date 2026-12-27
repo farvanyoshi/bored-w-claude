@@ -11,6 +11,7 @@
 //! * A permission is granted only by moving to that line (or clicking it):
 //!   Enter alone refuses.
 
+use cs_mem::LeanSort;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -647,7 +648,7 @@ impl Picker {
                 .filter(|e| e.1 || self.pick != Pick::Folder)
                 .collect();
             self.entries
-                .sort_by_key(|(n, d)| (!d, n.to_lowercase(), n.clone()));
+                .lean_sort_by_key(|(n, d)| (!d, n.to_lowercase(), n.clone()));
             self.read = Some(self.dir.clone());
         }
         let name = name.to_lowercase();

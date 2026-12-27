@@ -8,6 +8,7 @@ use crate::{lock, seconds, us, Us};
 use cs_media::demux::{self, Demuxer};
 use cs_media::segments::{Part, Segments};
 use cs_media::{Error, Kind, Memory, Packet, Result, Track};
+use cs_mem::LeanSort;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -712,7 +713,7 @@ impl Demuxer for Reading {
         self.link.wait(|s| {
             // the track that is furthest behind
             let mut order: Vec<usize> = (0..places.len()).collect();
-            order.sort_by_key(|&i| cursors[i].at);
+            order.lean_sort_by_key(|&i| cursors[i].at);
             for i in order {
                 let (id, n) = places[i];
                 let b = s.buffers.iter().find(|b| b.id == id);

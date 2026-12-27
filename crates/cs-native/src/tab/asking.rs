@@ -6,6 +6,7 @@
 //!
 //! [`Tab::respond_dialog`]: cs_api::Tab::respond_dialog
 
+use cs_mem::LeanSort;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -402,7 +403,7 @@ fn list_folder(dir: &Path, name: &str, out: &mut Vec<(PathBuf, String)>) -> Resu
     let mut entries = host()
         .list(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.lean_sort_by(|a, b| a.name.cmp(&b.name));
     for e in entries {
         let inner = format!("{name}/{}", e.name);
         if out.len() > MAX_FILES {

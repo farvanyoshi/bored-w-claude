@@ -4,6 +4,7 @@
 //! session cookies are never written. Saving merges this jar's changes into
 //! the file under a lock, so several browsers can share it.
 
+use cs_mem::LeanSort;
 use std::collections::HashSet;
 use std::fs::TryLockError;
 use std::io::{self, Read, Write};
@@ -615,7 +616,7 @@ impl CookieJar {
         if matching.is_empty() {
             return None;
         }
-        matching.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        matching.lean_sort_by(|a, b| b.path.len().cmp(&a.path.len()));
         Some(
             matching
                 .iter()

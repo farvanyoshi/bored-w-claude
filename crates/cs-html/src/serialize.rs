@@ -1,6 +1,7 @@
 //! HTML serialization (`innerHTML` / `outerHTML`) and a debug tree dump.
 
 use cs_dom::{Document, NodeData, NodeId};
+use cs_mem::LeanSort;
 
 const VOID: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
@@ -122,7 +123,7 @@ pub fn dump(doc: &Document, root: NodeId) -> String {
             NodeData::Element(e) => {
                 out.push_str(&format!("| {pad}<{}>\n", e.name));
                 let mut attrs = e.attrs.clone();
-                attrs.sort_by(|a, b| a.name.cmp(&b.name));
+                attrs.lean_sort_by(|a, b| a.name.cmp(&b.name));
                 for a in attrs {
                     out.push_str(&format!("| {pad}  {}=\"{}\"\n", a.name, a.value));
                 }

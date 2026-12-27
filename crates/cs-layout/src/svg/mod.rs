@@ -42,6 +42,7 @@ pub mod stroke;
 pub mod text;
 pub mod transform;
 
+use cs_mem::LeanSort;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -246,7 +247,7 @@ pub(crate) fn sort_layers(mut layers: Vec<SvgLayer>) -> Vec<SvgLayer> {
     // stable: of two layers over the same items, the one pushed later
     // (the outer one, pushed when its element ends) comes first
     layers.reverse();
-    layers.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    layers.lean_sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     layers
 }
 

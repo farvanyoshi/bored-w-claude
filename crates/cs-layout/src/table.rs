@@ -3,6 +3,7 @@
 //! border-spacing, row heights, cell vertical alignment (incl. baseline),
 //! captions, and a simple collapsed-border model.
 
+use cs_mem::LeanSort;
 use std::sync::Arc;
 
 use cs_css::style::{BorderStyle, Display, Position, VerticalAlign};
@@ -218,7 +219,7 @@ fn columns<'a>(ctx: &Ctx<'a>, g: &Grid<'a>, hs: f32) -> Vec<Col> {
             col.pct = Some(col.pct.map_or(p, |q: f32| q.max(p)));
         }
     }
-    multi.sort_by_key(|c| c.colspan);
+    multi.lean_sort_by_key(|c| c.colspan);
     for c in multi {
         let (mn, mx, _) = cell_sizes(ctx, c.b);
         let span = c.col..(c.col + c.colspan).min(g.ncols);

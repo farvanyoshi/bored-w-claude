@@ -5,6 +5,7 @@ use super::mdct::Imdct;
 use super::{remix, Decoder};
 use crate::util::{BitsLsb, Bytes};
 use crate::{Error, Result};
+use cs_mem::LeanSort;
 
 const BAD: Error = Error::Invalid("Vorbis headers");
 /// Most scalars all codebooks may expand to.
@@ -289,7 +290,7 @@ impl Floor {
             return Err(BAD);
         }
         let mut order: Vec<usize> = (0..xs.len()).collect();
-        order.sort_by_key(|&i| xs[i]);
+        order.lean_sort_by_key(|&i| xs[i]);
         if order.windows(2).any(|w| xs[w[0]] == xs[w[1]]) {
             return Err(BAD);
         }

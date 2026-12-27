@@ -12,6 +12,7 @@
 //! the lines that move to the next column, and a multi-column box inside
 //! another one is not itself cut.
 
+use cs_mem::LeanSort;
 use std::sync::Arc;
 
 use cs_css::columns::ColumnStyle;
@@ -116,7 +117,7 @@ impl Strip {
         s.collect(kids, lines, 0.0, Some(0.0), true, cw);
         let by_start = |a: &(f32, f32), b: &(f32, f32)| a.0.total_cmp(&b.0);
         s.hard.retain(|h| h.1 - h.0 > EPS);
-        s.hard.sort_by(by_start);
+        s.hard.lean_sort_by(by_start);
         // overlapping ones act as one
         let mut merged: Vec<(f32, f32)> = Vec::with_capacity(s.hard.len());
         for h in std::mem::take(&mut s.hard) {
@@ -126,7 +127,7 @@ impl Strip {
             }
         }
         s.hard = merged;
-        s.soft.sort_by(by_start);
+        s.soft.lean_sort_by(by_start);
         let mut end = f32::NEG_INFINITY;
         s.soft_end = s
             .soft
@@ -136,14 +137,14 @@ impl Strip {
                 end
             })
             .collect();
-        s.widows.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        s.ends.sort_by(f32::total_cmp);
-        s.gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        s.widows.lean_sort_by(|a, b| a[0].total_cmp(&b[0]));
+        s.ends.lean_sort_by(f32::total_cmp);
+        s.gaps.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
         s.gaps_by_end.clone_from(&s.gaps);
-        s.gaps_by_end.sort_by(|a, b| a.1.total_cmp(&b.1));
-        s.forced.sort_by(by_start);
+        s.gaps_by_end.lean_sort_by(|a, b| a.1.total_cmp(&b.1));
+        s.forced.lean_sort_by(by_start);
         s.forced.dedup_by(|a, b| (a.0 - b.0).abs() < EPS);
-        s.spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        s.spans.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
         s
     }
 
@@ -244,7 +245,7 @@ impl Strip {
                 cw,
             );
         }
-        sib.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sib.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut end = f32::INFINITY;
         for (t, b, k) in sib {
             if t > end + EPS {

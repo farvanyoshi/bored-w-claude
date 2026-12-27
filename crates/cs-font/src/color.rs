@@ -4,6 +4,7 @@
 //! Pixels have five premultiplied channels: red, green, blue, alpha, and
 //! "ink", how much of the text's own colour is in the pixel.
 
+use cs_mem::LeanSort;
 use std::borrow::Cow;
 
 use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
@@ -677,7 +678,7 @@ impl Painter<'_> {
             let c = self.color(u16_at(t, s + 2)?, f2dot14(t, s + 4)?);
             stops.push((f2dot14(t, s)?, c));
         }
-        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        stops.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
         let (Some(first), Some(last)) = (stops.first().copied(), stops.last().copied()) else {
             return Some(());
         };
