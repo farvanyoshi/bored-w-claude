@@ -24,6 +24,7 @@
     createDataProperty,
     arraySpeciesCreate,
     mergeSort,
+    fromLike,
     taValidate,
     taSpeciesCreate,
     taCreateSameType,
@@ -121,41 +122,6 @@
   }
 
   install(Array_.prototype, {
-    forEach(callbackfn, thisArg = undefined) {
-      const O = toObject(this);
-      const len = toLength(O);
-      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
-      for (let k = 0; k < len; k++) {
-        if (k in O) call(callbackfn, thisArg, O[k], k, O);
-      }
-    },
-
-    map(callbackfn, thisArg = undefined) {
-      const O = toObject(this);
-      const len = toLength(O);
-      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
-      const A = arraySpeciesCreate(O, len);
-      for (let k = 0; k < len; k++) {
-        if (k in O) createDataProperty(A, k, call(callbackfn, thisArg, O[k], k, O));
-      }
-      return A;
-    },
-
-    filter(callbackfn, thisArg = undefined) {
-      const O = toObject(this);
-      const len = toLength(O);
-      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
-      const A = arraySpeciesCreate(O, 0);
-      let to = 0;
-      for (let k = 0; k < len; k++) {
-        if (k in O) {
-          const v = O[k];
-          if (call(callbackfn, thisArg, v, k, O)) createDataProperty(A, to++, v);
-        }
-      }
-      return A;
-    },
-
     some(callbackfn, thisArg = undefined) {
       const O = toObject(this);
       const len = toLength(O);
@@ -320,15 +286,7 @@
           k++;
         }
       }
-      const arrayLike = toObject(items);
-      const len = toLength(arrayLike);
-      const A = isConstructor(C) ? new C(len) : new Array_(len);
-      for (let k = 0; k < len; k++) {
-        const v = arrayLike[k];
-        createDataProperty(A, k, mapping ? call(mapfn, thisArg, v, k) : v);
-      }
-      A.length = len;
-      return A;
+      return fromLike(C, items, mapfn, thisArg);
     },
   });
 
