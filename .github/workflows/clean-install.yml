@@ -67,6 +67,8 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo build --release
       - run: tools/clean-check.sh target/release/cellsurf
+      - name: The page process is locked up
+        run: cargo test --release -p cs-remote
       - name: End-to-end tests, the Chromium ones included
         timeout-minutes: 12
         run: |

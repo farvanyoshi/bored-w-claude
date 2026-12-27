@@ -97,10 +97,10 @@ In words:
 | `cs-paint` | Paints fragment trees in CSS painting order (stacking contexts, floats, positioned layers) with `cs-gfx`; SVG files used as images (`SvgImage`: parsed with `cs-html`'s XML parser, rendered at the size they are drawn at). |
 | `cs-font` | TrueType parser and anti-aliased glyph rasterizer. |
 | `cs-gfx` | 2D drawing primitives (blending, clipping, scaling, anti-aliased polygon fill with shaders and clip masks). |
-| `cs-remote` | Linux: `Engine`/`Tab` over messages to a second cellsurf, in which `cs-native` runs with no rights of its own; see below. |
+| `cs-remote` | `Engine`/`Tab` over messages to a second cellsurf, in which `cs-native` runs with no rights of its own; see below. |
 | `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads (SVG images parsed and styled on the main thread), incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
 
-## The page process (Linux)
+## The page process
 
 With the native engine, cellsurf starts itself a second time
 (`cellsurf --page-process`). That process locks itself up and then runs
@@ -116,7 +116,7 @@ With the native engine, cellsurf starts itself a second time
 - **If it dies,** every native tab says so, and loading a page starts a new
   one.
 
-macOS runs the engine in the first process, over the same traits.
+Landlock and seccomp lock it up on Linux, the system's sandbox on macOS.
 [`crates/cs-remote/README.md`](crates/cs-remote/README.md) has the details.
 
 ## ES modules in kelp
