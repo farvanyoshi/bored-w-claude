@@ -27,7 +27,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/css_anim.rs`, `src/js/motion.rs`, `src/js/animate.js` | CSS animations, transitions and `element.animate()`: timing, events and frame pacing; only elements in view ask for frames, and `animate.js` is compiled when a page first uses it. `getAnimations()` lists only `animate()` ones |
-| `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
+| `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress; while the parser waits for a script, `load_ahead` asks for the scripts and sheets after it), cascade → layout → paint, `script_kind` |
 | `src/stale.rs`, `src/geometry.rs` | which elements to lay out again after a change; where each element's fragments are, for scripts |
 | `src/js/mod.rs` | `Js`: the VM per document, `HostState` (what natives can reach), `Env` (tab facts), `Action` (effects outside the page), task budget, event hooks into dom.js |
 | `build.rs` | packs the scripts of `src/js` into the program: without comment lines, compressed |

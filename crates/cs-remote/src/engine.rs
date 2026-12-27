@@ -586,7 +586,6 @@ impl RemoteEngine {
     ) -> Result<Box<dyn Tab>, String> {
         let tab = self.new_tab(url, viewport, private);
         let mut core = self.0.borrow_mut();
-        core.files.visit(url, false);
         core.open(&tab.view, url)?;
         Ok(Box::new(tab))
     }
@@ -642,6 +641,10 @@ impl Engine for RemoteEngine {
 
     fn chosen(&mut self, url: &str) {
         self.0.borrow().files.visit(url, true);
+    }
+
+    fn restored(&mut self, url: &str) {
+        self.0.borrow().files.visit(url, false);
     }
 
     fn set_ask(&mut self, ask: Ask) {
@@ -752,7 +755,6 @@ impl Tab for RemoteTab {
     }
 
     fn navigate(&mut self, url: &str) {
-        self.core.borrow().files.visit(url, false);
         if !self.reopen(url) {
             self.tell(Do::Navigate(url.into()));
         }
@@ -855,6 +857,13 @@ impl Tab for RemoteTab {
     fn eval_js(&mut self, code: &str) -> u64 {
         let id = self.id();
         self.tell(Do::Eval(id, code.into()));
+        id
+    }
+
+    fn fill_login(&mut self, origin: &str, user: &str, password: &str) -> u64 {
+        let id = self.id();
+        let (origin, user, password) = (origin.into(), user.into(), password.into());
+        self.tell(Do::FillLogin(id, origin, user, password));
         id
     }
 

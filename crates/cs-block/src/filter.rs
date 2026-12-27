@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 /// What a request is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Script,
     Style,

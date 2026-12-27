@@ -19,6 +19,7 @@ pub mod cert;
 pub mod frame;
 pub mod geom;
 pub mod input;
+pub mod login;
 pub mod permission;
 pub mod text;
 
@@ -116,6 +117,8 @@ pub enum DialogKind {
         default: String,
     },
     BeforeUnload,
+    /// May the file that a page asked for be saved? `message` says which.
+    Download,
     /// May the site use these?
     Permission(Vec<Permission>),
     /// A user name and password for the server or proxy named in
@@ -390,6 +393,14 @@ pub trait Tab {
     fn request_hints(&mut self);
     fn respond_dialog(&mut self, id: u64, response: DialogResponse);
 
+    /// Fill in a login that the user picked for `origin`, in the tab's own
+    /// document (not in frames) and only if that still has that origin. The
+    /// answer is a [`TabEvent::JsResult`] with the returned id, one of the
+    /// words of [`login::fill_script`].
+    fn fill_login(&mut self, origin: &str, user: &str, password: &str) -> u64 {
+        self.eval_js(&login::fill_script(origin, user, password))
+    }
+
     /// The current rendering of the viewport (device pixels, RGBA). The
     /// guard must be dropped before the engine is pumped again.
     fn frame(&self) -> FrameGuard<'_>;
@@ -433,6 +444,10 @@ pub trait Engine {
     /// The user typed or picked `url`, and it is opened next. (Any other
     /// address may be one that a page led to.)
     fn chosen(&mut self, _url: &str) {}
+    /// `url` is that of a tab the user had, which the shell opens again (of
+    /// the last run, or closed, or of another engine). Only for an address
+    /// that an engine showed: not one that a page names now.
+    fn restored(&mut self, _url: &str) {}
     /// The tab a page opened, once per [`TabEvent::Popup`].
     fn take_popup(&mut self, _id: u64) -> Option<Box<dyn Tab>> {
         None

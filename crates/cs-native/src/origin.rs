@@ -5,7 +5,7 @@
 //! `srcdoc` document has its parent's, and a sandboxed or `data:` document
 //! has an opaque one: nobody else's, not even that of a copy of itself.
 
-use cs_net::http::Request;
+use cs_net::http::{ReferrerPolicy, Request};
 use cs_net::site::site;
 use cs_net::url::Url;
 use cs_net::Space;
@@ -26,6 +26,8 @@ pub(crate) struct Origin {
     pub space: Space,
     /// A `file:` page may read the files of its directory.
     pub reads_files: bool,
+    /// What the document asks about the `Referer` of its requests.
+    pub referrer: ReferrerPolicy,
     /// For a page in a frame: the origin and the site of the tab's page.
     pub top: Option<(String, Option<String>)>,
 }
@@ -42,6 +44,7 @@ impl Origin {
                 _ => Space::of_host(url.host_str()).unwrap_or_default(),
             },
             reads_files: false,
+            referrer: ReferrerPolicy::default(),
             top: None,
             url: url.clone(),
         }

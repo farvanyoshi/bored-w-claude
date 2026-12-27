@@ -241,7 +241,7 @@ impl Tokenizer {
         self.pos >= self.input.len() && self.pending.is_empty()
     }
 
-    fn rest(&self) -> &str {
+    pub(crate) fn rest(&self) -> &str {
         &self.input[self.pos..]
     }
 

@@ -137,7 +137,12 @@ impl TabCore {
             }
         }
         self.sync_policy();
+        // once an action has another document on its way here (`about:blank`
+        // in a frame), what the script still asked for was of the old one
         for a in actions {
+            if self.frames.leaving.is_some() {
+                break;
+            }
             self.apply_action(a);
         }
     }
@@ -314,6 +319,7 @@ impl TabCore {
                         Step::Done => {
                             p.parse = ParseState::Done;
                             p.parser = None;
+                            p.forget_early();
                             if p.title() != self.title {
                                 self.title = p.title();
                                 let t = if self.title.is_empty() {
@@ -401,6 +407,7 @@ impl TabCore {
                     p.deferred.push_back(n);
                 } else {
                     p.parse = ParseState::Blocked(n, Instant::now());
+                    p.load_ahead(&self.fetcher);
                 }
             }
         }

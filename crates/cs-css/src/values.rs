@@ -2,7 +2,7 @@
 //! are in [`crate::math`]), numbers, angles, times, named and hex colours
 //! (the colour functions are in [`crate::color`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 use std::sync::Arc;
 
 pub use crate::color::parse_color;
@@ -244,12 +244,9 @@ pub fn set_x_height_provider(f: impl Fn(&[String], u16, bool) -> f32 + Send + Sy
     }
 }
 
-static EX_USED: AtomicBool = AtomicBool::new(false);
-
-/// Has any length in `ex` been worked out? If not, no style depends on
-/// which fonts there are.
-pub fn ex_used() -> bool {
-    EX_USED.load(Ordering::Relaxed)
+thread_local! {
+    /// A length in `ex` was worked out: what it is for depends on the fonts.
+    pub(crate) static EX_USED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The x-height ratio for a font, or the default.
@@ -274,7 +271,7 @@ pub fn unit_to_px(v: f32, unit: &str, u: &UnitCtx) -> Option<f32> {
         "em" => v * u.font_size,
         "rem" => v * u.root_font_size,
         "ex" => {
-            EX_USED.store(true, Ordering::Relaxed);
+            EX_USED.set(true);
             v * u.font_size * u.x_height
         }
         "cap" => v * u.font_size * 0.5,

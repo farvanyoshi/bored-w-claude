@@ -235,12 +235,33 @@ impl Document {
     /// Check or uncheck a checkbox or radio button (which unchecks the rest
     /// of its group).
     pub fn set_checked(&mut self, n: NodeId, on: bool) {
-        if on && self.is(n, "input") && self.input_type(n) == "radio" {
-            for r in self.radio_group(n) {
-                self.checked.insert(r, false);
-            }
+        let radio = on && self.is(n, "input") && self.input_type(n) == "radio";
+        let mut group = if radio { self.radio_group(n) } else { vec![n] };
+        if !group.contains(&n) {
+            group.push(n);
         }
-        self.checked.insert(n, on);
+        let was: Vec<bool> = group.iter().map(|&r| self.is_checked(r)).collect();
+        for &r in &group {
+            self.checked.insert(r, r == n && on);
+        }
+        if !group
+            .iter()
+            .zip(&was)
+            .any(|(&r, &was)| self.is_checked(r) != was)
+        {
+            return;
+        }
+        for (r, was) in group.into_iter().zip(was) {
+            if self.is_checked(r) != was {
+                self.changed(Change::Attr {
+                    node: r,
+                    name: "checked".into(),
+                    old: None,
+                });
+            }
+            // one choice can make all of the group valid
+            self.note_state(r);
+        }
     }
 
     /// The `<option>`s of a `<select>`.

@@ -31,6 +31,13 @@ fn main() {
         std::process::exit(cs_remote::page_process(cs_term::width::char_width));
     }
 
+    // the process that runs the password manager
+    let mut own = std::env::args().skip(1);
+    if own.next().as_deref() == Some(shell::passwords::HELPER) {
+        shell::passwords::serve(&own.next().unwrap_or_default());
+        return;
+    }
+
     // Chromium re-executes this binary for its renderer/GPU/utility
     // processes; those must not run any of our code.
     #[cfg(feature = "cef")]
@@ -54,6 +61,10 @@ fn main() {
         set_memory_limit(m);
     }
     paths::prepare_data_dir();
+    // (before cellsurf confines itself: see shell/passwords.rs)
+    let passwords = shell::store::Config::load()
+        .get("passwords")
+        .and_then(shell::passwords::Helper::start);
     confine(&args);
 
     #[cfg(feature = "cef")]
@@ -244,6 +255,7 @@ fn main() {
         homepage: config.get("homepage").unwrap_or("start").to_string(),
         remember: !args.temp_profile,
         notice,
+        passwords,
     };
     let args2 = args.clone();
     let make = Box::new(move |name: &str| {

@@ -26,6 +26,14 @@ terminal emulator, and a hostile certificate authority.
   `cs_net::download`: one cleaned file name in the download directory, a new
   file each time, no links followed. `Content-Disposition: attachment` is
   saved, not shown.
+- **A page can't save a file on its own** (native engine): a download that a
+  page or a link in it leads to is written only after the user says yes
+  (`offer_download` in `cs-native/src/tab/asking.rs`). An address that the
+  user types or picks is saved at once. The Chromium engine does not ask yet.
+- **Other sites learn who asks, and no more than the page wants:** a form or
+  other post to another site names its origin, so a server can refuse it. A
+  page's referrer policy (header, `<meta>`, `rel=noreferrer`,
+  `referrerpolicy`) is followed where it tells less than the default.
 - **Page text never reaches the terminal raw.** Everything drawn goes
   through `cs_term::text` (`safe_text`, `escape_controls`).
 - **Web pages can't open local files**, and pages from the disk can't read
@@ -65,6 +73,16 @@ terminal emulator, and a hostile certificate authority.
 - **No program is started for a page**, not even for links such as `mailto:`.
   With the native engine cellsurf starts only `tmux`, asked for its settings,
   its own page process, and `pacat` or `pw-cat` where ALSA has no device.
+  The user's editor starts only on the keys for it (`shell/edit.rs`), gets
+  page text as a file with blank lines around it (no "modelines"), and is
+  held to the same write rule. A page can't press those keys.
+- **A login is filled only when the user picks it** (`gp`,
+  `cellsurf/src/shell/passwords.rs`): for the exact origin of the page (https,
+  or this computer's), in the tab's own document, not in frames, and only if
+  the engine's own idea of that document's origin still matches when the
+  password arrives (`cs-api/src/login.js`; a sandboxed page has nobody's).
+  The password manager is run by a helper process that hands out one password
+  per choice; `BW_SESSION` and `OP_SESSION_*` are kept from all others.
 - **A page can't take over the window** (`cellsurf/src/shell/guard.rs`): one
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the
@@ -79,7 +97,8 @@ terminal emulator, and a hostile certificate authority.
   sign-ins stay in memory and go only to the part of the site that asked. A
   refused certificate can't be overridden.
 - **The address tells the truth:** no user names, a long host keeps its end,
-  the host is bold. Pasted `javascript:` loses its scheme.
+  the host is bold. An address that a page asks for is shown once its page is
+  there, not while the old one still runs (native engine). Pasted `javascript:` loses its scheme.
 - **The profile is private:** `~/.cellsurf` is 0700, temporary profiles come
   from `mkdtemp`, and the history has limits (`cellsurf/src/paths.rs`,
   `shell/store.rs`).
@@ -117,7 +136,9 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
 1. All native tabs share one page process, which holds the cookies
    and storage of all sites. A page that takes it over gets those, and can
    ask for connections to the local network; the rule against that is kept
-   in the page process, which alone knows who asks.
+   in the page process, which alone knows who asks. It can also claim to
+   show another site: a login the user then picks for that site would go to
+   it. (The menu names the site; no login leaves without that choice.)
 2. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 3. Of a Content Security Policy these parts have no effect: `style=`

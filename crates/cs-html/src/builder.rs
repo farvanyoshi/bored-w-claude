@@ -380,6 +380,12 @@ impl Parser {
         self.tokenizer.clipped
     }
 
+    /// The start tags of the next `<script>`s and `<link>`s, `most` of them,
+    /// as far as they can be told before the scripts before them ran.
+    pub fn ahead(&self, most: usize) -> Vec<(String, Vec<Attr>)> {
+        crate::ahead::scan(self.tokenizer.rest(), most)
+    }
+
     /// `document.write`: insert markup at the current position (after
     /// earlier writes of the same script).
     pub fn write(&mut self, s: &str) {

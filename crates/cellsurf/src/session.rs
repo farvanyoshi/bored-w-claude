@@ -149,17 +149,25 @@ impl Session {
             early_events: early,
         };
         s.update_geometry();
-        let mut enter = Vec::new();
-        // save the window title (xterm's title stack): pages set it
-        enter.extend_from_slice(b"\x1b[22;2t");
-        enter.extend_from_slice(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[8l\x1b[2J");
-        enter.extend_from_slice(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
-        if s.pixel_mouse {
-            enter.extend_from_slice(b"\x1b[?1016h");
-        }
-        enter.extend_from_slice(b"\x1b[?2004h\x1b[?1004h");
-        s.write(&enter);
+        s.write(&enter_sequence(s.pixel_mouse));
         Ok(s)
+    }
+
+    /// Give the terminal back, for another program to use
+    /// ([`Session::resume`] takes it again). `teardown` as for
+    /// [`Session::set_graphics_teardown`].
+    pub fn suspend(&mut self, teardown: &[u8]) {
+        self.set_graphics_teardown(teardown);
+        self.finish();
+    }
+
+    pub fn resume(&mut self) -> io::Result<()> {
+        self.tty.enable_raw(&leave_sequence(self.pixel_mouse))?;
+        self.write(&enter_sequence(self.pixel_mouse));
+        self.pace.sent.clear();
+        // the window may have changed meanwhile
+        self.on_winch();
+        Ok(())
     }
 
     /// The window or its font changed size: use the new cell count now, and
@@ -389,6 +397,20 @@ impl Session {
         }
         self.tty.restore();
     }
+}
+
+/// Escape sequence that takes over the screen and turns on what we read.
+fn enter_sequence(pixel_mouse: bool) -> Vec<u8> {
+    let mut v = Vec::new();
+    // save the window title (xterm's title stack): pages set it
+    v.extend_from_slice(b"\x1b[22;2t");
+    v.extend_from_slice(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[8l\x1b[2J");
+    v.extend_from_slice(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+    if pixel_mouse {
+        v.extend_from_slice(b"\x1b[?1016h");
+    }
+    v.extend_from_slice(b"\x1b[?2004h\x1b[?1004h");
+    v
 }
 
 /// Escape sequence that undoes everything we enabled.

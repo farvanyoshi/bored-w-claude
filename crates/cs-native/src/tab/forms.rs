@@ -228,12 +228,14 @@ impl TabCore {
                 _ => FormType::UrlEncoded,
             };
             let post = form_body(&entries, how);
-            self.go_to(&target.to_string(), Some(post), &name);
+            self.under_policy_of(Some(form), |c| {
+                c.go_to(&target.to_string(), Some(post), &name)
+            });
         } else {
             let (query, _) = form_body(&entries, FormType::UrlEncoded);
             target.query = String::from_utf8(query).ok();
             target.fragment = None;
-            self.go_to(&target.to_string(), None, &name);
+            self.under_policy_of(Some(form), |c| c.go_to(&target.to_string(), None, &name));
         }
     }
 
@@ -261,8 +263,8 @@ impl TabCore {
                 let on = kind == "radio" || !p.doc.is_checked(n);
                 p.doc.set_checked(n, on);
                 p.doc.form.touched.insert(n);
+                p.state_changed(n);
                 p.layout_dirty = true;
-                p.style_dirty = true;
             }
             "submit" | "image" => {
                 let f = p.doc.form_owner(n);

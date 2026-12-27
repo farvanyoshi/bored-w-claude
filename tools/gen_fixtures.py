@@ -154,7 +154,7 @@ def brotli_fixtures():
         return
     text = open(f"{OUT}/text.bin", "rb").read()
     open(f"{OUT}/text.br", "wb").write(brotli.compress(text, quality=5))
-    words = open(f"{OUT}/../../../crates/cs-codec/src/brotli_dictionary.bin", "rb").read()
+    words = zlib.decompress(open(f"{OUT}/../../../crates/cs-codec/src/brotli_dictionary.bin.z", "rb").read())
     bits = [10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5]
     out, start = [], 0
     for n, b in enumerate(bits, 4):

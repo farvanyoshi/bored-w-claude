@@ -85,14 +85,14 @@ pub(crate) struct Shared {
     pub asking: Rc<tab::Asking>,
     /// The latest new tabs that pages asked for, and who did: the shell
     /// only passes on the address.
-    pub asked: Mutex<Vec<(String, frame::Initiator)>>,
+    pub asked: Mutex<Vec<(String, frame::Initiator, Instant)>>,
 }
 
 impl Shared {
     /// The page that asked for a new tab with `url`, if one did.
     fn asked_for(&self, url: &str) -> Option<frame::Initiator> {
         let mut asked = cs_net::lock(&self.asked);
-        let at = asked.iter().position(|(u, _)| u == url)?;
+        let at = asked.iter().position(|(u, _, _)| u == url)?;
         Some(asked.remove(at).1)
     }
 }

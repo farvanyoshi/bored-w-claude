@@ -924,6 +924,17 @@ fn attachments_in_frames() {
     assert!(!h.texts().contains("evil"));
     assert!(!dir.exists());
     h.press(20.0, 120.0);
+    let asked = |h: &H| {
+        h.events.iter().find_map(|e| match e {
+            TabEvent::Dialog(d) if d.kind == cs_api::DialogKind::Download => Some(d.id),
+            _ => None,
+        })
+    };
+    h.wait("the question", |h| asked(h).is_some());
+    assert!(!dir.exists(), "written before the answer");
+    let id = asked(&h).unwrap();
+    h.tab
+        .respond_dialog(id, cs_api::DialogResponse::Accept(None));
     h.wait("the file", |h| {
         h.events
             .iter()
@@ -969,5 +980,63 @@ fn standards_mode_without_a_doctype() {
     // a length without a unit is a quirk
     for (i, quirk) in [(0, "false"), (1, "true"), (2, "false")] {
         h.wait_frame(&[i], "t.offsetWidth === 50", quirk);
+    }
+}
+
+/// A script of a frame that replaces its document asks for something of the
+/// old one in the same turn: that must not reach the new one.
+#[test]
+fn a_script_cannot_act_on_the_document_that_replaced_its_own() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><iframe srcdoc="<form></form><script>open('about:k', '_self'); document.forms[0].submit()</script>"></iframe>"#,
+    )]);
+    h.wait("the new document", |h| h.core.borrow().is_settled());
+    assert!(
+        !h.console()
+            .iter()
+            .any(|m| m.contains("engine failed") || m.contains("out of bounds")),
+        "{:?}",
+        h.console()
+    );
+    assert_eq!(h.js("frames[0].location.href"), "about:k");
+}
+
+/// What the user does in a frame goes on after its script has run, with an
+/// element that must still be there.
+#[test]
+fn input_goes_on_in_a_frame_that_is_leaving() {
+    let away = "window.open('about:k', '_self')";
+    let cases = [
+        ("onmousedown", away, "about:k"),
+        ("onmouseup", away, "about:k"),
+        ("onfocusin", away, "about:k"),
+        ("onbeforeinput", away, "about:k"),
+        ("onfocusout", away, "about:k"),
+        // the form is sent after this, and the newest address wins
+        ("onformdata", away, "about:x?t="),
+    ];
+    for (event, script, expected) in cases {
+        let page = format!(
+            r#"<!doctype html><style>*{{margin:0}}iframe{{border:0}}</style><iframe width=300 height=200 srcdoc="<style>*{{margin:0;padding:0}}input,button{{display:block;width:200px;height:20px;border:0}}</style>{filler}<form action='about:x' {event}=&quot;{script}&quot;><input id=t name=t><button>go</button></form>"></iframe>"#,
+            filler = "<b><i></i></b>".repeat(20),
+        );
+        let mut h = H::open(&[("index.html", page.leak())]);
+        h.wait("the frame", |h| h.core.borrow().is_settled());
+        h.press(20.0, 10.0);
+        h.key(Key::Char('a'));
+        h.press(20.0, 30.0);
+        h.press(20.0, 10.0);
+        h.key(Key::Enter);
+        h.wait("the frame to settle", |h| h.core.borrow().is_settled());
+        assert!(
+            !h.console()
+                .iter()
+                .any(|m| m.contains("engine failed") || m.contains("out of bounds")),
+            "{event}: {:?}",
+            h.console()
+        );
+        let at = h.js("frames[0].location.href");
+        assert!(at.starts_with(expected), "{event}: {at}");
     }
 }

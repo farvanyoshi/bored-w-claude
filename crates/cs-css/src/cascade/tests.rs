@@ -596,6 +596,11 @@ fn updates_match_a_full_pass() {
         ":focus-within > p",
         "p:active:first-child b",
         ":nth-child(2 of :hover)",
+        ":is(.a, div > .b:hover) p",
+        ":where(#x > :not(:first-child), .a + .b:last-child) p",
+        ":is(.b + .a, li):first-child p",
+        ".a:not(.b) > :last-child p",
+        ".b:first-child :not(:first-child) p",
         ":target .a",
         ":not(:nth-last-child(2) + p) .b",
         ".a:last-child ~ p",
@@ -604,6 +609,8 @@ fn updates_match_a_full_pass() {
         ":host(.a)",
         ":host(.b) p",
         ":host([title]) > .a",
+        ":host > p:first-child b",
+        ":is(:host(.a), .b) > :not(:first-child) *",
         ":host(:hover) p",
         ":host-context(:focus-within) .a",
         "::slotted(:hover)",
@@ -762,8 +769,8 @@ fn updates_match_a_full_pass() {
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
                 let inside: Vec<NodeId> = doc.shadow_including_descendants(cs_dom::ROOT).collect();
-                match rnd(if shadows { 19 } else { 14 }) {
-                    14 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
+                match rnd(if shadows { 20 } else { 15 }) {
+                    19 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
                     15 => doc.set_attr(n, "name", ["", "s"][rnd(2)]),
                     16 => doc.set_attr(n, "part", ["q", "r", "q r", ""][rnd(4)]),
                     17 => doc.set_attr(n, "exportparts", ["q", "q: r", "r: q", ""][rnd(4)]),
@@ -800,7 +807,8 @@ fn updates_match_a_full_pass() {
                     10 => doc.set_text_content(n, ["", "t", "\u{5d0}"][rnd(3)]),
                     11 => doc.set_attr(n, "dir", ["auto", "auto", "rtl", ""][rnd(4)]),
                     12 => doc.remove_attr(n, "dir"),
-                    _ => doc.set_defined(n),
+                    13 => doc.set_defined(n),
+                    _ => doc.set_checked(n, rnd(2) == 0),
                 }
             }
             let changes = doc.take_changes();
@@ -928,6 +936,51 @@ fn updates_touch_what_changed() {
     assert!(n <= 4, "{n}");
     doc.set_attr(s, "data-n", "1");
     assert_eq!(styled(&mut doc), 4);
+}
+
+#[test]
+fn only_ex_sees_the_fonts() {
+    for (css, sees) in [("p { width: 2em }", false), ("p { width: 2ex }", true)] {
+        let doc = cs_html::parse_document("<p>x</p>", false);
+        let (ctx, state) = Default::default();
+        let mut c = Cascade::new();
+        c.add_author_sheet(css, &|u| u.into(), &ctx);
+        c.compute(&doc, &ctx, &state);
+        assert_eq!(c.sees_fonts(), sees, "{css}");
+        // which is no matter of another document
+        assert!(!Cascade::new().sees_fonts());
+    }
+}
+
+/// An element that goes from the end of its parent leaves those before it
+/// alone, unless rules look ahead.
+#[test]
+fn what_goes_from_the_end_touches_little() {
+    for (css, most) in [
+        ("body > :not(:first-child) b { color: red }", 1),
+        ("body > :nth-last-child(2) b { color: red }", 5),
+    ] {
+        let html = "<body><p><b>1</b></p><p><b>2</b></p>";
+        let mut doc = cs_html::parse_document(html, false);
+        let (ctx, state) = Default::default();
+        let mut c = Cascade::new();
+        c.add_author_sheet(css, &|u| u.into(), &ctx);
+        let body = doc.body().unwrap();
+        let add = |doc: &mut Document| {
+            let e = doc.create_element("i", cs_dom::Namespace::Html, vec![]);
+            doc.append_child(body, e);
+            e
+        };
+        let probe = add(&mut doc);
+        let mut map = c.compute(&doc, &ctx, &state);
+        doc.take_changes();
+        crate::stats::reset();
+        doc.detach(probe);
+        add(&mut doc);
+        let changes = doc.take_changes();
+        c.update(&doc, &ctx, &state, &mut map, &changes).unwrap();
+        assert_eq!(crate::stats::elements_styled(), most, "{css}");
+    }
 }
 
 /// Nor does what is under the mouse, but for those with a rule about it.

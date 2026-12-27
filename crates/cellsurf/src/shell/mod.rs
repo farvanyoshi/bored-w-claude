@@ -3,12 +3,14 @@
 //! It only talks to page engines through the `cs_api` traits.
 
 mod dialogs;
+mod edit;
 mod guard;
 mod hints;
 mod import;
 mod keys;
 mod lineedit;
 pub mod overlay;
+pub mod passwords;
 mod pickers;
 mod restore;
 mod select;
@@ -37,6 +39,7 @@ use cs_term::width::{str_width, truncate};
 use crate::args::fixup_url_with;
 use crate::session::{Session, SessionEvent};
 use dialogs::{Area, Asked, Asker, Decisions, Dialog, Outcome};
+use edit::Edit;
 use lineedit::{EditResult, LineEdit};
 use overlay::{theme, CellRect, Hit, Line, Overlay};
 use select::Selecting;
@@ -75,6 +78,8 @@ pub struct ShellOptions {
     pub session_dir: Option<PathBuf>,
     /// Every tab is private (`--private`).
     pub private: bool,
+    /// The process that asks the user's password manager.
+    pub passwords: Option<passwords::Helper>,
 }
 
 struct TabEntry {
@@ -102,6 +107,10 @@ struct TabEntry {
     answers: Vec<(String, Permission, bool)>,
     /// The script that switches the reader view, until it answers.
     reader: Option<u64>,
+    /// The script asked for something to edit, until it answers.
+    edit: Option<(u64, Edit)>,
+    /// The script that fills in a login, until it answers.
+    filling: Option<u64>,
 }
 
 impl TabEntry {
@@ -126,6 +135,8 @@ impl TabEntry {
             asked: Rc::default(),
             answers: Vec::new(),
             reader: None,
+            edit: None,
+            filling: None,
         }
     }
 
@@ -169,6 +180,8 @@ enum MenuAction {
     CopyText(String),
     BookmarkPage,
     Reader,
+    /// Fill in this login of the list that the menu shows.
+    Login(usize),
     OtherEngine,
     ViewSource,
     /// Of the list that the menu shows.
@@ -271,7 +284,11 @@ pub struct Shell {
     folder: PathBuf,
     last_notification: Option<Instant>,
     console: Console,
+    /// Text to open in the editor: whether it goes back into a box, one of
+    /// one line, and the text.
+    edit_job: Option<(bool, bool, String)>,
     help: bool,
+    passwords: passwords::Passwords,
     message: Option<(String, Instant, bool)>,
     bookmarks: Bookmarks,
     history: History,
@@ -438,6 +455,7 @@ impl Shell {
             remember: opts.remember,
             folder: std::env::current_dir().unwrap_or_else(|_| "/".into()),
             last_notification: None,
+            edit_job: None,
             console: Console {
                 open: false,
                 edit: LineEdit::default(),
@@ -446,6 +464,7 @@ impl Shell {
                 history_pos: None,
             },
             help: false,
+            passwords: passwords::Passwords::new(opts.passwords),
             message: None,
             bookmarks,
             history: History::load(),
@@ -505,6 +524,18 @@ impl Shell {
     /// The user typed or picked `url`, which is opened next.
     fn chosen(&mut self, url: &str) {
         self.engines.iter_mut().for_each(|e| e.chosen(url));
+    }
+
+    /// The engine `name` is to open again a tab of the user's at `url`
+    /// (see [`Engine::restored`]).
+    fn restored(&mut self, url: &str, name: &str) {
+        // (only the native engine holds files back, and Chromium can't be
+        // started twice)
+        if name == "native" {
+            if let Ok(i) = self.engine_index(name) {
+                self.engines[i].restored(url);
+            }
+        }
     }
 
     /// The address for what the user typed.
@@ -773,6 +804,10 @@ impl Shell {
                 e.pump();
             }
             self.collect_tab_events();
+            self.password_answers();
+            if let Some((to_box, one_line, text)) = self.edit_job.take() {
+                self.run_editor(to_box, one_line, &text);
+            }
             if self.copy_wait().is_some_and(|t| t.is_zero()) {
                 self.copy_for_page();
             }
@@ -979,6 +1014,20 @@ impl Shell {
                     self.reader_answer(result);
                 }
             }
+            TabEvent::JsResult { id, result }
+                if self.tabs[i].edit.as_ref().is_some_and(|e| e.0 == id) =>
+            {
+                let what = self.tabs[i].edit.take();
+                if let Some((_, what)) = what.filter(|_| active) {
+                    self.edit_answer(what, result);
+                }
+            }
+            TabEvent::JsResult { id, result } if self.tabs[i].filling == Some(id) => {
+                self.tabs[i].filling = None;
+                if active {
+                    self.filled(result);
+                }
+            }
             TabEvent::JsResult { result, .. } => {
                 match result {
                     Ok(v) => self.tabs[i].log(LogLevel::Debug, format!("← {v}")),
@@ -1173,7 +1222,9 @@ impl Shell {
             return;
         }
         if self.insert {
-            if k.key == Key::Escape {
+            if k.mods.ctrl && k.key == Key::Char('e') {
+                self.edit(Edit::Box);
+            } else if k.key == Key::Escape {
                 self.insert = false;
                 self.chrome_dirty = true;
             } else {
@@ -1429,6 +1480,7 @@ impl Shell {
         let other = if current == "cef" { "native" } else { "cef" };
         let url = self.tab().url.clone();
         let before = self.tabs.len();
+        self.restored(&url, other);
         self.open_tab(&url, Some(other), true);
         if self.tabs.len() > before {
             self.flash(format!("opened in the {other} engine"));
@@ -1603,6 +1655,10 @@ impl Shell {
             }
             "parent" => self.go_up(),
             "reader" => self.toggle_reader(),
+            "edit" => self.edit(Edit::Page),
+            "edit-code" => self.edit(Edit::Code),
+            "edit-box" => self.edit(Edit::Box),
+            "password" => self.ask_for_logins(),
             "hint" => self.start_hints(false),
             "hint-tab" => self.start_hints(true),
             "next-tab" => self.next_tab(1),
@@ -1621,6 +1677,7 @@ impl Shell {
             }
             "reopen" => {
                 if let Some((url, engine)) = self.closed.pop() {
+                    self.restored(&url, engine);
                     self.open_tab_as(&url, Some(engine), true, false);
                 }
             }
@@ -1685,6 +1742,7 @@ impl Shell {
             "engine" => {
                 let url = self.tab().url.clone();
                 let e = if arg.is_empty() { "native" } else { arg };
+                self.restored(&url, e);
                 self.open_tab(&url, Some(e), true);
             }
             "zoom" => {
@@ -1977,6 +2035,7 @@ impl Shell {
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
             MenuAction::Reader => self.toggle_reader(),
+            MenuAction::Login(i) => self.pick_login(i),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
             MenuAction::ViewSource => {
                 let u = format!("view-source:{}", self.tab().url);
@@ -3013,12 +3072,16 @@ NORMAL mode (:keys lists the keys in force, yours too)
   v                select with the keys: move with h j k l w b 0 $ g G,
                    v or Space starts, y copies, Esc leaves
   gr               reader view: the article only (again: the page)
+  e / gc           page text / code blocks in $EDITOR
+  Ctrl+E           edit the focused text box in $EDITOR
+  gp               fill in a login from your password manager
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab
   :                command (open, tabopen, private, normal, engine, zoom,
                    protocol, js, permissions, block, settings, set,
-                   reader, keys, bind, restore, import, q)
+                   reader, password, keys, bind, restore,
+                   import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

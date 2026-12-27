@@ -10,6 +10,7 @@
 use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
+use cs_net::http::ReferrerPolicy;
 use cs_net::http::Response;
 use cs_paint::PaintOptions;
 
@@ -85,6 +86,19 @@ pub(super) struct Frames {
     pub spill: Option<Spill>,
     /// To be loaded again from the element's attributes.
     reload: bool,
+    /// The document that replaces this one without a request, at the next
+    /// turn: whoever asked for it may still be at work in this one.
+    pub(super) leaving: Option<Leaving>,
+}
+
+/// See [`Frames::leaving`].
+pub(super) struct Leaving {
+    url: Url,
+    kind: NavKind,
+    restore: Option<f32>,
+    from: Option<Initiator>,
+    /// Why it isn't shown, if it may not be.
+    refused: Option<String>,
 }
 
 impl Default for Frames {
@@ -106,6 +120,7 @@ impl Default for Frames {
             wants_focus: None,
             spill: None,
             reload: false,
+            leaving: None,
         }
     }
 }
@@ -284,6 +299,7 @@ impl TabCore {
             if let Some(f) = from {
                 if matches!(url.scheme.as_str(), "about" | "data" | "blob") {
                     init.csp = f.csp.clone();
+                    init.origin.referrer = f.origin.referrer;
                 }
                 if about {
                     init.base = Some(f.base.clone());
@@ -295,6 +311,9 @@ impl TabCore {
             init.origin.space = r.space;
         }
         init.origin.reads_files = self.shared.opts.file_access;
+        if let Some(p) = r.and_then(|r| ReferrerPolicy::from_headers(&r.headers)) {
+            init.origin.referrer = p;
+        }
         if !init.sandbox.same_origin {
             init.origin = init.origin.into_opaque();
         }
@@ -326,32 +345,53 @@ impl TabCore {
         restore: Option<f32>,
         from: &Option<Initiator>,
     ) -> bool {
-        if u.scheme == "about" {
-            // (srcdoc: from its history)
-            if u.path == "srcdoc" {
-                self.frames.reload = true;
-                return true;
-            }
-            self.nav = None;
-            let init = self.init_for(u, from.as_ref(), None);
-            let how = Arrival {
-                kind,
-                restore,
-                ..Arrival::default()
-            };
-            self.commit(u.clone(), "", init, how);
+        // (srcdoc: from its history)
+        if u.scheme == "about" && u.path == "srcdoc" {
+            self.frames.reload = true;
             return true;
         }
-        let allowed = {
-            let tree = self.frames.tree.borrow();
-            tree.may_load(self.frames.win, u, false)
+        let refused = match u.scheme.as_str() {
+            "about" => None,
+            _ => match self
+                .frames
+                .tree
+                .borrow()
+                .may_load(self.frames.win, u, false)
+            {
+                Ok(()) => return false,
+                Err(why) => Some(why),
+            },
         };
-        if let Err(why) = allowed {
-            self.nav = None;
-            self.refuse(u, &why, kind);
-            return true;
+        self.nav = None;
+        self.frames.leaving = Some(Leaving {
+            url: u.clone(),
+            kind,
+            restore,
+            from: from.clone(),
+            refused,
+        });
+        // a frame that has no document yet gets this one at once
+        if self.page.is_none() {
+            self.leave();
         }
-        false
+        true
+    }
+
+    /// Put the document that is waiting in the place of this one.
+    pub(super) fn leave(&mut self) {
+        let Some(l) = self.frames.leaving.take() else {
+            return;
+        };
+        if let Some(why) = l.refused {
+            return self.refuse(&l.url, &why, l.kind);
+        }
+        let init = self.init_for(&l.url, l.from.as_ref(), None);
+        let how = Arrival {
+            kind: l.kind,
+            restore: l.restore,
+            ..Arrival::default()
+        };
+        self.commit(l.url, "", init, how);
     }
 
     /// May the response be shown in this frame?
@@ -378,6 +418,7 @@ impl TabCore {
     /// Before the document `url` replaces the current one.
     pub(super) fn frames_leave(&mut self, url: &Url, init: &DocInit) {
         let f = &mut self.frames;
+        f.leaving = None;
         f.kids.clear();
         f.refused.clear();
         (f.synced, f.placed, f.over, f.grab) = (None, None, None, None);
@@ -498,6 +539,8 @@ impl TabCore {
         };
         let sandbox = Sandbox::of_frame(p.doc.attr(n, "sandbox"), p.sandbox);
         let srcdoc = p.doc.attr(n, "srcdoc").map(str::to_string);
+        let policy = p.doc.attr(n, "referrerpolicy");
+        let policy = policy.and_then(ReferrerPolicy::parse);
         let src = p.doc.attr(n, "src").unwrap_or("").trim().to_string();
         let url = match p.base.join(&src) {
             Ok(u) if !src.is_empty() => u.to_string(),
@@ -530,6 +573,10 @@ impl TabCore {
                 let blank = Url::parse("about:blank").expect("a valid URL");
                 c.frame_took(&blank, NavKind::Replace, None, &Some(from.clone()));
             }
+            let mut from = from;
+            if let Some(p) = policy {
+                from.origin.referrer = p;
+            }
             c.start_nav(&url, None, kind, None, Some(from));
         });
     }
@@ -539,6 +586,7 @@ impl TabCore {
     /// Has the frame shown its page, with all that belongs to it?
     fn frame_done(&self) -> bool {
         self.nav.is_none()
+            && self.frames.leaving.is_none()
             && self
                 .page
                 .as_ref()
@@ -682,7 +730,11 @@ impl TabCore {
     /// When a frame needs a turn next.
     pub(super) fn frames_wakeup(&self) -> Option<Instant> {
         let f = &self.frames;
-        if f.win == TOP && f.tree.borrow().has_mail() || f.reload || f.next > 0 {
+        if f.win == TOP && f.tree.borrow().has_mail()
+            || f.reload
+            || f.leaving.is_some()
+            || f.next > 0
+        {
             return Some(Instant::now());
         }
         f.kids.iter().filter_map(|k| k.core.next_wakeup()).min()
