@@ -70,20 +70,13 @@ fn without_pseudos(parts: &[(Compound, Combinator)]) -> Selector {
 /// whatever changes that is noticed on its own.
 fn lasting(parts: &[(Compound, Combinator)]) -> Selector {
     let bare = |c: &Compound| Compound {
-        pseudos: Vec::new(),
+        pseudos: c.pseudos.iter().filter_map(either).collect(),
         ..c.clone()
     };
-    let mut first = bare(&parts[0].0);
-    for p in &parts[0].0.pseudos {
-        if let PseudoClass::Is(l) | PseudoClass::Where(l) = p {
-            let l = l.iter().map(|s| lasting(&s.parts)).collect();
-            first.pseudos.push(PseudoClass::Is(l));
-        }
-    }
-    let mut kept = vec![(first, parts[0].1)];
+    let mut kept = vec![(bare(&parts[0].0), parts[0].1)];
     for (i, (c, left)) in parts.iter().enumerate().skip(1) {
         let above = matches!(parts[i - 1].1, Combinator::Descendant | Combinator::Child);
-        if !above || !c.pseudos.is_empty() {
+        if !above || c.pseudos.iter().any(about_host) {
             break;
         }
         kept.push((bare(c), *left));
@@ -92,6 +85,28 @@ fn lasting(parts: &[(Compound, Combinator)]) -> Selector {
         parts: kept,
         specificity: (0, 0, 0),
         pseudo_element: None,
+    }
+}
+
+/// What is [`lasting`] of `:is()`.
+fn either(p: &PseudoClass) -> Option<PseudoClass> {
+    match p {
+        PseudoClass::Is(l) | PseudoClass::Where(l) => Some(PseudoClass::Is(
+            l.iter().map(|s| lasting(&s.parts)).collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Can what matches it be outside of the tree of the rule?
+fn about_host(p: &PseudoClass) -> bool {
+    match p {
+        PseudoClass::Host(_) | PseudoClass::HostContext(_) | PseudoClass::Scope => true,
+        PseudoClass::Is(l) | PseudoClass::Where(l) | PseudoClass::Not(l) => l
+            .iter()
+            .flat_map(|s| &s.parts)
+            .any(|(c, _)| c.pseudos.iter().any(about_host)),
+        _ => false,
     }
 }
 
