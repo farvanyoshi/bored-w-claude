@@ -5,7 +5,7 @@
 #   CELLSURF_INSTALL_DIR  where the program goes (default: ~/.local/bin)
 #   CELLSURF_BASE_URL     take the files from here instead (tests, mirrors)
 #
-#   --with-chromium       also download the Chromium engine (135 to 431 MB)
+#   --with-chromium       also download the Chromium engine (105 to 320 MB)
 #   --without-chromium    don't, and don't ask
 # Without either, it asks; with nobody to ask, Chromium is left out.
 set -eu
@@ -98,7 +98,7 @@ main() {
             chromium=yes # chosen before: keep it up to date
         elif (: < /dev/tty) 2>/dev/null; then
             # standard input is this script under `curl | sh`
-            printf 'Also download the Chromium engine (135 to 431 MB)? [y/N] ' > /dev/tty
+            printf 'Also download the Chromium engine (105 to 320 MB)? [y/N] ' > /dev/tty
             answer=
             read -r answer < /dev/tty || true
             case $answer in [yY] | [yY][eE][sS]) chromium=yes ;; esac
