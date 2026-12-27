@@ -5,6 +5,7 @@
 //! scripts set), `object-src` (there is nothing to load), and
 //! Trusted Types. Nothing is reported to the site.
 
+use cs_mem::LeanSort;
 use std::sync::Arc;
 
 use cs_block::Kind;
@@ -343,7 +344,7 @@ pub(crate) fn may_be_framed(
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())
         .collect();
-    values.sort();
+    values.lean_sort();
     values.dedup();
     let known = |v: &String| matches!(v.as_str(), "deny" | "sameorigin" | "allowall");
     let ok = match values.as_slice() {

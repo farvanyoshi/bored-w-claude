@@ -4,6 +4,7 @@
 //! (CONNECT tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
 //! `about:` URLs so callers can load any resource the same way.
 
+use cs_mem::LeanSort;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream};
@@ -1642,7 +1643,7 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
         let mut entries: Vec<String> = entries
             .map(|e| if e.is_dir { e.name + "/" } else { e.name })
             .collect();
-        entries.sort();
+        entries.lean_sort();
         let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
         let mut html = format!(
             "<!doctype html><title>Index of {0}</title><h1>Index of {0}</h1><ul>",

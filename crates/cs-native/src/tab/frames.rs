@@ -10,6 +10,7 @@
 use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
+use cs_mem::LeanSort;
 use cs_net::http::ReferrerPolicy;
 use cs_net::http::Response;
 use cs_paint::PaintOptions;
@@ -1231,7 +1232,7 @@ impl TabCore {
             }
         }
         // (stable: matches of one place stay in order)
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        order.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
         self.find_order = order;
         self.mark_paint();
         self.find_order.len()

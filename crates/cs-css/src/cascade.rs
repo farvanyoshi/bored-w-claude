@@ -3,6 +3,7 @@
 //! order them by origin / importance / specificity / source order, resolve
 //! custom properties and `var()`, and compute every element's style.
 
+use cs_mem::LeanSort;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -2091,7 +2092,7 @@ fn rules_reach(
     let kept = |c: &Compiled, other: &HashSet<_>| -> Vec<_> {
         let mut both: Vec<_> = c.rules.iter().collect();
         both.retain(|r| other.contains(&name(r)));
-        both.sort_by_key(|r| r.order);
+        both.lean_sort_by_key(|r| r.order);
         both.into_iter().map(place).collect()
     };
     if kept(old, &is) != kept(new, &was) {
@@ -2657,7 +2658,7 @@ impl<'a> Walk<'a> {
         }
         // the last @keyframes of the highest layer wins
         let mut keyframes = self.keyframes;
-        keyframes.sort_by_key(|(layer, _)| ranks[*layer as usize]);
+        keyframes.lean_sort_by_key(|(layer, _)| ranks[*layer as usize]);
         for (_, k) in keyframes {
             c.keyframes.insert(k.name.clone(), k);
         }
@@ -2906,7 +2907,7 @@ impl Compiled {
                     }
                 })
                 .collect();
-            frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+            frames.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
             out.extend(frames.into_iter().map(|(_, d)| d.clone()));
         }
         out

@@ -13,6 +13,7 @@
 //! `position: fixed` subtrees ignore the scroll offset. `opacity`
 //! multiplies colors (no offscreen group compositing).
 
+use cs_mem::LeanSort;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -956,7 +957,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             &mut layers,
             &mut order,
         );
-        layers.sort_by_key(|l| (l.z, l.order));
+        layers.lean_sort_by_key(|l| (l.z, l.order));
         let outlines = self.outlines.len();
         self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {

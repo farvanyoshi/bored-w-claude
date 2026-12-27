@@ -2,6 +2,7 @@
 //! selected. The painter draws from it and the engine finds what is under
 //! the pointer with it.
 
+use cs_mem::LeanSort;
 use std::ops::Range;
 
 use cs_css::style::{ComputedStyle, LineHeight, TextAlign, WhiteSpace};
@@ -208,7 +209,7 @@ impl FieldText {
                 (end, end + w)
             });
         }
-        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        parts.lean_sort_by(|a, b| a.0.total_cmp(&b.0));
         parts.dedup_by(|next, last| {
             let joined = next.0 <= last.1 + 0.01;
             if joined {

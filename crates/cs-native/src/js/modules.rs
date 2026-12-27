@@ -13,6 +13,7 @@
 //! The tab's side is `TabCore::pump_modules` and `prepare_script` in
 //! `tab/scripting.rs`.
 
+use cs_mem::LeanSort;
 use std::collections::{HashMap, HashSet};
 
 use cs_dom::NodeId;
@@ -372,11 +373,11 @@ impl Js {
                     }
                 }
                 // longest prefixes first
-                map.imports.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                map.imports.lean_sort_by(|a, b| b.0.len().cmp(&a.0.len()));
                 for (_, e) in map.scopes.iter_mut() {
-                    e.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                    e.lean_sort_by(|a, b| b.0.len().cmp(&a.0.len()));
                 }
-                map.scopes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                map.scopes.lean_sort_by(|a, b| b.0.len().cmp(&a.0.len()));
             }
             Err(e) => {
                 let t = self.vm.error_text(&e);

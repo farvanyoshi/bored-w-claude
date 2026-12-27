@@ -17,6 +17,7 @@
 //! containing blocks of absolutely positioned children, and orthogonal
 //! writing modes.
 
+use cs_mem::LeanSort;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -858,7 +859,7 @@ fn size_tracks(
         .iter()
         .filter(|it| it.e - it.s > 1 && !spans_flex(tracks, it))
         .collect();
-    multi.sort_by_key(|it| it.e - it.s);
+    multi.lean_sort_by_key(|it| it.e - it.s);
     let mut groups: Vec<(Vec<&Span>, bool)> = Vec::new();
     for it in multi {
         match groups.last_mut() {
@@ -1168,7 +1169,7 @@ fn build<'a>(ctx: &Ctx, b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a>
         .iter()
         .filter(|c| !c.is_abs() && !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak))
         .collect();
-    kids.sort_by_key(|c| c.style.order);
+    kids.lean_sort_by_key(|c| c.style.order);
     let nested = |c: &LBox| match subgrid_axes(c) {
         _ if sub.depth >= MAX_SUBGRID_DEPTH => (false, false),
         axes => axes,

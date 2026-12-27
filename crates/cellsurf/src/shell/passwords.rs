@@ -8,6 +8,7 @@
 //! then the password of the one the user picked. Only a key press of the
 //! user asks it (`:password`, `gp`).
 
+use cs_mem::LeanSort;
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -427,7 +428,7 @@ fn list(name: &str, origin: &str) -> Result<Vec<Login>, String> {
             }
             let mut entries = Vec::new();
             walk(&store, "", 0, &mut entries);
-            entries.sort();
+            entries.lean_sort();
             Ok(entries.iter().filter_map(|e| entry_of(e, origin)).collect())
         }
         "bitwarden" => {

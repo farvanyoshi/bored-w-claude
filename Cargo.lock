@@ -332,6 +332,7 @@ version = "0.3.0"
 dependencies = [
  "cs-dom",
  "cs-html",
+ "cs-mem",
 ]
 
 [[package]]
@@ -346,6 +347,7 @@ name = "cs-font"
 version = "0.3.0"
 dependencies = [
  "cs-codec",
+ "cs-mem",
 ]
 
 [[package]]
@@ -405,6 +407,7 @@ name = "cs-media"
 version = "0.3.0"
 dependencies = [
  "cs-codec",
+ "cs-mem",
  "cs-video",
 ]
 
@@ -439,6 +442,7 @@ name = "cs-net"
 version = "0.3.0"
 dependencies = [
  "cs-codec",
+ "cs-mem",
  "rustls",
 ]
 

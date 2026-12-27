@@ -18,6 +18,7 @@
 //!   credentials (`Request::cookie_origin` keeps that true across
 //!   redirects).
 
+use cs_mem::LeanSort;
 use cs_net::http::{Request, Response};
 use cs_net::url::Url;
 
@@ -436,7 +437,7 @@ pub(crate) fn unsafe_header_names(headers: &[(String, String)]) -> Vec<String> {
         .filter(|(k, val)| !cors_safelisted_request_header(k, val))
         .map(|(k, _)| k.to_ascii_lowercase())
         .collect();
-    v.sort();
+    v.lean_sort();
     v.dedup();
     v
 }
