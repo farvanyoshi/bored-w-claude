@@ -1,5 +1,7 @@
 //! Brotli decoder (RFC 7932): the `br` content encoding and WOFF2.
 
+use std::sync::LazyLock;
+
 use crate::bits::BitReader;
 use crate::huffman::reverse_bits;
 use crate::{CodecError, Result};
@@ -8,7 +10,9 @@ use crate::{CodecError, Result};
 pub const DEFAULT_LIMIT: usize = 1 << 30;
 
 /// RFC 7932 Appendix A: the static dictionary, words grouped by length.
-static DICTIONARY: &[u8; 122_784] = include_bytes!("brotli_dictionary.bin");
+static DICTIONARY: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    crate::zlib::decompress(include_bytes!("brotli_dictionary.bin.z")).expect("our own file")
+});
 /// log2 of the number of dictionary words of each length (0 = none).
 const WORD_BITS: [u8; 25] = [
     0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5,
@@ -789,7 +793,7 @@ mod tests {
     /// The checksums RFC 7932 gives for its appendices.
     #[test]
     fn tables_match_the_rfc() {
-        assert_eq!(crc32(DICTIONARY), 0x5136_CB04);
+        assert_eq!(crc32(&DICTIONARY), 0x5136_CB04);
         let size: usize = (4..25).map(|l| l << WORD_BITS[l]).sum();
         assert_eq!(size, DICTIONARY.len());
         let mut t = Vec::new();

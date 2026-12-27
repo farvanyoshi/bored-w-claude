@@ -16,6 +16,7 @@ cs-block.workspace = true
 cs-dom.workspace = true
 cs-html.workspace = true
 cs-mem.workspace = true
+cs-net.workspace = true
 cs-codec.workspace = true
 cs-term.workspace = true
 cs-cef = { workspace = true, optional = true }

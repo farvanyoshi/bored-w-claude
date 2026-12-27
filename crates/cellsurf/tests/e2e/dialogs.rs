@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "passwords.rs"]
+mod passwords;
+
 /// Like the other tests' `find_text`, with the toolbar, which the browser's
 /// own questions cover.
 fn find_text(s: &VirtualScreen, text: &str) -> Option<(u32, u32)> {

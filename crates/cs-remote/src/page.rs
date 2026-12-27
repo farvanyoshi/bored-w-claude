@@ -331,6 +331,10 @@ impl Page {
                 let own = t.eval_js(&code);
                 self.evals.insert(own, id);
             }
+            Do::FillLogin(id, origin, user, password) => {
+                let own = t.fill_login(&origin, &user, &password);
+                self.evals.insert(own, id);
+            }
             Do::ScrollToEdge(bottom) => t.scroll_to_edge(bottom),
             Do::Hints => t.request_hints(),
             Do::Respond(id, r) => t.respond_dialog(id, r),

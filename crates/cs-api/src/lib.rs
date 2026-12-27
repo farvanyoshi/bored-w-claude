@@ -19,6 +19,7 @@ pub mod cert;
 pub mod frame;
 pub mod geom;
 pub mod input;
+pub mod login;
 pub mod permission;
 pub mod text;
 
@@ -391,6 +392,14 @@ pub trait Tab {
     /// Ask for clickable elements; arrives as [`TabEvent::HintTargets`].
     fn request_hints(&mut self);
     fn respond_dialog(&mut self, id: u64, response: DialogResponse);
+
+    /// Fill in a login that the user picked for `origin`, in the tab's own
+    /// document (not in frames) and only if that still has that origin. The
+    /// answer is a [`TabEvent::JsResult`] with the returned id, one of the
+    /// words of [`login::fill_script`].
+    fn fill_login(&mut self, origin: &str, user: &str, password: &str) -> u64 {
+        self.eval_js(&login::fill_script(origin, user, password))
+    }
 
     /// The current rendering of the viewport (device pixels, RGBA). The
     /// guard must be dropped before the engine is pumped again.

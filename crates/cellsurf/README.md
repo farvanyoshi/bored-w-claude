@@ -20,6 +20,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/hints.rs` | hint-label generation (Vimium style) |
 | `src/shell/keys.rs` | the keys of NORMAL mode and their commands, `:bind`, `:keys` |
 | `src/shell/reader.js` | the reader view: finds the article and shows it alone |
+| `src/shell/passwords.rs` | logins from `pass`, Bitwarden or 1Password (the script that fills them is cs-api's `login.js`) |
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
 | `src/shell/restore.rs` | the open tabs, written as they change and reopened at the next start |
@@ -127,6 +128,30 @@ comments and hidden parts stay out. It reads at most 60,000 nodes.
 - It needs scripts: with `--no-js` the native engine has no reader view.
 - Text inside a frame or a shadow root isn't found.
 - A page's scripts can spoil their own page's reader view, and nothing else.
+
+## Logins from a password manager
+
+Put `passwords = pass`, `bitwarden` or `1password` in `~/.cellsurf/config` and
+start cellsurf again. On a sign-in page, `gp` (or `:password`) lists the
+logins for the site; Enter fills one in. cellsurf stores none, and nothing is
+filled without that choice. It never submits the form.
+
+- **The exact site only.** A login for `example.com` isn't offered on
+  `www.example.com` or the other way round. Only https pages (and this
+  computer's own, such as `http://localhost`) get any.
+- **`pass`:** name entries after the site, as `example.com` (with a
+  `user: NAME` line below the password) or `example.com/NAME`, in any folder.
+  `gpg` can't ask for your passphrase inside cellsurf's terminal: use a
+  graphical pinentry, or unlock the key first (`pass show` in a shell).
+- **Bitwarden:** the `bw` command, unlocked: `export BW_SESSION=$(bw unlock
+  --raw)` before starting cellsurf. Logins are matched by their URIs.
+- **1Password:** the `op` command, signed in or linked to the desktop app.
+  Items are matched by their websites.
+- **Not filled:** forms inside frames or shadow roots. In sign-ins of two
+  steps, the first `gp` fills the name (if the field says it is one) and the
+  second the password.
+- `bitwarden` and `1password` have only been tried against made-up answers of
+  their commands, not against real accounts.
 
 ## Questions to the user
 

@@ -76,6 +76,13 @@ terminal emulator, and a hostile certificate authority.
   The user's editor starts only on the keys for it (`shell/edit.rs`), gets
   page text as a file with blank lines around it (no "modelines"), and is
   held to the same write rule. A page can't press those keys.
+- **A login is filled only when the user picks it** (`gp`,
+  `cellsurf/src/shell/passwords.rs`): for the exact origin of the page (https,
+  or this computer's), in the tab's own document, not in frames, and only if
+  the engine's own idea of that document's origin still matches when the
+  password arrives (`cs-api/src/login.js`; a sandboxed page has nobody's).
+  The password manager is run by a helper process that hands out one password
+  per choice; `BW_SESSION` and `OP_SESSION_*` are kept from all others.
 - **A page can't take over the window** (`cellsurf/src/shell/guard.rs`): one
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the
@@ -129,7 +136,9 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
 1. All native tabs share one page process, which holds the cookies
    and storage of all sites. A page that takes it over gets those, and can
    ask for connections to the local network; the rule against that is kept
-   in the page process, which alone knows who asks.
+   in the page process, which alone knows who asks. It can also claim to
+   show another site: a login the user then picks for that site would go to
+   it. (The menu names the site; no login leaves without that choice.)
 2. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 3. Of a Content Security Policy these parts have no effect: `style=`

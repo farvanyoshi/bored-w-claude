@@ -127,6 +127,7 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 | `e` | the page's text in `$VISUAL` or `$EDITOR` (`vi` without) |
 | `gc` | its code blocks there (the one under the pointer, or all) |
 | `Ctrl+E` | the focused text box there; what you save goes back into it |
+| `gp` | fill in a login from your [password manager](crates/cellsurf/README.md#logins-from-a-password-manager) |
 | `E` | open the page in the other engine |
 | `i` / `Esc` | INSERT mode (keys go to the page) / back to NORMAL |
 | `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |

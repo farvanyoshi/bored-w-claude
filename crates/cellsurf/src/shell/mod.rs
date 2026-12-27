@@ -10,6 +10,7 @@ mod import;
 mod keys;
 mod lineedit;
 pub mod overlay;
+pub mod passwords;
 mod pickers;
 mod restore;
 mod select;
@@ -77,6 +78,8 @@ pub struct ShellOptions {
     pub session_dir: Option<PathBuf>,
     /// Every tab is private (`--private`).
     pub private: bool,
+    /// The process that asks the user's password manager.
+    pub passwords: Option<passwords::Helper>,
 }
 
 struct TabEntry {
@@ -106,6 +109,8 @@ struct TabEntry {
     reader: Option<u64>,
     /// The script asked for something to edit, until it answers.
     edit: Option<(u64, Edit)>,
+    /// The script that fills in a login, until it answers.
+    filling: Option<u64>,
 }
 
 impl TabEntry {
@@ -131,6 +136,7 @@ impl TabEntry {
             answers: Vec::new(),
             reader: None,
             edit: None,
+            filling: None,
         }
     }
 
@@ -174,6 +180,8 @@ enum MenuAction {
     CopyText(String),
     BookmarkPage,
     Reader,
+    /// Fill in this login of the list that the menu shows.
+    Login(usize),
     OtherEngine,
     ViewSource,
     /// Of the list that the menu shows.
@@ -280,6 +288,7 @@ pub struct Shell {
     /// one line, and the text.
     edit_job: Option<(bool, bool, String)>,
     help: bool,
+    passwords: passwords::Passwords,
     message: Option<(String, Instant, bool)>,
     bookmarks: Bookmarks,
     history: History,
@@ -455,6 +464,7 @@ impl Shell {
                 history_pos: None,
             },
             help: false,
+            passwords: passwords::Passwords::new(opts.passwords),
             message: None,
             bookmarks,
             history: History::load(),
@@ -794,6 +804,7 @@ impl Shell {
                 e.pump();
             }
             self.collect_tab_events();
+            self.password_answers();
             if let Some((to_box, one_line, text)) = self.edit_job.take() {
                 self.run_editor(to_box, one_line, &text);
             }
@@ -1009,6 +1020,12 @@ impl Shell {
                 let what = self.tabs[i].edit.take();
                 if let Some((_, what)) = what.filter(|_| active) {
                     self.edit_answer(what, result);
+                }
+            }
+            TabEvent::JsResult { id, result } if self.tabs[i].filling == Some(id) => {
+                self.tabs[i].filling = None;
+                if active {
+                    self.filled(result);
                 }
             }
             TabEvent::JsResult { result, .. } => {
@@ -1641,6 +1658,7 @@ impl Shell {
             "edit" => self.edit(Edit::Page),
             "edit-code" => self.edit(Edit::Code),
             "edit-box" => self.edit(Edit::Box),
+            "password" => self.ask_for_logins(),
             "hint" => self.start_hints(false),
             "hint-tab" => self.start_hints(true),
             "next-tab" => self.next_tab(1),
@@ -2017,6 +2035,7 @@ impl Shell {
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
             MenuAction::Reader => self.toggle_reader(),
+            MenuAction::Login(i) => self.pick_login(i),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
             MenuAction::ViewSource => {
                 let u = format!("view-source:{}", self.tab().url);
@@ -3055,12 +3074,14 @@ NORMAL mode (:keys lists the keys in force, yours too)
   gr               reader view: the article only (again: the page)
   e / gc           page text / code blocks in $EDITOR
   Ctrl+E           edit the focused text box in $EDITOR
+  gp               fill in a login from your password manager
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab
   :                command (open, tabopen, private, normal, engine, zoom,
                    protocol, js, permissions, block, settings, set,
-                   reader, keys, bind, restore, import, q)
+                   reader, password, keys, bind, restore,
+                   import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

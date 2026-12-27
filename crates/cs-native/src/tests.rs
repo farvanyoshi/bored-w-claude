@@ -23,6 +23,7 @@ mod forms;
 mod frames;
 mod idb;
 mod lists;
+mod login;
 mod media;
 mod messaging;
 mod motion;

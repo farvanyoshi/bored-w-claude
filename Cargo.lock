@@ -159,6 +159,7 @@ dependencies = [
  "cs-html",
  "cs-mem",
  "cs-native",
+ "cs-net",
  "cs-remote",
  "cs-term",
  "cs-xdiff",

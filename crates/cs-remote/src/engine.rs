@@ -860,6 +860,13 @@ impl Tab for RemoteTab {
         id
     }
 
+    fn fill_login(&mut self, origin: &str, user: &str, password: &str) -> u64 {
+        let id = self.id();
+        let (origin, user, password) = (origin.into(), user.into(), password.into());
+        self.tell(Do::FillLogin(id, origin, user, password));
+        id
+    }
+
     fn scroll_to_edge(&mut self, bottom: bool) {
         self.tell(Do::ScrollToEdge(bottom));
     }
