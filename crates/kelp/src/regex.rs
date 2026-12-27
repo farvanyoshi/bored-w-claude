@@ -2052,6 +2052,7 @@ impl Regex {
     ) -> Result<bool, Exhausted> {
         sc.caps.resize(self.ncaps * 2, UNSET);
         sc.regs.resize(self.nregs, UNSET);
+        sc.regs.fill(UNSET);
         let mut m = Matcher {
             re: self,
             input,

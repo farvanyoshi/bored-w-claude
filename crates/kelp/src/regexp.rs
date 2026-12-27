@@ -1093,7 +1093,8 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
     let ctor = species_ctor(vm, &rx, rc)?;
     let flags = flags_of(vm, &rx)?;
     let unicode = flags.contains('u') || flags.contains('v');
-    let direct = matches!(ctor, Value::Obj(o) if o == rc)
+    let direct = !matches!(c.arg(1), Value::Obj(_))
+        && matches!(ctor, Value::Obj(o) if o == rc)
         && is_pristine(vm, &rx)
         && flags_pristine(vm, &rx)
         && match_pristine(vm, rx.as_obj().unwrap());
@@ -1119,9 +1120,9 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
         return finish(vm, out);
     }
     let size = s.len();
-    let pristine = direct || is_pristine(vm, &splitter);
+    let pristine = is_pristine(vm, &splitter);
     if size == 0 {
-        let z = if direct {
+        let z = if direct && pristine {
             let o = rx.as_obj().unwrap();
             let re = matcher(vm, o);
             let caps = match re.exec(s.units(), 0) {
@@ -1134,9 +1135,7 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
                 }
             };
             if let Some(c) = caps {
-                if legacy_enabled(vm, o) {
-                    record_match(vm, &s, &c);
-                }
+                record_match(vm, &s, &c);
                 false
             } else {
                 true
@@ -1163,7 +1162,7 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
             }
             _ => unreachable!(),
         };
-        let legacy = legacy_enabled(vm, o);
+        let legacy = direct || legacy_enabled(vm, o);
         let u = s.units();
         let mut sc = crate::regex::Scratch::default();
         while q < size {
