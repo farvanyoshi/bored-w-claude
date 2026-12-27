@@ -320,3 +320,16 @@ test("an inherited getter can run its own read again on another prototype", () =
   for (let i = 0; i < 4; i++) eq(new A(new A(null)).depth, 1);
   eq(new A(new A(new B(null))).depth, 2);
 });
+
+test("class static blocks have isolated var scopes", () => {
+  let seen;
+  class C {
+    static a = 1;
+    static { var x = 10; }
+    static b = (() => { seen = typeof x; return 2; })();
+    static { let x = 20; if (x !== 20) throw new Error("static block let"); }
+  }
+  eq(C.a, 1);
+  eq(C.b, 2);
+  eq(seen, "undefined");
+});
