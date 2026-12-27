@@ -1307,6 +1307,23 @@ impl Vm {
         }
     }
 
+    /// ECMA-262 GetFunctionRealm: throws TypeError on a revoked proxy chain.
+    fn check_function_realm(&mut self, mut o: ObjRef) -> Result<(), Value> {
+        for _ in 0..10_000 {
+            match &self.heap.get(o).kind {
+                Kind::Bound(b) => o = b.target,
+                Kind::Proxy(p) => match p.target {
+                    Some(t) => o = t,
+                    None => {
+                        return self.type_error("Cannot perform 'construct' on a revoked proxy")
+                    }
+                },
+                _ => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
     /// The prototype for objects created by `new_target` (its `prototype`
     /// property, or `default` when that isn't an object).
     pub fn proto_from_ctor(
@@ -1317,7 +1334,10 @@ impl Vm {
         let pk = self.names.prototype.clone();
         match self.get_prop(new_target, &pk, &Value::Obj(new_target))? {
             Value::Obj(p) => Ok(p),
-            _ => Ok(default),
+            _ => {
+                self.check_function_realm(new_target)?;
+                Ok(default)
+            }
         }
     }
 
@@ -2819,13 +2839,13 @@ impl Vm {
                             tri!(self.type_error::<()>("Super constructor is not a constructor"));
                             unreachable!()
                         };
+                        let r = tri!(self.construct(&Value::Obj(sup), &args, nt));
                         if !matches!(self.frames[fi].this, Value::Empty) {
                             tri!(self.throw::<()>(
                                 ErrKind::Reference,
                                 "Super constructor may only be called once"
                             ));
                         }
-                        let r = tri!(self.construct(&Value::Obj(sup), &args, nt));
                         self.frames[fi].this = r.clone();
                         // `super()` in direct eval code binds the caller's `this`
                         let mut j = fi;
