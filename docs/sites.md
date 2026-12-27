@@ -4,10 +4,11 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-27 (main 52373f7, the code of 0.3.0)
+## Run of 2026-12-27 (main 52373f7)
 
 Both columns are from one run, three pages at a time, from a cloud datacenter
-with 4 cores. "Looks wrong" means the page passes the check but the screenshot
+with 4 cores. The native sites were run again after the last script engine
+changes (142b4bb), with nothing newly broken. "Looks wrong" means the page passes the check but the screenshot
 shows a fault.
 
 | Site | Native | Chromium |

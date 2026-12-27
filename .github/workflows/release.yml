@@ -105,7 +105,7 @@ jobs:
             * **Your own keys:** `:bind gn next-tab`; `:keys` lists them all.
             * **Your editor:** `e` opens a page's text in `$EDITOR`, `gc` its code, and `Ctrl+E` edits the focused text box there.
             * **Password managers:** `gp` fills a login from pass, Bitwarden or 1Password.
-            * **Faster** on heavy pages, and low-data mode over SSH sends only the toolbar rows that changed.
+            * **Faster** scripts and heavy pages, and low-data mode over SSH sends only the toolbar rows that changed.
 
             ## Chromium
 
