@@ -1,7 +1,7 @@
 # cs-remote: the native engine in a process of its own
 
-On Linux the native engine runs in a second cellsurf (`cellsurf
---page-process`), which is locked up before it sees any page. A page that
+The native engine runs in a second cellsurf (`cellsurf --page-process`), which
+is locked up before it sees any page. A page that
 finds a mistake in the engine is then in a process that can compute, and
 little else. The first process has the terminal, the user's files and the
 network, and hands out what the rules allow.
@@ -14,7 +14,8 @@ network, and hands out what the rules allow.
 | `src/files.rs` | first process: which of the user's files pages may have |
 | `src/page.rs` | page process: its start, and the loop around `NativeEngine` |
 | `src/ask.rs` | page process: asks where `cs-net`, `cs-audio` and `cs-block` would act by themselves |
-| `src/jail.rs` | Landlock and the filter of system calls (seccomp); also `write_only_below`, which confines all of cellsurf |
+| `src/jail.rs` | Linux: Landlock and the filter of system calls (seccomp); also `write_only_below`, which confines all of cellsurf |
+| `src/jail_mac.rs` | macOS: the rules for the system's sandbox |
 | `src/proto.rs` | the messages |
 | `src/wire.rs` | messages to bytes and back |
 | `src/sys.rs` | passing file descriptors, and what a page process gives up at its start |
@@ -27,8 +28,9 @@ network, and hands out what the rules allow.
   whether a request is on a block list. Each request comes with a socket of
   its own, on which the answer and, for a connection, a file or sound, the
   file descriptor or the samples go.
-- **Not** connect by itself, start programs, make memory executable, signal
-  or trace other processes, or open the terminal.
+- **Not** connect by itself, start programs, signal or trace other processes,
+  read their environment, or open the terminal. On Linux it can't make memory
+  executable either.
 
 TLS is spoken in the page process: the first one only opens the connection.
 
@@ -39,6 +41,9 @@ TLS is spoken in the page process: the first one only opens the connection.
 - Code of the engine that opens a file or a connection goes through
   `cs_net::host`, or it fails when locked up. A new system call has to be in
   the list in `jail.rs`. `strace -f -e status=failed` shows what is missing.
+  On macOS a new use of the system needs a rule, and a new system call a place
+  in the list, in `jail_mac.rs`; `log show --last 5m --predicate
+  'eventMessage CONTAINS "deny("'` shows what the sandbox refused.
 - A URL that the shell takes from a page process passes
   `Files::may_name`, so that it can't lead the user to open a file for it.
 
@@ -67,7 +72,8 @@ that starts with a dot on the way there. A directory the user looks at, and
 with `--file-access` the directory of the page, allows all files but the
 hidden ones. What the user typed or picked counts (`Engine::chosen`), not a
 tab that a page opened or that comes back from the last run. Nothing in
-`/proc`, `/sys` and `/dev` is given out, whoever asks.
+`/proc`, `/sys` and `/dev` is given out, whoever asks. On macOS `Library`,
+where programs keep their files, counts as hidden.
 
 ## What it doesn't do
 
@@ -76,7 +82,12 @@ tab that a page opened or that comes back from the last run. Nothing in
 - If the kernel has no Landlock (before 5.13), only the filter of system
   calls holds: the process can still read files. Landlock's rules on
   connections and signals came with 6.7 and 6.12, but the filter covers both.
-- macOS: the engine still runs in cellsurf's own process.
+- On macOS there is no old system to make allowances for: if the sandbox can't
+  be entered, the page process ends. (`--no-sandbox` does without.) The
+  sandbox is the one that Chromium uses; Apple doesn't document its rules.
+- On macOS a page process can use up the system's open files: the kernel never
+  closes a descriptor that was sent if the message is read without room for
+  it, and a process can do that to itself.
 
 ## Tests
 
