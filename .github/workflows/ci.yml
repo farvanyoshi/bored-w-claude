@@ -1,5 +1,5 @@
 # CI for cellsurf. Only the `chromium` job builds and runs the Chromium engine
-# (cs-cef): its tests need a 333 MB download, cached between runs. Everything
+# (cs-cef): its tests need a 262 MB download, cached between runs. Everything
 # else builds with --no-default-features.
 name: CI
 

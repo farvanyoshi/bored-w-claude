@@ -24,7 +24,7 @@ Run the same command again to upgrade. To uninstall, delete
 ## Chromium (optional)
 
 cellsurf has its own engine, and Chromium as a second one. Chromium is not in
-the download (135 to 431 MB more) and nothing fetches it unless you ask. The
+the download (105 to 320 MB more) and nothing fetches it unless you ask. The
 installer asks, and the answer is no unless you say yes. Where there is no
 terminal to ask on, it is left out. To answer in advance:
 

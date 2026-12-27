@@ -132,13 +132,13 @@ fn mutated_fixtures_never_panic() {
             failures.push(format!("brotli stream round {round}"));
         }
     }
-    let archive = fs::read(dir.join("pax.tar.bz2")).unwrap();
-    let tar = cs_codec::bzip2::decompress(&archive).unwrap();
+    let archive = fs::read(dir.join("pax.tar.xz")).unwrap();
+    let tar = cs_codec::xz::decompress(&archive).unwrap();
     for round in 0..rounds {
         let (bad, bad_tar) = (mutate(&archive, &mut rng), mutate(&tar, &mut rng));
         cases += 1;
         let r = catch_unwind(AssertUnwindSafe(|| {
-            let _ = cs_codec::bzip2::decompress(&bad);
+            let _ = cs_codec::xz::decompress(&bad);
             let mut t = cs_codec::tar::Archive::new(&bad_tar[..]);
             while let Ok(Some(_)) = t.next_entry() {}
         }));
