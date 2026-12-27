@@ -320,3 +320,24 @@ test("an inherited getter can run its own read again on another prototype", () =
   for (let i = 0; i < 4; i++) eq(new A(new A(null)).depth, 1);
   eq(new A(new A(new B(null))).depth, 2);
 });
+
+test("#x in respects relational precedence and no_in", () => {
+  class C {
+    #x;
+    static check(o) { return #x in o === true && (#x in o); }
+  }
+  const c = new C();
+  eq(C.check(c), true);
+  eq(C.check({}), false);
+  for (const bad of [
+    "class C { #x; m(o) { return !#x in o; } }",
+    "class C { #x; m(o) { return 1 + #x in o; } }",
+    "class C { #x; m(o) { return 1 < #x in o; } }",
+    "class C { #x; #y; m(o) { return #x in #y in o; } }",
+    "class C { #x; m(o) { for (#x in o;;) break; } }",
+  ]) {
+    let ok = false;
+    try { eval(bad); } catch (e) { ok = e instanceof SyntaxError; }
+    eq(ok, true, bad);
+  }
+});
