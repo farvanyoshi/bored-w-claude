@@ -97,16 +97,11 @@ fn describe(vm: &mut Vm, c: &Call) -> JsResult {
 /// Sort an array of values (no undefined) by their string values: the
 /// default `sort` order, done natively since it calls no user callbacks
 /// except `toString` conversions.
-fn sort_default(vm: &mut Vm, c: &Call) -> JsResult {
-    let items = vm.array_items(&c.arg(0));
-    let mut keyed = Vec::with_capacity(items.len());
-    for v in items {
-        let k = vm.to_string(&v)?;
-        keyed.push((k, v));
-    }
-    keyed.sort_by(|a, b| a.0.units().cmp(b.0.units()));
-    let out: Vec<Value> = keyed.into_iter().map(|(_, v)| v).collect();
-    Ok(Value::Obj(vm.new_array(out)))
+fn merge_sort(vm: &mut Vm, c: &Call) -> JsResult {
+    let mut items = vm.array_items(&c.arg(0));
+    let cmp = c.arg(1);
+    crate::builtins::array::merge_sort_slice(vm, &mut items, &cmp)?;
+    Ok(Value::Obj(vm.new_array(items)))
 }
 
 /// The intrinsic Call(f, this, ...args). The interpreter turns calls to
@@ -248,7 +243,7 @@ pub fn install(vm: &mut Vm) {
         ("toLength", 1, to_length),
         ("toIntegerOrInfinity", 1, to_integer),
         ("toPropertyKey", 1, to_property_key),
-        ("sortDefault", 1, sort_default),
+        ("mergeSort", 2, merge_sort),
         ("describe", 1, describe),
         ("isConstructor", 1, is_constructor),
         ("isPromise", 1, is_promise),

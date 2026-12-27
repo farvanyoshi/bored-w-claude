@@ -796,6 +796,224 @@ fn reduce_right(vm: &mut Vm, c: &Call) -> JsResult {
     reduce_impl(vm, c, true)
 }
 
+fn check_comparator(vm: &mut Vm, cmp: &Value) -> Result<(), Value> {
+    if !matches!(cmp, Value::Undefined) && !vm.is_callable(cmp) {
+        return vm.type_error("The comparison function must be either a function or undefined");
+    }
+    Ok(())
+}
+
+fn cmp_gt(vm: &mut Vm, cmp: &Value, a: &Value, b: &Value) -> Result<bool, Value> {
+    let args = [a.clone(), b.clone()];
+    let r = vm.call(cmp, Value::Undefined, &args)?;
+    match r {
+        Value::Num(n) => Ok(n > 0.0),
+        other => Ok(vm.to_number(&other)? > 0.0),
+    }
+}
+
+/// Stable bottom-up merge sort using only `cmp(earlier, later) > 0` (so
+/// boolean and NaN-returning comparators match spec). Also used by
+/// `TypedArray.prototype.sort` via `prelude::merge_sort`.
+pub(crate) fn merge_sort_slice(vm: &mut Vm, vals: &mut [Value], cmp: &Value) -> Result<(), Value> {
+    let n = vals.len();
+    if n <= 1 {
+        return Ok(());
+    }
+    const RUN: usize = 16;
+    let mut lo = 0;
+    while lo < n {
+        let hi = (lo + RUN).min(n);
+        for i in (lo + 1)..hi {
+            let x = vals[i].clone();
+            let mut j = i;
+            while j > lo && cmp_gt(vm, cmp, &vals[j - 1], &x)? {
+                vals.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        lo += RUN;
+    }
+    if n <= RUN {
+        return Ok(());
+    }
+    let mut dst = vec![Value::Undefined; n];
+    let mut in_dst = false;
+    let mut w = RUN;
+    while w < n {
+        let (src, out): (&[Value], &mut [Value]) = if in_dst {
+            (&dst, vals)
+        } else {
+            (vals, &mut dst)
+        };
+        let mut lo = 0;
+        while lo < n {
+            let mid = (lo + w).min(n);
+            let hi = (lo + 2 * w).min(n);
+            if mid >= hi {
+                out[lo..hi].clone_from_slice(&src[lo..hi]);
+                break;
+            }
+            let (mut i, mut j, mut k) = (lo, mid, lo);
+            while i < mid && j < hi {
+                if cmp_gt(vm, cmp, &src[i], &src[j])? {
+                    out[k] = src[j].clone();
+                    j += 1;
+                } else {
+                    out[k] = src[i].clone();
+                    i += 1;
+                }
+                k += 1;
+            }
+            while i < mid {
+                out[k] = src[i].clone();
+                i += 1;
+                k += 1;
+            }
+            while j < hi {
+                out[k] = src[j].clone();
+                j += 1;
+                k += 1;
+            }
+            lo += 2 * w;
+        }
+        in_dst = !in_dst;
+        w *= 2;
+    }
+    if in_dst {
+        vals.clone_from_slice(&dst);
+    }
+    Ok(())
+}
+
+fn sort_default_vec(vm: &mut Vm, vals: &mut Vec<Value>) -> Result<(), Value> {
+    let mut keyed = Vec::with_capacity(vals.len());
+    for v in vals.drain(..) {
+        let k = vm.to_string(&v)?;
+        keyed.push((k, v));
+    }
+    keyed.sort_by(|a, b| a.0.units().cmp(b.0.units()));
+    vals.extend(keyed.into_iter().map(|(_, v)| v));
+    Ok(())
+}
+
+fn sort(vm: &mut Vm, c: &Call) -> JsResult {
+    let cmp = c.arg(0);
+    check_comparator(vm, &cmp)?;
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let a = o.as_obj().unwrap();
+    let len = vm.length_of(&o)?;
+    let mut vals: Vec<Value> = Vec::new();
+    let mut undefs: usize = 0;
+    let fast_in = match &vm.heap.get(a).kind {
+        Kind::Array(el) if el.len() == len && el.iter().all(|v| !matches!(v, Value::Empty)) => {
+            vals.reserve(len);
+            for v in el {
+                if matches!(v, Value::Undefined) {
+                    undefs += 1;
+                } else {
+                    vals.push(v.clone());
+                }
+            }
+            true
+        }
+        _ => false,
+    };
+    if !fast_in {
+        for k in 0..len {
+            vm.tick()?;
+            if let Some(v) = elem_if_present(vm, &o, a, k)? {
+                if matches!(v, Value::Undefined) {
+                    undefs += 1;
+                } else {
+                    vals.push(v);
+                }
+            }
+        }
+    }
+    if matches!(cmp, Value::Undefined) {
+        sort_default_vec(vm, &mut vals)?;
+    } else {
+        merge_sort_slice(vm, &mut vals, &cmp)?;
+    }
+    let n = vals.len();
+    let total_present = n + undefs;
+    if fast_in && total_present == len {
+        let obj = vm.heap.get_mut(a);
+        if obj.elem_flags == WEC && obj.extensible && !obj.len_ro {
+            if let Kind::Array(el) = &mut obj.kind {
+                if el.len() == len && el.iter().all(|v| !matches!(v, Value::Empty)) {
+                    vals.resize(len, Value::Undefined);
+                    *el = vals;
+                    return Ok(o);
+                }
+            }
+        }
+    }
+    let mut k = 0;
+    for v in vals {
+        vm.tick()?;
+        vm.set_elem(&o, &idx(k), v, true)?;
+        k += 1;
+    }
+    for _ in 0..undefs {
+        vm.tick()?;
+        vm.set_elem(&o, &idx(k), Value::Undefined, true)?;
+        k += 1;
+    }
+    while k < len {
+        vm.tick()?;
+        if vm.has_property(a, &key(k))? {
+            vm.delete_value(&o, &key(k), true)?;
+        }
+        k += 1;
+    }
+    Ok(o)
+}
+
+fn to_sorted(vm: &mut Vm, c: &Call) -> JsResult {
+    let cmp = c.arg(0);
+    check_comparator(vm, &cmp)?;
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let a = o.as_obj().unwrap();
+    let len = vm.length_of(&o)?;
+    check_array_len(vm, len)?;
+    let mut vals: Vec<Value> = Vec::new();
+    let mut undefs: usize = 0;
+    let fast_in = match &vm.heap.get(a).kind {
+        Kind::Array(el) if el.len() == len && el.iter().all(|v| !matches!(v, Value::Empty)) => {
+            vals.reserve(len);
+            for v in el {
+                if matches!(v, Value::Undefined) {
+                    undefs += 1;
+                } else {
+                    vals.push(v.clone());
+                }
+            }
+            true
+        }
+        _ => false,
+    };
+    if !fast_in {
+        for k in 0..len {
+            vm.tick()?;
+            let v = vm.get_elem(&o, &idx(k))?;
+            if matches!(v, Value::Undefined) {
+                undefs += 1;
+            } else {
+                vals.push(v);
+            }
+        }
+    }
+    if matches!(cmp, Value::Undefined) {
+        sort_default_vec(vm, &mut vals)?;
+    } else {
+        merge_sort_slice(vm, &mut vals, &cmp)?;
+    }
+    vals.resize(vals.len() + undefs, Value::Undefined);
+    Ok(Value::Obj(vm.new_array(vals)))
+}
+
 pub fn install(vm: &mut Vm) {
     let ap = vm.realm.array_proto;
     let ctor = vm.make_ctor("Array", 1, array_ctor, ap);
@@ -818,6 +1036,8 @@ pub fn install(vm: &mut Vm) {
     vm.method(ap, "includes", 1, includes);
     vm.method(ap, "reduce", 1, reduce);
     vm.method(ap, "reduceRight", 1, reduce_right);
+    vm.method(ap, "sort", 1, sort);
+    vm.method(ap, "toSorted", 1, to_sorted);
     vm.method(ap, "fill", 1, fill);
     vm.method(ap, "at", 1, at);
     vm.method(ap, "copyWithin", 2, copy_within);
