@@ -47,6 +47,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use cs_css::style::Overflow;
 use cs_css::transform::Mat;
 use cs_css::{Color, ComputedStyle, StyleMap};
 use cs_dom::{Document, NodeId};
@@ -439,6 +440,22 @@ pub fn layout(
     relayout(old, &HashSet::new(), doc, styles, fonts, images, vw, vh)
 }
 
+/// The `overflow` of the root, or of `<body>` where the root's is
+/// `visible`, is the viewport's: that box itself doesn't clip.
+fn viewport_overflow(root: &mut Fragment, body: Option<NodeId>) {
+    let visible = |f: &Fragment| {
+        f.style.overflow_x == Overflow::Visible && f.style.overflow_y == Overflow::Visible
+    };
+    let from_body = visible(root);
+    root.clip = false;
+    root.unfinish();
+    let body = root.children.iter_mut().find(|c| c.node == body);
+    if let Some(b) = body.filter(|b| b.node.is_some()) {
+        b.clip = !from_body && !visible(b);
+        b.unfinish();
+    }
+}
+
 /// [`layout`], using again what it can of the `old` layout of the same
 /// document with the same fonts. `changed` must have every element whose
 /// style, attributes, children, text, form state or image is not what it was
@@ -493,6 +510,7 @@ pub fn relayout(
     let mut root = block::layout_root(&ctx, &root_box);
     absolutize(&mut root, 0.0, 0.0);
     let resolved = resolve_abs(&ctx, &mut root);
+    viewport_overflow(&mut root, doc.body());
 
     // canvas background: root, else <body> (HTML)
     let mut canvas_background = Color::WHITE;
