@@ -93,8 +93,13 @@ pub enum Change {
         name: String,
         old: Option<String>,
     },
-    /// `child`, which is not text, came to or went from `parent`.
-    Child { parent: NodeId, child: NodeId },
+    /// `child`, which is not text, came to or went from `parent`, where it
+    /// was the last element or not.
+    Child {
+        parent: NodeId,
+        child: NodeId,
+        last: bool,
+    },
     /// Text below `parent` changed; `empties`: between some and none.
     Text { parent: NodeId, empties: bool },
     /// A custom element was upgraded.
@@ -442,9 +447,16 @@ impl Document {
     }
 
     /// `child` came to or went from `parent`.
-    fn child_changed(&mut self, parent: NodeId, child: NodeId) {
+    /// `next` was or is behind it.
+    fn child_changed(&mut self, parent: NodeId, child: NodeId, next: Option<NodeId>) {
         if self.text(child).is_none() {
-            return self.changed(Change::Child { parent, child });
+            let mut behind = std::iter::successors(next, |&n| self.node(n).next_sibling);
+            let last = !behind.any(|n| self.is_element(n));
+            return self.changed(Change::Child {
+                parent,
+                child,
+                last,
+            });
         }
         // is there anything else to make it non-empty?
         let others = |k: &NodeId| match &self.node(*k).data {
@@ -498,7 +510,7 @@ impl Document {
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;
-        self.child_changed(p, id);
+        self.child_changed(p, id, next);
     }
 
     /// Insert `child` into `parent` before `reference` (append if None).
@@ -554,7 +566,7 @@ impl Document {
             }
         }
         self.tree_changing(parent, child);
-        self.child_changed(parent, child);
+        self.child_changed(parent, child, self.node(child).next_sibling);
         self.ranges_inserted(parent, child);
     }
 
@@ -841,11 +853,13 @@ mod tests {
             (true, text(style, true))
         );
         assert_eq!(step(&|d| d.set_text(b, "p{}")), (true, text(style, false)));
-        let gone = Change::Child {
+        let gone = |child, last| Change::Child {
             parent: ROOT,
-            child: p,
+            child,
+            last,
         };
-        assert_eq!(step(&|d| d.detach(p)), (true, Some(gone)));
+        assert_eq!(step(&|d| d.detach(p)), (true, Some(gone(p, false))));
+        assert_eq!(step(&|d| d.detach(style)), (true, Some(gone(style, true))));
         for i in 0..=MAX_CHANGES {
             d.set_attr(p, "id", &i.to_string());
         }

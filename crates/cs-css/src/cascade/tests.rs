@@ -948,6 +948,37 @@ fn only_ex_sees_the_fonts() {
     }
 }
 
+/// An element that goes from the end of its parent leaves those before it
+/// alone, unless rules look ahead.
+#[test]
+fn what_goes_from_the_end_touches_little() {
+    for (css, most) in [
+        ("body > :not(:first-child) b { color: red }", 1),
+        ("body > :nth-last-child(2) b { color: red }", 5),
+    ] {
+        let html = "<body><p><b>1</b></p><p><b>2</b></p>";
+        let mut doc = cs_html::parse_document(html, false);
+        let (ctx, state) = Default::default();
+        let mut c = Cascade::new();
+        c.add_author_sheet(css, &|u| u.into(), &ctx);
+        let body = doc.body().unwrap();
+        let add = |doc: &mut Document| {
+            let e = doc.create_element("i", cs_dom::Namespace::Html, vec![]);
+            doc.append_child(body, e);
+            e
+        };
+        let probe = add(&mut doc);
+        let mut map = c.compute(&doc, &ctx, &state);
+        doc.take_changes();
+        crate::stats::reset();
+        doc.detach(probe);
+        add(&mut doc);
+        let changes = doc.take_changes();
+        c.update(&doc, &ctx, &state, &mut map, &changes).unwrap();
+        assert_eq!(crate::stats::elements_styled(), most, "{css}");
+    }
+}
+
 /// Nor does what is under the mouse, but for those with a rule about it.
 #[test]
 fn hovering_touches_little() {

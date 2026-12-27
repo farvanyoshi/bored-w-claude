@@ -44,7 +44,7 @@ pub(crate) fn add_changes(
     };
     for c in &changes.list {
         let (n, seen) = match c {
-            Change::Child { parent, child } => {
+            Change::Child { parent, child, .. } => {
                 slots_of(*parent, stale);
                 let parent = doc.shadow_host(*parent).unwrap_or(*parent);
                 (parent, special(parent) || !known || stale.contains(child))

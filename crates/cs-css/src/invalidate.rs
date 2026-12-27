@@ -581,7 +581,7 @@ impl Features {
                     }
                 }
                 Change::Shadow(host) => out.reslot(doc, Some(*host)),
-                Change::Child { parent, child } => {
+                Change::Child { parent, child, .. } => {
                     // a slot's fallback shows or hides
                     out.slots(doc, *parent);
                     if *parent == ROOT {
@@ -797,20 +797,34 @@ impl Stale {
     }
 }
 
-/// How many of `kids`, the elements in `parent`, are before all that came
-/// (0 if others went).
+/// How many of `kids`, the elements in `parent`, are before all that came or
+/// went.
 fn first_new(kids: &[NodeId], parent: NodeId, changes: &Changes) -> usize {
-    let mut new = HashSet::new();
+    // how often each did, and if it was behind all others each time
+    let mut new: HashMap<NodeId, (u32, bool)> = HashMap::new();
     for c in &changes.list {
         match c {
-            // (one that went and came back is there twice)
-            Change::Child { parent: p, child } if *p == parent && !new.insert(*child) => return 0,
+            Change::Child {
+                parent: p,
+                child,
+                last,
+            } if *p == parent => {
+                let (times, ends) = new.entry(*child).or_insert((0, true));
+                *times += 1;
+                *ends &= last;
+            }
             _ => {}
         }
     }
-    let first = kids.iter().position(|k| new.contains(k));
-    let came = kids.iter().filter(|k| new.contains(k)).count();
-    first.filter(|_| came == new.len()).unwrap_or(0)
+    let first = kids.iter().position(|k| new.contains_key(k));
+    let there: HashSet<&NodeId> = kids.iter().collect();
+    // where one was that went (and maybe came back) is known only of the last
+    let known =
+        |(k, (times, ends)): (&NodeId, &(u32, bool))| *ends || (*times == 1 && there.contains(k));
+    match new.iter().all(known) {
+        true => first.unwrap_or(kids.len()),
+        false => 0,
+    }
 }
 
 fn child_of(c: &Change) -> Option<NodeId> {
