@@ -164,9 +164,8 @@ decodes), SVG (inline and as images: shapes, paths, gradients, clip paths,
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
-Not yet: subgrid, SVG filters and 3D transforms. Pages that
+Not yet: SVG filters and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
-The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 
 ### JavaScript in the native engine
 
@@ -242,14 +241,10 @@ Following a link, submitting a form or editing text happens only if no
 listener cancelled it. The `c` console evaluates in the page and shows its
 `console.log` output.
 
-**Not yet** (planned next):
-- binary bodies (`arrayBuffer()`, `responseType = 'arraybuffer'`: the
-  engine has no typed arrays yet, so `TextEncoder.encode` returns a plain
-  array of bytes), streams, `blob:` URLs, WebSocket;
-- Service Workers, the Cache API, Web Workers;
+**Not yet:** Service Workers, the Cache API and WebAssembly.
 
-`confirm()` returns false and `prompt()` returns null: there's no nested
-event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
+`alert()`, `confirm()` and `prompt()` wait for your answer; in a background
+tab `confirm()` and `prompt()` are cancelled at once.
 
 **Hostile pages.** The native engine runs in a process of its own
 that can't open your files, connect by itself or start programs; the browser
@@ -287,13 +282,11 @@ an error page while the other tabs carry on. Page input is bounded:
   sequence that runs on (over 64 bytes of CSI, 64 KiB of OSC, DCS, APC or
   PM) is dropped, never typed.
 
-Not bounded yet: the size of a document, the number of DOM nodes and the
-script heap. A page that uses up the memory (a 50 MB text node, endless
-`document.write`, a huge `innerHTML`) still ends the whole browser,
-because a failed allocation aborts the process
-([VERIFICATION.md](VERIFICATION.md), F9). Storms of timers or history
-entries (10,000 intervals, 100,000 `pushState` calls) leave the browser
-alive but take about 30 s to settle (F11).
+Memory is bounded too: a page that takes the browser past `memory_limit`
+(MiB, or `--memory-limit`; 0 turns it off) is stopped with an error page.
+Storms of timers or history entries (10,000 intervals, 100,000 `pushState`
+calls) leave the browser alive but take about 30 s to settle
+([VERIFICATION.md](VERIFICATION.md), F11).
 
 `--no-js` (or `javascript = false` in the config) turns scripts off.
 
