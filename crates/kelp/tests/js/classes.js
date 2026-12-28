@@ -321,6 +321,16 @@ test("an inherited getter can run its own read again on another prototype", () =
   eq(new A(new A(new B(null))).depth, 2);
 });
 
+test("super() runs construct before checking whether this is already bound", () => {
+  let calls = 0;
+  class Base { constructor() { calls++; } }
+  class Sub extends Base { constructor() { super(); super(); } }
+  let threw = false;
+  try { new Sub(); } catch (e) { threw = e instanceof ReferenceError; }
+  eq(threw, true);
+  eq(calls, 2);
+});
+
 test("class static blocks have isolated var scopes", () => {
   let seen;
   class C {

@@ -63,6 +63,9 @@ fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
     }
     // en-US: grouping, up to 3 fraction digits
     let s = numfmt::to_fixed(n.abs(), 3);
+    if s.contains(['e', 'E']) {
+        return Ok(Value::str(&if n < 0.0 { format!("-{s}") } else { s }));
+    }
     let (int, frac) = s.split_once('.').unwrap_or((&s, ""));
     let frac = frac.trim_end_matches('0');
     let mut g = String::new();

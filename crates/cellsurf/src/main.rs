@@ -5,9 +5,12 @@ mod args;
 mod chromium;
 mod demo;
 mod paths;
+mod print;
 mod session;
 mod shell;
+mod watch;
 
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -113,8 +116,26 @@ fn main() {
         || args.dump_console.is_some()
         || args.dump_boxes.is_some()
         || args.dump_text.is_some()
+        || args.print.is_some()
     {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
+        // (kept from before the redirection below)
+        let stdout = std::io::stdout().as_fd().try_clone_to_owned();
+        // a script's user gets the engine and scripts they browse with
+        let mut args = args;
+        if args.print.is_some() {
+            let config = shell::store::Config::load();
+            args.engine = args.engine.or(config.get("engine").map(String::from));
+            if args.no_js || config.flag("javascript") == Some(false) {
+                let what = if args.watch.is_some() {
+                    "--watch"
+                } else {
+                    "--print"
+                };
+                eprintln!("cellsurf: {what} needs JavaScript, which is turned off");
+                std::process::exit(1);
+            }
+        }
         // Chromium and its child processes write their own diagnostics
         // (D-Bus, TLS, GPU notices) to stdout/stderr. Here they would bury
         // cellsurf's lines, so they go to the log file, as in interactive
@@ -147,12 +168,35 @@ fn main() {
                 height: args.size.1,
                 scale: args.scale,
             },
-            settle: Duration::from_millis(args.wait_ms),
+            // (a page half filled in would look changed)
+            settle: Duration::from_millis(match args.watch {
+                Some(_) => args.wait_ms.max(2000),
+                None => args.wait_ms,
+            }),
             timeout: Duration::from_secs(30),
+            patience: match args.print {
+                Some(_) => Duration::from_millis(args.wait_ms.saturating_add(5000)),
+                None => Duration::MAX,
+            },
             probe: args.dump_boxes.is_some(),
             text: args.dump_text.is_some(),
             verbose: args.verbose,
+            scripts: print::scripts(&args),
+            pages_only: args.watch.is_some(),
         };
+        if let Some(every) = args.watch {
+            let r = stdout.map_err(|e| e.to_string()).and_then(|out| {
+                let mut out = std::fs::File::from(out);
+                watch::run(engine.as_mut(), &url, &opts, every, &mut out, &say)
+            });
+            engine.shutdown();
+            paths::cleanup_temp_profile();
+            if let Err(e) = r {
+                say(&format!("cellsurf: {e}"));
+                std::process::exit(1);
+            }
+            return;
+        }
         let r = cs_xdiff::dump::render(engine.as_mut(), &url, &opts, &say).and_then(|d| {
             // each output is made only when asked for (PNG encoding is not free)
             let write = |out: &Option<String>, bytes: &dyn Fn() -> Vec<u8>| match out {
@@ -166,9 +210,15 @@ fn main() {
             })?;
             write(&args.dump_text, &|| {
                 d.text.clone().unwrap_or_default().into_bytes()
-            })
+            })?;
+            let Some(format) = args.print else {
+                return Ok(());
+            };
+            let out = stdout.map_err(|e| e.to_string())?;
+            print::write(&mut std::fs::File::from(out), format, &d, &say)
         });
         engine.shutdown();
+        paths::cleanup_temp_profile();
         if let Err(e) = r {
             say(&format!("cellsurf: {e}"));
             std::process::exit(1);

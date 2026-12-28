@@ -475,7 +475,11 @@ impl BigInt {
                 carry >>= 32;
             }
         }
-        Ok(BigInt::make(false, mag))
+        let bi = BigInt::make(false, mag);
+        if bi.bit_len() > MAX_BITS {
+            return Err(ParseError::TooBig);
+        }
+        Ok(bi)
     }
 
     /// StringToBigInt: whitespace around, then a decimal integer with an
@@ -756,7 +760,7 @@ impl BigInt {
         }
         let r = self.as_uint_n(bits)?;
         if r.bit_len() == bits {
-            r.sub(&BigInt::make(false, shl_mag(&[1], bits)))
+            Some(BigInt::make(true, sub_mag(&shl_mag(&[1], bits), &r.mag)))
         } else {
             Some(r)
         }

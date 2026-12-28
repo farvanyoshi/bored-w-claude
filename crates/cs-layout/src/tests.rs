@@ -435,6 +435,21 @@ fn hit_test_finds_absolutely_positioned_links() {
 }
 
 #[test]
+fn a_static_overflow_box_does_not_clip_what_is_positioned_outside_it() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div style='width:20px;height:20px;overflow:hidden'>\
+         <div id=a style='position:absolute;left:0;top:50px;width:30px;height:30px'></div></div>\
+         <div style='position:relative;width:20px;height:20px;overflow:hidden'>\
+         <div id=b style='position:absolute;left:0;top:100px;width:30px;height:30px'></div></div>",
+        800.0,
+    );
+    let id = |i| d.get_element_by_id(i).unwrap();
+    assert_eq!(r.hit_test(10.0, 60.0, 0.0), Some(id("a")));
+    // `b` is positioned in the box that clips it
+    assert_ne!(r.hit_test(10.0, 130.0, 0.0), Some(id("b")));
+}
+
+#[test]
 fn collapsed_borders_split_half_into_cells_and_table() {
     // 1px borders everywhere: each cell holds half of each side, the
     // table the outer halves (CSS 2.1 §17.6.2)
@@ -1688,4 +1703,21 @@ fn content_taller_than_an_aspect_ratio_is_not_aligned_within_it() {
         let b = frag(&d, &r, id).rect;
         assert!(near(b.y, y), "{id}: {}", b.y);
     }
+}
+
+#[test]
+fn the_viewport_takes_the_overflow_of_the_root_or_body() {
+    // an app that is positioned over an empty body (YouTube)
+    let page = "<!doctype html><style>body{margin:0;overflow:hidden}</style>\
+        <body><div id=app style='position:absolute;top:0;left:0;width:100px;height:900px'></div>";
+    let (d, r) = lay(page, 800.0);
+    let body = frag(&d, &r, "app");
+    assert_eq!(body.rect.h, 900.0);
+    assert!(r.height >= 900.0, "{}", r.height);
+    // once the root has its own, the body's is the body's
+    let (_, r) = lay(
+        &page.replace("<style>", "<style>html{overflow:scroll}"),
+        800.0,
+    );
+    assert!(r.root.unwrap().children.iter().any(|c| c.clip));
 }

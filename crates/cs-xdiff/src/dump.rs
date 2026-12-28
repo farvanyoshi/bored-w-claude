@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use cs_api::{Engine, LogLevel, TabEvent, Viewport};
+use cs_api::{DialogResponse, Engine, LogLevel, Tab, TabEvent, Viewport};
 
 /// The box probe: see `probe.js`.
 pub const PROBE: &str = include_str!("probe.js");
@@ -30,12 +30,20 @@ pub struct Options {
     /// Quiet time after load before the page counts as settled.
     pub settle: Duration,
     pub timeout: Duration,
+    /// Don't wait longer than this after load for the page to be quiet (a
+    /// page with a moving part never is).
+    pub patience: Duration,
     /// Run [`PROBE`] after settling.
     pub probe: bool,
     /// Read the title, link count and visible text after settling.
     pub text: bool,
     /// Report console messages through `say` as they come.
     pub verbose: bool,
+    /// Scripts to run in turn after settling, for [`Dump::answers`].
+    pub scripts: Vec<String>,
+    /// An address that turns out to be a file is an error, and the copy the
+    /// engine saved is removed.
+    pub pages_only: bool,
 }
 
 pub struct Dump {
@@ -50,6 +58,13 @@ pub struct Dump {
     /// Title, visible link count and visible text, when asked for;
     /// control characters escaped.
     pub text: Option<String>,
+    /// What each of [`Options::scripts`] answered, as it came: page text,
+    /// with whatever is in it.
+    pub answers: Vec<String>,
+    /// The page's address at the end, after redirects.
+    pub url: String,
+    /// The engine shows its error page instead of the one asked for.
+    pub failed: bool,
 }
 
 pub fn level_name(l: LogLevel) -> &'static str {
@@ -76,6 +91,7 @@ pub fn render(
     let mut loaded = false;
     let mut last_change = Instant::now();
     let mut seen_paint = false;
+    let mut loaded_at = None;
     let mut console = Vec::new();
     let mut on_event = |ev: TabEvent,
                         last_change: &mut Instant,
@@ -113,6 +129,10 @@ pub fn render(
                 *last_change = Instant::now();
             }
             TabEvent::Crashed(m) => return Err(m),
+            TabEvent::Download(d) if opts.pages_only && d.complete => {
+                let _ = std::fs::remove_file(d.path);
+                return Err("that address is a file, not a page".into());
+            }
             TabEvent::JsResult { id, result } => return Ok(Some((id, result))),
             _ => {}
         }
@@ -121,13 +141,16 @@ pub fn render(
     loop {
         engine.pump();
         for ev in tab.poll_events() {
+            refuse(tab.as_mut(), &ev);
             on_event(ev, &mut last_change, &mut loaded)?;
         }
         if !tab.take_damage().is_empty() {
             seen_paint = true;
             last_change = Instant::now();
         }
-        if (loaded && seen_paint && last_change.elapsed() >= opts.settle)
+        loaded_at = loaded.then(|| loaded_at.unwrap_or_else(Instant::now));
+        let patient = loaded_at.is_none_or(|t| t.elapsed() < opts.patience);
+        if (loaded && seen_paint && (last_change.elapsed() >= opts.settle || !patient))
             || start.elapsed() > opts.timeout
         {
             break;
@@ -143,6 +166,7 @@ pub fn render(
         loop {
             engine.pump();
             for ev in tab.poll_events() {
+                refuse(tab.as_mut(), &ev);
                 if let Some((rid, r)) = on_event(ev, &mut last_change, &mut loaded)? {
                     if rid == id {
                         return r.map_err(|e| format!("{what} failed: {e}"));
@@ -163,6 +187,12 @@ pub fn render(
         true => Some(escape_lines(&ask(TEXT, "reading the text")?)),
         false => None,
     };
+    let answers = opts
+        .scripts
+        .iter()
+        .map(|js| ask(js, "reading the page"))
+        .collect::<Result<_, _>>()?;
+    let (url, failed) = (tab.url(), tab.failed());
     let (width, height, pixels) = {
         let f = tab.frame();
         (f.width, f.height, f.pixels.clone())
@@ -176,7 +206,18 @@ pub fn render(
         console,
         boxes,
         text,
+        answers,
+        url,
+        failed,
     })
+}
+
+/// No one is there to answer what a page asks (an alert, a download, a
+/// sign-in), and its scripts may wait: the answer is always no.
+fn refuse(tab: &mut dyn Tab, ev: &TabEvent) {
+    if let TabEvent::Dialog(d) = ev {
+        tab.respond_dialog(d.id, DialogResponse::Cancel);
+    }
 }
 
 /// Page text may go to a terminal: keep its line breaks, escape the rest.

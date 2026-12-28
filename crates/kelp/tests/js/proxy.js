@@ -198,3 +198,17 @@ test("bind takes the prototype from the proxy's getPrototypeOf trap", () => {
   const plain = function () {}.bind();
   eq(Object.getPrototypeOf(plain), Function.prototype);
 });
+
+test("new throws TypeError when proxy is revoked while reading non-object prototype", () => {
+  const { proxy, revoke } = Proxy.revocable(function () {}, {
+    get(_, p) {
+      if (p === "prototype") { revoke(); return undefined; }
+      return undefined;
+    },
+  });
+  let threw = false;
+  try { new proxy(); } catch (e) { threw = e instanceof TypeError; }
+  eq(threw, true);
+});
+
+
