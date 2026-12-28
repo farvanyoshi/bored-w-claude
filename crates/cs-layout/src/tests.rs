@@ -435,6 +435,21 @@ fn hit_test_finds_absolutely_positioned_links() {
 }
 
 #[test]
+fn a_static_overflow_box_does_not_clip_what_is_positioned_outside_it() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div style='width:20px;height:20px;overflow:hidden'>\
+         <div id=a style='position:absolute;left:0;top:50px;width:30px;height:30px'></div></div>\
+         <div style='position:relative;width:20px;height:20px;overflow:hidden'>\
+         <div id=b style='position:absolute;left:0;top:100px;width:30px;height:30px'></div></div>",
+        800.0,
+    );
+    let id = |i| d.get_element_by_id(i).unwrap();
+    assert_eq!(r.hit_test(10.0, 60.0, 0.0), Some(id("a")));
+    // `b` is positioned in the box that clips it
+    assert_ne!(r.hit_test(10.0, 130.0, 0.0), Some(id("b")));
+}
+
+#[test]
 fn collapsed_borders_split_half_into_cells_and_table() {
     // 1px borders everywhere: each cell holds half of each side, the
     // table the outer halves (CSS 2.1 §17.6.2)
