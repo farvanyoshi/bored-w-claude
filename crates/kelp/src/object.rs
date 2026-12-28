@@ -367,7 +367,9 @@ pub enum Kind {
     /// A BigInt wrapper (`Object(1n)`).
     BigInt(std::rc::Rc<crate::bigint::BigInt>),
     /// Sloppy functions with plain parameters alias them (`ArgMap`).
-    Arguments(Option<Box<ArgMap>>),
+    /// The `u32` tracks how many leading `0..n` slots in `props` are
+    /// intact own data properties for unmapped `arguments[i]` fast reads.
+    Arguments(Option<Box<ArgMap>>, u32),
     Env(Box<Env>),
     Date(f64),
     RegExp(Box<crate::regexp::RegExpObj>),
@@ -408,7 +410,7 @@ impl Kind {
             Kind::String(_) => "String",
             Kind::Symbol(_) => "Symbol",
             Kind::BigInt(_) => "BigInt",
-            Kind::Arguments(_) => "Arguments",
+            Kind::Arguments(_, _) => "Arguments",
             Kind::Env(_) => "Env",
             Kind::Date(_) => "Date",
             Kind::RegExp(_) => "RegExp",
@@ -501,7 +503,7 @@ impl Object {
                 v(&b.this, out);
                 b.args.iter().for_each(|x| v(x, out));
             }
-            Kind::Arguments(m) => out.extend(m.as_ref().map(|m| m.env)),
+            Kind::Arguments(m, _) => out.extend(m.as_ref().map(|m| m.env)),
             Kind::Env(e) => {
                 e.slots.iter().for_each(|x| v(x, out));
                 out.extend(e.parent);
