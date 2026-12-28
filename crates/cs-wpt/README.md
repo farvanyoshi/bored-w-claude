@@ -9,7 +9,11 @@ crate's purpose.
 crates/cs-wpt/fetch.sh                  # once: ~/w3c/wpt at the pinned commit
 cargo run --release -p cs-wpt -- --baseline crates/cs-wpt/baseline.tsv
 cargo run --release -p cs-wpt -- --failures /tmp/f.tsv css/css-grid/alignment
+cargo run --release -p cs-wpt -- --shard 2/4 --baseline crates/cs-wpt/baseline.tsv   # a quarter of the tests
 ```
+
+`--shard I/N` runs every N-th test of the full list (I starts at 0). CI runs
+the four shards on four machines; together they run every test once.
 
 It needs Python 3 (WPT's own server, `wpt serve`) and the DejaVu and
 Liberation fonts. `tools/gate.sh` and CI run the baseline check.

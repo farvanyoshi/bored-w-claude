@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! wpt [--root DIR] [--jobs N] [--port N] [--baseline FILE]
-//!     [--write-baseline FILE] [--summary FILE] [--failures FILE] [FILTER…]
+//!     [--write-baseline FILE] [--summary FILE] [--failures FILE]
+//!     [--shard I/N] [FILTER…]
 //! ```
 //!
 //! `--root` (or `$CS_WPT`) is a checkout made by `crates/cs-wpt/fetch.sh`.
@@ -20,7 +21,7 @@ mod report;
 mod server;
 mod worker;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
@@ -52,6 +53,7 @@ struct Options {
     write_baseline: Option<PathBuf>,
     summary: Option<PathBuf>,
     failures: Option<PathBuf>,
+    shard: Option<(usize, usize)>,
     filters: Vec<String>,
 }
 
@@ -68,6 +70,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         write_baseline: None,
         summary: None,
         failures: None,
+        shard: None,
         filters: Vec::new(),
     };
     let mut it = args.iter();
@@ -81,6 +84,18 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--write-baseline" => o.write_baseline = Some(value()?.into()),
             "--summary" => o.summary = Some(value()?.into()),
             "--failures" => o.failures = Some(value()?.into()),
+            "--shard" => {
+                let v = value()?;
+                let (i, n) = v.split_once('/').ok_or("--shard needs I/N")?;
+                let (i, n): (usize, usize) = (
+                    i.parse().map_err(|_| "bad --shard")?,
+                    n.parse().map_err(|_| "bad --shard")?,
+                );
+                if n == 0 || i >= n {
+                    return Err(format!("--shard {i}/{n} is out of range"));
+                }
+                o.shard = Some((i, n));
+            }
             f if f.starts_with('-') => return Err(format!("unknown option {f}")),
             f => o.filters.push(f.to_string()),
         }
@@ -208,6 +223,23 @@ fn run(o: &Options) -> Result<bool, String> {
         tests.extend(found.into_iter().filter(|t| selected(&t.url)));
         unsupported += skipped;
     }
+    // With --shard I/N this run takes every N-th test of the full list (in
+    // the same order a single run uses), and the baseline names that no test
+    // in the list has go to shard 0. So the shards split the work exactly.
+    let index: HashMap<String, usize> = tests
+        .iter()
+        .enumerate()
+        .map(|(k, t)| (t.url.clone(), k))
+        .collect();
+    let owner = |name: &str| match o.shard {
+        None => true,
+        Some((i, n)) => match index.get(name) {
+            Some(&k) => k % n == i,
+            None => i == 0,
+        },
+    };
+    let mine = |name: &str| selected(name) && owner(name);
+    let tests: Vec<Test> = tests.into_iter().filter(|t| owner(&t.url)).collect();
     let server = server::Server::start(&o.root, o.port)?;
     let mut results = run_all(&tests, &server.base, o.jobs);
 
@@ -223,7 +255,7 @@ fn run(o: &Options) -> Result<bool, String> {
     // looks worse than the baseline gets two quieter tries.
     if let Some(baseline) = &baseline {
         for jobs in [2, 1] {
-            let worse = report::regressions(&results, baseline, selected);
+            let worse = report::regressions(&results, baseline, mine);
             let again: Vec<Test> = tests
                 .iter()
                 .filter(|t| worse.iter().any(|w| w.0 == t.url))
@@ -262,7 +294,7 @@ fn run(o: &Options) -> Result<bool, String> {
     let Some(baseline) = &baseline else {
         return Ok(true);
     };
-    let worse = report::regressions(&results, baseline, selected);
+    let worse = report::regressions(&results, baseline, mine);
     if worse.is_empty() {
         println!("no regressions");
         return Ok(true);
