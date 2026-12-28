@@ -1,7 +1,7 @@
 //! The syntax tree of GLSL ES and its parser.
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 use super::lex::{Source, Tok, Token};
 use super::types::{Base, Ty};

@@ -166,6 +166,10 @@ impl Regs {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     #[inline(always)]
     pub fn get(&self, r: u16) -> &Lane {
         self.0[r as usize].as_ref().expect("a register")

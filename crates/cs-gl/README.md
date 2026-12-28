@@ -1,7 +1,7 @@
 # cs-gl
 
-WebGL 1 and 2 in software, for the native engine. **In progress: only the
-shader compiler and interpreter exist, and nothing uses the crate yet.**
+WebGL 1 and 2 in software, for the native engine. **In progress: it draws in
+its own tests, but nothing uses the crate yet, so pages have no WebGL.**
 
 No graphics card: pages run in a locked process, and shaders and buffers
 come from strangers. No `unsafe` and no dependencies.
@@ -14,7 +14,10 @@ come from strangers. No `unsafe` and no dependencies.
 | `src/glsl/functions.rs` | operators, constructors, built-in functions |
 | `src/glsl/ir.rs` | the values: folding, sharing, what runs once a drawing, dead code, registers |
 | `src/exec.rs` | the interpreter: 64 vertices or pixels an instruction, and branchless mathematics |
-| `src/texture.rs` | what a texture call is; reading them is a stub |
+| `src/texture.rs` | formats, uploads, filters, mipmaps; 2D, cube, 3D and array textures |
+| `src/link.rs` | two shaders to a program: attributes, varyings, uniforms, blocks |
+| `src/raster.rs` | vertices to pixels: clipping, exact edges, depth, stencil, blending, threads by bands of rows |
+| `src/gl.rs` | the state and the methods of a context, by number |
 
 ## Limits
 
@@ -28,14 +31,12 @@ come from strangers. No `unsafe` and no dependencies.
 
 ## Still to do
 
-1. `texture.rs`: formats, uploads, filters, mipmaps, cube, 3D and array
-   textures; incomplete ones read as black.
-2. The rasterizer: vertices in batches, clipping, exact edges from a
-   division a row, groups of 2 by 2 pixels from several triangles in one
-   batch, depth and stencil, blending, threads by bands of rows.
-3. The WebGL state: objects, checks and errors, `getParameter`, uniform
-   blocks, transform feedback, instancing.
-4. In cs-native: `getContext`, the interfaces, canvas and image uploads,
-   showing the result, a memory limit.
-5. A `cs-fuzz` target for shaders and one for calls; the Khronos
-   conformance tests; pictures compared with Chromium.
+1. In `gl.rs`: transform feedback, queries, sync objects, integer vertex
+   attributes given one by one, sharing a stencil with a texture, the many
+   errors the standard asks for, and **one memory limit for all objects of
+   a context** (there is only one for each object).
+2. In cs-native: `getContext`, the interfaces, canvas and image uploads,
+   extensions, showing the result.
+3. A `cs-fuzz` target for shaders and one for calls; the Khronos
+   conformance tests; pictures and frame rates compared with Chromium.
+4. The size of the program with all of it.

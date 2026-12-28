@@ -1,6 +1,6 @@
 //! The types of GLSL ES.
 
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Base {

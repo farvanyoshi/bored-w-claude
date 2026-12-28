@@ -2,7 +2,10 @@
 //! still missing.
 
 pub mod exec;
+pub mod gl;
 pub mod glsl;
+pub mod link;
+pub mod raster;
 pub mod texture;
 
 #[cfg(test)]

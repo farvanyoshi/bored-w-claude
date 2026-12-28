@@ -1,7 +1,7 @@
 //! The preprocessor and the tokens of GLSL ES.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 use super::{err, Error};
 

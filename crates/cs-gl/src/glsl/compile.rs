@@ -15,7 +15,7 @@
 //! [`MAX_SLOTS`] slots.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 use super::ir::{Ir, Val, MAX_NODES};
 use super::lex::preprocess;
