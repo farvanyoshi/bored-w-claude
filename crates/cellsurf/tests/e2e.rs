@@ -50,6 +50,8 @@ mod print;
 mod reader;
 #[path = "e2e/sessions.rs"]
 mod sessions;
+#[path = "e2e/watch.rs"]
+mod watch;
 
 struct Term {
     master: std::fs::File,
