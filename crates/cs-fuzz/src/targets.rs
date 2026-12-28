@@ -826,7 +826,8 @@ fn gen_policy(rng: &mut Rng) -> Vec<u8> {
 }
 
 /// Load `d` as a page in the native engine, let it run briefly, and check
-/// the layout: no box may have a coordinate or size that is not finite.
+/// that it saved no file and that no box has a coordinate or size that is
+/// not finite.
 fn load(d: &[u8], wait_ms: u64) -> Result<(), String> {
     let path = std::env::temp_dir().join(format!("cs-fuzz-{}.html", std::process::id()));
     std::fs::write(&path, d).map_err(|e| format!("io: {e}"))?;
@@ -836,9 +837,19 @@ fn load(d: &[u8], wait_ms: u64) -> Result<(), String> {
         height: 600,
         scale: 1.0,
     };
-    let dump = cs_native::dump_layout(&url, vp, std::time::Duration::from_millis(wait_ms));
+    let loaded = cs_native::load_settled(
+        &url,
+        vp,
+        std::time::Duration::from_millis(wait_ms),
+        std::time::Duration::from_millis(10),
+        std::sync::Arc::new(cs_font::FontDb::system()),
+    );
     let _ = std::fs::remove_file(&path);
-    let dump = dump?;
+    let loaded = loaded?;
+    if let Some(url) = loaded.saved.first() {
+        return Err(format!("a page saved a file unasked: {url}"));
+    }
+    let dump = loaded.dump;
     for line in dump.lines() {
         if let Some(i) = line.rfind('[') {
             let rect = &line[i..];
