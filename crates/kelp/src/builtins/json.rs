@@ -235,7 +235,27 @@ fn internalize(vm: &mut Vm, holder: ObjRef, key: PropKey, reviver: &Value) -> Js
             if nv.is_undefined() {
                 vm.delete_prop(o, &k)?;
             } else {
-                vm.create_data_property(o, k, nv)?;
+                let unchanged = {
+                    let obj = vm.heap.get(o);
+                    match &obj.kind {
+                        Kind::Ordinary if !obj.lazy => obj.props.get(&k).is_some_and(|p| {
+                            p.flags == WEC
+                                && matches!(&p.slot, Slot::Data(cur) if cur.same_value(&nv))
+                        }),
+                        Kind::Array(el) if obj.elem_flags == WEC => k
+                            .as_index()
+                            .and_then(|i| el.get(i as usize))
+                            .is_some_and(|cur| {
+                                !matches!(cur, Value::Empty)
+                                    && cur.same_value(&nv)
+                                    && !obj.props.contains(&k)
+                            }),
+                        _ => false,
+                    }
+                };
+                if !unchanged {
+                    vm.create_data_property(o, k, nv)?;
+                }
             }
         }
     }

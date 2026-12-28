@@ -16,6 +16,8 @@ pub struct RegExpObj {
     pub source: JsStr,
     pub flags: JsStr,
     pub re: Rc<Regex>,
+    /// Pre-built property keys for named capturing groups (None when unnamed).
+    pub name_keys: Option<Rc<[(PropKey, u32)]>>,
     /// False for instances of subclasses: their matches leave the statics alone.
     pub legacy: bool,
 }
@@ -72,6 +74,12 @@ pub fn new_regexp(
     proto: Option<ObjRef>,
 ) -> Result<ObjRef, Value> {
     let re = compile(vm, &source, &flags)?;
+    let name_keys = (!re.names.is_empty()).then(|| {
+        re.names
+            .iter()
+            .map(|(n, i)| (PropKey::Str(JsStr::new(n)), *i))
+            .collect::<Rc<[_]>>()
+    });
     let p = proto.unwrap_or(vm.realm.regexp_proto);
     let o = vm.alloc(Object::new(
         Some(p),
@@ -79,6 +87,7 @@ pub fn new_regexp(
             source,
             flags,
             re,
+            name_keys,
             legacy: true,
         })),
     ));
@@ -113,6 +122,13 @@ fn this_object(vm: &mut Vm, v: &Value, what: &str) -> Result<(), Value> {
 fn matcher(vm: &Vm, r: ObjRef) -> Rc<Regex> {
     match &vm.heap.get(r).kind {
         Kind::RegExp(x) => x.re.clone(),
+        _ => unreachable!(),
+    }
+}
+
+fn name_keys(vm: &Vm, r: ObjRef) -> Option<Rc<[(PropKey, u32)]>> {
+    match &vm.heap.get(r).kind {
+        Kind::RegExp(x) => x.name_keys.clone(),
         _ => unreachable!(),
     }
 }
@@ -190,24 +206,34 @@ fn cap_value(s: &JsStr, c: Option<(usize, usize)>) -> Value {
     }
 }
 
+fn make_groups(
+    vm: &mut Vm,
+    keys: Option<&[(PropKey, u32)]>,
+    val: impl Fn(usize) -> Value,
+) -> Value {
+    let Some(keys) = keys else {
+        return Value::Undefined;
+    };
+    let g = vm.new_object_with_proto(None);
+    let props = &mut vm.heap.get_mut(g).props;
+    for (k, idx) in keys {
+        props.insert(k.clone(), Prop::data(val(*idx as usize), WEC));
+    }
+    Value::Obj(g)
+}
+
 /// The match result array for `caps`.
-fn match_result(vm: &mut Vm, re: &Regex, s: &JsStr, caps: &Caps) -> Value {
+fn match_result(
+    vm: &mut Vm,
+    re: &Regex,
+    keys: Option<&[(PropKey, u32)]>,
+    s: &JsStr,
+    caps: &Caps,
+) -> Value {
     let items: Vec<Value> = caps.iter().map(|c| cap_value(s, *c)).collect();
     let a = vm.new_array(items);
     let (start, _) = caps[0].unwrap();
-    let groups = if re.names.is_empty() {
-        Value::Undefined
-    } else {
-        let g = vm.new_object_with_proto(None);
-        for (name, idx) in &re.names {
-            let v = cap_value(s, caps[*idx as usize]);
-            vm.heap
-                .get_mut(g)
-                .props
-                .insert(PropKey::Str(JsStr::new(name)), Prop::data(v, WEC));
-        }
-        Value::Obj(g)
-    };
+    let groups = make_groups(vm, keys, |i| cap_value(s, caps[i]));
     let ik = vm.names.index.clone();
     let inp = vm.names.input.clone();
     let gk = vm.names.groups.clone();
@@ -229,19 +255,7 @@ fn match_result(vm: &mut Vm, re: &Regex, s: &JsStr, caps: &Caps) -> Value {
             })
             .collect();
         let ind = vm.new_array(pairs.clone());
-        let igroups = if re.names.is_empty() {
-            Value::Undefined
-        } else {
-            let g = vm.new_object_with_proto(None);
-            for (name, idx) in &re.names {
-                let v = pairs[*idx as usize].clone();
-                vm.heap
-                    .get_mut(g)
-                    .props
-                    .insert(PropKey::Str(JsStr::new(name)), Prop::data(v, WEC));
-            }
-            Value::Obj(g)
-        };
+        let igroups = make_groups(vm, keys, |i| pairs[i].clone());
         vm.heap
             .get_mut(ind)
             .props
@@ -260,7 +274,8 @@ pub fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult {
         None => Ok(Value::Null),
         Some(caps) => {
             let re = matcher(vm, r);
-            Ok(match_result(vm, &re, s, &caps))
+            let keys = name_keys(vm, r);
+            Ok(match_result(vm, &re, keys.as_deref(), s, &caps))
         }
     }
 }
@@ -934,21 +949,9 @@ fn symbol_replace(vm: &mut Vm, c: &Call) -> JsResult {
             let Some(caps) = builtin_match(vm, o, &s)? else {
                 break;
             };
-            let re = matcher(vm, o);
+            let keys = name_keys(vm, o);
             let (a, b) = caps[0].unwrap();
-            let groups = if re.names.is_empty() {
-                Value::Undefined
-            } else {
-                let g = vm.new_object_with_proto(None);
-                for (name, idx) in &re.names {
-                    let v = cap_value(&s, caps[*idx as usize]);
-                    vm.heap
-                        .get_mut(g)
-                        .props
-                        .insert(PropKey::Str(JsStr::new(name)), Prop::data(v, WEC));
-                }
-                Value::Obj(g)
-            };
+            let groups = make_groups(vm, keys.as_deref(), |i| cap_value(&s, caps[i]));
             Found {
                 pos: a,
                 matched: s.slice(a, b),

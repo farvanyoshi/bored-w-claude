@@ -255,11 +255,14 @@ fn map_rust(s: &JsStr, f: impl Fn(&str) -> String) -> Value {
 
 fn to_upper(vm: &mut Vm, c: &Call) -> JsResult {
     let s = this_str(vm, c, "toUpperCase")?;
-    if s.units().iter().all(|&u| u < 128) {
+    let u = s.units();
+    if u.iter().all(|&c| c < 128) {
+        if u.iter().all(|&c| !(c as u8).is_ascii_lowercase()) {
+            return Ok(Value::Str(s));
+        }
         return Ok(Value::Str(JsStr::from_units(
-            s.units()
-                .iter()
-                .map(|&u| (u as u8).to_ascii_uppercase() as u16)
+            u.iter()
+                .map(|&c| (c as u8).to_ascii_uppercase() as u16)
                 .collect(),
         )));
     }
@@ -268,11 +271,14 @@ fn to_upper(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn to_lower(vm: &mut Vm, c: &Call) -> JsResult {
     let s = this_str(vm, c, "toLowerCase")?;
-    if s.units().iter().all(|&u| u < 128) {
+    let u = s.units();
+    if u.iter().all(|&c| c < 128) {
+        if u.iter().all(|&c| !(c as u8).is_ascii_uppercase()) {
+            return Ok(Value::Str(s));
+        }
         return Ok(Value::Str(JsStr::from_units(
-            s.units()
-                .iter()
-                .map(|&u| (u as u8).to_ascii_lowercase() as u16)
+            u.iter()
+                .map(|&c| (c as u8).to_ascii_lowercase() as u16)
                 .collect(),
         )));
     }
