@@ -59,6 +59,7 @@ x86-64). It comes from the CEF project's server and is used only if its SHA-256
 is the one built into cellsurf. It goes to `~/.cellsurf/chromium`, or the
 directory `CELLSURF_CHROMIUM` names. An interrupted download continues the next
 time. With it, plain `cellsurf` uses Chromium; without it, the native engine.
+
 Passkeys don't work yet. In Chromium a request is refused at once, so that a
 site can offer a password instead.
 
