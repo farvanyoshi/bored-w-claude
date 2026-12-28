@@ -3,7 +3,7 @@
 //!
 //!     cargo run --release -p cs-gl --example shaders -- DIR
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cs_gl::exec::{run, Env, Regs, Stop};
 use cs_gl::glsl::compile::{compile, Stage};
@@ -36,7 +36,10 @@ fn main() {
             Ok(code) => {
                 let mut r = Regs::default();
                 r.fit(code.regs);
-                let stop = Stop::default();
+                let stop = Stop {
+                    deadline: Some(Instant::now() + Duration::from_secs(1)),
+                    ..Stop::default()
+                };
                 let env = Env {
                     uniforms: &[1.0f32.to_bits(); 4096],
                     textures: &[],
@@ -44,8 +47,10 @@ fn main() {
                 };
                 run(&code.before, &[], &mut r, &env);
                 let start = Instant::now();
-                for _ in 0..1000 {
-                    run(&code.main, &code.tex, &mut r, &env);
+                let done = (0..1000).all(|_| run(&code.main, &code.tex, &mut r, &env));
+                if !done {
+                    println!("{name}: compiled in {took:.1?}, stopped after a second");
+                    continue;
                 }
                 println!(
                     "{name}: {} + {} steps, {} registers, {} textures, compiled in {took:.1?}, {:.0} ns a pixel",
