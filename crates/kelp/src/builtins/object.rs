@@ -217,7 +217,7 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
     // arrays, strings and mapped arguments go through define_own
     let exotic = match &vm.heap.get(o).kind {
         Kind::Array(_) => key.as_index().is_some() || key == vm.names.length,
-        Kind::String(_) | Kind::Arguments(Some(_), _) => true,
+        Kind::String(_) | Kind::Arguments(Some(_)) => true,
         Kind::Host(_) => vm.is_list_index(o, &key),
         _ => false,
     };
@@ -225,10 +225,8 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
         return Ok(vm.define_own(o, key, new));
     }
     let obj = vm.heap.get_mut(o);
-    if let Kind::Arguments(None, dense) = &mut obj.kind {
-        if key.as_index().is_some() {
-            *dense = 0;
-        }
+    if key.as_index().is_some() {
+        obj.args_dense = 0;
     }
     obj.props.insert(key, new);
     Ok(true)
@@ -726,7 +724,7 @@ pub fn object_to_string(vm: &mut Vm, c: &Call) -> JsResult {
                     Kind::String(_) => "String",
                     Kind::Date(_) => "Date",
                     Kind::RegExp(_) => "RegExp",
-                    Kind::Arguments(_, _) => "Arguments",
+                    Kind::Arguments(_) => "Arguments",
                     _ => "Object",
                 }
             };

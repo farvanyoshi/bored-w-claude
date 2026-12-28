@@ -995,8 +995,8 @@ impl Vm {
 
     fn arg_item<'a>(heap: &'a Heap, obj: &'a Object, i: usize) -> Option<&'a Value> {
         match &obj.kind {
-            Kind::Arguments(None, dense) if i < *dense as usize => obj.props.at(i).slot.data(),
-            Kind::Arguments(Some(m), _) => {
+            Kind::Arguments(None) if i < obj.args_dense as usize => obj.props.at(i).slot.data(),
+            Kind::Arguments(Some(m)) => {
                 let slot = (*m.slots.get(i)?)? as usize;
                 let Kind::Env(e) = &heap.get(m.env).kind else {
                     return None;
@@ -2372,7 +2372,7 @@ impl Vm {
                         let n = self.frames[fi].args.as_ref().map_or(0, |a| a.len());
                         let env = self.frames[fi].env;
                         if let (true, Some(env)) = ((i as usize) < n, env) {
-                            if let Kind::Arguments(map, _) = &mut self.heap.get_mut(a).kind {
+                            if let Kind::Arguments(map) = &mut self.heap.get_mut(a).kind {
                                 let m = map.get_or_insert_with(|| {
                                     Box::new(ArgMap {
                                         env,
@@ -4046,9 +4046,9 @@ impl Vm {
     fn make_arguments(&mut self, args: &[Value], callee: Option<ObjRef>) -> ObjRef {
         let p = self.realm.object_proto;
         let n = args.len();
-        let o = self
-            .heap
-            .alloc(Object::new(Some(p), Kind::Arguments(None, n as u32)));
+        let mut obj = Object::new(Some(p), Kind::Arguments(None));
+        obj.args_dense = n as u32;
+        let o = self.heap.alloc(obj);
         let lk = self.names.length.clone();
         let it = self.realm.array_values;
         let ik = PropKey::Sym(self.sym.iterator.clone());

@@ -31,7 +31,7 @@ impl Vm {
         }
         let obj = self.heap.get(o);
         match &obj.kind {
-            Kind::Arguments(Some(_), _) => {
+            Kind::Arguments(Some(_)) => {
                 if let Some((env, slot)) = self.mapped_argument(o, key) {
                     let Kind::Env(e) = &self.heap.get(env).kind else {
                         unreachable!("argument map")
@@ -580,7 +580,7 @@ impl Vm {
 
     /// The parameter `arguments[key]` aliases, if it still does.
     fn mapped_argument(&self, o: ObjRef, key: &PropKey) -> Option<(ObjRef, usize)> {
-        let Kind::Arguments(Some(m), _) = &self.heap.get(o).kind else {
+        let Kind::Arguments(Some(m)) = &self.heap.get(o).kind else {
             return None;
         };
         let slot = (*m.slots.get(key.as_index()? as usize)?)?;
@@ -588,7 +588,7 @@ impl Vm {
     }
 
     fn unmap_argument(&mut self, o: ObjRef, key: &PropKey) {
-        if let Kind::Arguments(Some(m), _) = &mut self.heap.get_mut(o).kind {
+        if let Kind::Arguments(Some(m)) = &mut self.heap.get_mut(o).kind {
             if let Some(s) = key.as_index().and_then(|i| m.slots.get_mut(i as usize)) {
                 *s = None;
             }
@@ -868,9 +868,7 @@ impl Vm {
             Some(p) if !p.configurable() => false,
             Some(_) => {
                 obj.props.remove(key);
-                if let Kind::Arguments(None, dense) = &mut obj.kind {
-                    *dense = 0;
-                }
+                obj.args_dense = 0;
                 true
             }
             None => true,
