@@ -2916,13 +2916,12 @@ impl<'a> Gen<'a> {
     }
 
     fn call(&mut self, callee: &'a Expr, args: &'a [ArrElem], optional: bool) -> R<()> {
-        let callee = match callee {
+        if let Expr::Ident(n, _) = callee {
             // the prelude's `call(f, this, …)` is a call of `f`
-            Expr::Ident(n, _)
-                if &*self.file == crate::prelude::FILE
-                    && &**n == "call"
-                    && args.len() > 1
-                    && !args.iter().any(|a| a.spread) =>
+            if &*self.file == crate::prelude::FILE
+                && &**n == "call"
+                && args.len() > 1
+                && !args.iter().any(|a| a.spread)
             {
                 for a in args {
                     self.expr(&a.expr)?;
@@ -2930,26 +2929,53 @@ impl<'a> Gen<'a> {
                 self.emit(Op::Call(args.len() as u16 - 2));
                 return Ok(());
             }
-            Expr::Paren(inner) if matches!(**inner, Expr::Member { .. } | Expr::Ident(..)) => {
-                &**inner
-            }
-            c => c,
+        }
+        let mut c = callee;
+        while let Expr::Paren(inner) = c {
+            c = inner;
+        }
+        let callee = c;
+        let inner_opt = match callee {
+            Expr::OptChain(inner) if matches!(**inner, Expr::Member { .. }) => Some(&**inner),
+            _ => None,
         };
-        match callee {
+        match inner_opt.unwrap_or(callee) {
             Expr::Member {
                 obj,
                 prop,
                 optional: mopt,
             } => {
+                let save = inner_opt.map(|_| self.opt_end.replace(Vec::new()));
                 self.expr(obj)?;
                 if *mopt {
                     self.opt_jump(0);
                 }
                 self.member_get(prop, true)?;
-                if optional {
-                    self.opt_jump(1);
+                if let Some(save) = save {
+                    let jumps = std::mem::replace(&mut self.opt_end, save).unwrap_or_default();
+                    if !jumps.is_empty() {
+                        // On the normal path swap [obj, fn] -> [fn, obj] and skip padding.
+                        self.emit(Op::Swap);
+                        let ok = self.emit(Op::Jump(0));
+                        for j in jumps {
+                            self.patch(j);
+                        }
+                        self.emit(Op::Undef);
+                        self.patch(ok);
+                    } else {
+                        self.emit(Op::Swap);
+                    }
+                    if optional {
+                        self.emit(Op::Swap);
+                        self.opt_jump(1);
+                        self.emit(Op::Swap);
+                    }
+                } else {
+                    if optional {
+                        self.opt_jump(1);
+                    }
+                    self.emit(Op::Swap);
                 }
-                self.emit(Op::Swap);
             }
             Expr::SuperMember(prop) => {
                 self.super_get(prop)?;
