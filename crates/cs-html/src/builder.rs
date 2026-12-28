@@ -256,6 +256,8 @@ pub struct Parser {
     pub scripting: bool,
     /// XHTML or `srcdoc`: never in quirks mode, whatever the doctype.
     pub standards: bool,
+    /// An XHTML page: this parser reads it instead.
+    xml: Option<crate::xml::Parser>,
     done: bool,
     /// Fragment parsing context element.
     context: Option<NodeId>,
@@ -290,6 +292,7 @@ impl Parser {
             reprocess: None,
             scripting,
             standards: false,
+            xml: None,
             done: false,
             context: None,
             foster: false,
@@ -301,10 +304,24 @@ impl Parser {
         }
     }
 
+    /// A parser for a page served as XHTML.
+    pub fn xhtml(src: &str, scripting: bool) -> Parser {
+        Parser {
+            xml: Some(crate::xml::Parser::new(src, Namespace::Html)),
+            ..Parser::new("", scripting)
+        }
+    }
+
     /// Parse until a script completes or the input ends.
     pub fn run(&mut self, doc: &mut Document) -> Step {
         self.write_point = None;
         doc.scripting = self.scripting;
+        if let Some(xml) = &mut self.xml {
+            if let Some(s) = xml.run(doc) {
+                return Step::Script(s);
+            }
+            self.done = true;
+        }
         if self.done {
             return Step::Done;
         }
@@ -383,12 +400,19 @@ impl Parser {
     /// The start tags of the next `<script>`s and `<link>`s, `most` of them,
     /// as far as they can be told before the scripts before them ran.
     pub fn ahead(&self, most: usize) -> Vec<(String, Vec<Attr>)> {
-        crate::ahead::scan(self.tokenizer.rest(), most)
+        let rest = match &self.xml {
+            Some(x) => x.rest(),
+            None => self.tokenizer.rest(),
+        };
+        crate::ahead::scan(rest, most)
     }
 
     /// `document.write`: insert markup at the current position (after
     /// earlier writes of the same script).
     pub fn write(&mut self, s: &str) {
+        if self.xml.is_some() {
+            return; // not for XML
+        }
         let at = self
             .write_point
             .unwrap_or_else(|| self.tokenizer.position());

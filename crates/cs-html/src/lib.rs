@@ -8,7 +8,7 @@
 //!   `document.write`) during parsing
 //! * `ahead`: what the rest of a document will load ([`Parser::ahead`])
 //! * [`serialize`]: `innerHTML` / `outerHTML` and a debug dump
-//! * [`xml`]: a small lenient XML parser for SVG files used as images
+//! * [`xml`]: a small lenient XML parser for XHTML pages and SVG files
 
 mod ahead;
 pub mod builder;
