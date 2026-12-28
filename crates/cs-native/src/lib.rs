@@ -44,7 +44,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cs_api::{Ask, Engine, Permission, Tab, Viewport, Waker};
+use cs_api::{Ask, Engine, Permission, Tab, TabEvent, Viewport, Waker};
 use cs_font::FontDb;
 use cs_net::http::Client;
 
@@ -483,6 +483,9 @@ pub struct Loaded {
     /// Whether the page settled before the timeout. False means the dump
     /// and counters are of a page still busy with work.
     pub settled: bool,
+    /// Files that the load saved. Nobody was asked anything, so a page that
+    /// is the only thing loaded must leave this empty (`cs-fuzz` checks).
+    pub saved: Vec<String>,
 }
 
 /// Load `url` headlessly, polling every `nap`, until the page is settled
@@ -506,9 +509,14 @@ pub fn load_settled(
     let mut t = NativeTab::new(core.clone());
     t.navigate(url);
     let start = Instant::now();
+    let mut saved = Vec::new();
     let settled = loop {
         engine.pump();
-        let _ = t.poll_events();
+        for e in t.poll_events() {
+            if let TabEvent::Download(d) = e {
+                saved.push(d.url);
+            }
+        }
         if core.borrow().is_settled() {
             break true;
         }
@@ -519,5 +527,10 @@ pub fn load_settled(
     };
     let dump = core.borrow().layout_dump();
     let js = core.borrow().js_stats();
-    Ok(Loaded { dump, js, settled })
+    Ok(Loaded {
+        dump,
+        js,
+        settled,
+        saved,
+    })
 }

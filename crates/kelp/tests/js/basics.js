@@ -210,3 +210,15 @@ test("automatic semicolon insertion", () => {
   ++b
   eq([c, b], [1, 3])
 });
+
+test("parenthesized optional chain member calls preserve this", () => {
+  const obj = { v: 42, f() { return this.v; } };
+  eq((obj?.f)(), 42);
+  eq(((obj?.f))(), 42);
+  eq((obj?.f)?.(), 42);
+  const n = null;
+  eq((n?.f)?.(), undefined);
+  let threw = false;
+  try { (n?.f)(); } catch (e) { threw = e instanceof TypeError; }
+  eq(threw, true);
+});
