@@ -425,6 +425,8 @@ pub struct Vm {
     pub join_stack: Vec<ObjRef>,
     /// How the coroutine being resumed continues (read by `YieldStar`).
     pub resume_mode: ResumeMode,
+    /// True when the last suspended yield returned an iterator result object verbatim (`yield*`).
+    pub raw_yield: bool,
     /// Compiled patterns by (source, flags).
     pub regex_cache: crate::fxhash::FxHashMap<(JsStr, JsStr), Rc<crate::regex::Regex>>,
     /// The legacy `RegExp.$1`-style statics: the last successful match.
@@ -541,6 +543,7 @@ impl Vm {
             temp_roots: Vec::new(),
             join_stack: Vec::new(),
             resume_mode: ResumeMode::Next,
+            raw_yield: false,
             regex_cache: crate::fxhash::map(),
             regexp_statics: Default::default(),
             modules: Vec::new(),
@@ -1307,6 +1310,23 @@ impl Vm {
         }
     }
 
+    /// ECMA-262 GetFunctionRealm: throws TypeError on a revoked proxy chain.
+    fn check_function_realm(&mut self, mut o: ObjRef) -> Result<(), Value> {
+        for _ in 0..10_000 {
+            match &self.heap.get(o).kind {
+                Kind::Bound(b) => o = b.target,
+                Kind::Proxy(p) => match p.target {
+                    Some(t) => o = t,
+                    None => {
+                        return self.type_error("Cannot perform 'construct' on a revoked proxy")
+                    }
+                },
+                _ => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
     /// The prototype for objects created by `new_target` (its `prototype`
     /// property, or `default` when that isn't an object).
     pub fn proto_from_ctor(
@@ -1317,7 +1337,10 @@ impl Vm {
         let pk = self.names.prototype.clone();
         match self.get_prop(new_target, &pk, &Value::Obj(new_target))? {
             Value::Obj(p) => Ok(p),
-            _ => Ok(default),
+            _ => {
+                self.check_function_realm(new_target)?;
+                Ok(default)
+            }
         }
     }
 
@@ -1795,6 +1818,7 @@ impl Vm {
                 }
             }
         }
+        self.raw_yield = false;
         self.native_depth += 1;
         let r = self.run();
         self.native_depth -= 1;
@@ -1810,6 +1834,19 @@ impl Vm {
                 self.finish_coroutine(e)
             }
         }
+    }
+
+    /// Resume a sync generator and return its iterator result object (passing
+    /// through `yield*` inner results verbatim).
+    pub fn resume_result(&mut self, g: ObjRef, v: Value, mode: ResumeMode) -> JsResult {
+        let r = self.resume(g, v, mode);
+        let raw = std::mem::take(&mut self.raw_yield);
+        let (v, done) = r?;
+        Ok(if raw && !done {
+            v
+        } else {
+            self.iter_result(v, done)
+        })
     }
 
     // ------------------------------------------------------------ the loop
@@ -1887,6 +1924,7 @@ impl Vm {
                         *x = $f(*x, *y);
                         drop_top!();
                     } else {
+                        self.frames[fi].pc = pc;
                         let b = pop!();
                         let a = pop!();
                         let r = tri!(self.binary_numeric($op, a, b));
@@ -1959,6 +1997,7 @@ impl Vm {
                         if let Value::Num(n) = &mut self.stack[at] {
                             *n += 1.0;
                         } else {
+                            self.frames[fi].pc = pc;
                             let v = self.stack[at].clone();
                             let r = match tri!(self.to_numeric(&v)) {
                                 Value::BigInt(b) => {
@@ -1985,12 +2024,14 @@ impl Vm {
                     Op::GetLocalChk(i, c) => {
                         let at = base + i as usize;
                         if let Value::Empty = self.stack[at] {
+                            self.frames[fi].pc = pc;
                             tri!(self.tdz_error::<()>(&code, c));
                         }
                         copy!(at);
                     }
                     Op::SetLocalChk(i, c) => {
                         if let Value::Empty = self.stack[base + i as usize] {
+                            self.frames[fi].pc = pc;
                             tri!(self.tdz_error::<()>(&code, c));
                         }
                         let v = pop!();
@@ -1999,6 +2040,7 @@ impl Vm {
                     Op::GetEnvChk(d, k, c) => {
                         let e = self.env_at(fi, d);
                         if let Value::Empty = Self::env_slot(&self.heap, e, k) {
+                            self.frames[fi].pc = pc;
                             tri!(self.tdz_error::<()>(&code, c));
                         }
                         put!(Self::env_slot(&self.heap, e, k).clone());
@@ -2006,6 +2048,7 @@ impl Vm {
                     Op::SetEnvChk(d, k, c) => {
                         let e = self.env_at(fi, d);
                         if let Value::Empty = Self::env_slot(&self.heap, e, k) {
+                            self.frames[fi].pc = pc;
                             tri!(self.tdz_error::<()>(&code, c));
                         }
                         let v = pop!();
@@ -2061,12 +2104,14 @@ impl Vm {
                         }
                     }
                     Op::ToObject => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let o = tri!(self.to_object(&v));
                         self.stack.push(Value::Obj(o));
                     }
                     Op::WithBase(c, t) => {
                         if let Value::Obj(o) = pop!() {
+                            self.frames[fi].pc = pc;
                             let k = Self::const_key(&code, c);
                             if tri!(self.with_has_binding(o, &k)) {
                                 self.stack.push(Value::Obj(o));
@@ -2076,6 +2121,7 @@ impl Vm {
                     }
                     Op::WithGetBase(c, t) | Op::WithGetBaseThis(c, t) => {
                         if let Value::Obj(o) = pop!() {
+                            self.frames[fi].pc = pc;
                             let k = Self::const_key(&code, c);
                             let v = tri!(self.with_get_binding(o, &k, code.strict));
                             self.stack.push(v);
@@ -2088,6 +2134,7 @@ impl Vm {
                     Op::WithPut(c, t) => {
                         let v = pop!();
                         if let Value::Obj(o) = pop!() {
+                            self.frames[fi].pc = pc;
                             let k = Self::const_key(&code, c);
                             tri!(self.with_set_binding(o, k, v, code.strict));
                             pc = t as usize;
@@ -2097,6 +2144,7 @@ impl Vm {
                     }
                     Op::WithDelete(c, t) => {
                         if let Value::Obj(o) = pop!() {
+                            self.frames[fi].pc = pc;
                             let k = Self::const_key(&code, c);
                             let r = tri!(self.env_obj_delete(o, &k));
                             self.stack.push(Value::Bool(r));
@@ -2123,6 +2171,7 @@ impl Vm {
                         let k = Self::const_key(&code, c);
                         let g = self.global;
                         if !self.global_lex.contains_key(&name) && self.get_own(g, &k).is_some() {
+                            self.frames[fi].pc = pc;
                             tri!(self.set_prop(g, k, v, &Value::Obj(g)));
                         }
                     }
@@ -2133,6 +2182,7 @@ impl Vm {
                         if self.global_lex.contains_key(&name)
                             || self.get_own(g, &k).is_some_and(|p| !p.configurable())
                         {
+                            self.frames[fi].pc = pc;
                             tri!(self.throw::<()>(
                                 ErrKind::Syntax,
                                 format!("Identifier '{name}' has already been declared")
@@ -2165,6 +2215,7 @@ impl Vm {
                         }
                     }
                     Op::DeleteGlobal(c) => {
+                        self.frames[fi].pc = pc;
                         let k = Self::const_key(&code, c);
                         let g = self.global;
                         let r = tri!(self.delete_prop(g, &k));
@@ -2204,6 +2255,7 @@ impl Vm {
                     Op::This => {
                         let t = self.frames[fi].this.clone();
                         if let Value::Empty = t {
+                            self.frames[fi].pc = pc;
                             tri!(self.this_uninitialised::<()>());
                         }
                         self.stack.push(t);
@@ -2224,6 +2276,7 @@ impl Vm {
                             None => Value::Undefined,
                         };
                         if let Value::Empty = v {
+                            self.frames[fi].pc = pc;
                             let name = code
                                 .module
                                 .and_then(|m| self.modules[m as usize].imports.get(i as usize))
@@ -2340,6 +2393,7 @@ impl Vm {
                         }
                     }
                     Op::ArraySpread => {
+                        self.frames[fi].pc = pc;
                         let it = pop!();
                         let a = top!().as_obj().unwrap();
                         let items = tri!(self.iterate_to_vec(&it));
@@ -2447,12 +2501,14 @@ impl Vm {
                         }
                     }
                     Op::DeleteProp(c) => {
+                        self.frames[fi].pc = pc;
                         let o = pop!();
                         let k = Self::const_key(&code, c);
                         let r = tri!(self.delete_value(&o, &k, code.strict));
                         self.stack.push(Value::Bool(r));
                     }
                     Op::DeleteElem => {
+                        self.frames[fi].pc = pc;
                         let kv = pop!();
                         let o = pop!();
                         let k = tri!(self.to_property_key(&kv));
@@ -2472,6 +2528,7 @@ impl Vm {
                         }
                     }
                     Op::DefineElem => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
@@ -2482,6 +2539,7 @@ impl Vm {
                         self.define_own(o, k, Prop::data(v, WEC));
                     }
                     Op::DefineField => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
@@ -2499,6 +2557,7 @@ impl Vm {
                         self.define_own(o, k, Prop::data(f, if e == 1 { WEC } else { WC }));
                     }
                     Op::DefineMethodElem(e) => {
+                        self.frames[fi].pc = pc;
                         let f = pop!();
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
@@ -2527,6 +2586,7 @@ impl Vm {
                         self.define_accessor(o, k, f.as_obj(), is_get, e == 1);
                     }
                     Op::DefineGetterElem(e) | Op::DefineSetterElem(e) => {
+                        self.frames[fi].pc = pc;
                         let f = pop!();
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
@@ -2540,6 +2600,7 @@ impl Vm {
                         self.define_accessor(o, k, f.as_obj(), is_get, e == 1);
                     }
                     Op::PrivateMethod(kind) => {
+                        self.frames[fi].pc = pc;
                         let f = pop!();
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
@@ -2559,6 +2620,7 @@ impl Vm {
                         }
                     }
                     Op::CopyDataProps => {
+                        self.frames[fi].pc = pc;
                         let src = pop!();
                         let o = top!().as_obj().unwrap();
                         tri!(self.copy_data_props(o, &src, &[]));
@@ -2573,6 +2635,7 @@ impl Vm {
                         }
                     }
                     Op::ObjectRest(n) => {
+                        self.frames[fi].pc = pc;
                         let n = n as usize;
                         let keys: Vec<Value> = self.stack.drain(self.stack.len() - n..).collect();
                         let src = pop!();
@@ -2586,6 +2649,7 @@ impl Vm {
                     }
                     Op::RequireObjectCoercible => {
                         if top!().is_nullish() {
+                            self.frames[fi].pc = pc;
                             let d = self.describe(top!());
                             tri!(self.type_error::<()>(format!(
                                 "Cannot destructure '{d}' as it is {d}."
@@ -2593,6 +2657,7 @@ impl Vm {
                         }
                     }
                     Op::ToPropKeyBase => {
+                        self.frames[fi].pc = pc;
                         let kv = pop!();
                         let o = top!().clone();
                         if o.is_nullish() {
@@ -2603,6 +2668,7 @@ impl Vm {
                         self.stack.push(k.to_value());
                     }
                     Op::ToPropKey => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let k = tri!(self.to_property_key(&v));
                         self.stack.push(k.to_value());
@@ -2611,7 +2677,10 @@ impl Vm {
                         let v = pop!();
                         let s = match v {
                             Value::Str(s) => s,
-                            v => tri!(self.to_string(&v)),
+                            v => {
+                                self.frames[fi].pc = pc;
+                                tri!(self.to_string(&v))
+                            }
                         };
                         self.stack.push(Value::Str(s));
                     }
@@ -2619,7 +2688,10 @@ impl Vm {
                         let v = pop!();
                         let n = match v {
                             Value::Num(_) | Value::BigInt(_) => v,
-                            v => tri!(self.to_numeric(&v)),
+                            v => {
+                                self.frames[fi].pc = pc;
+                                tri!(self.to_numeric(&v))
+                            }
                         };
                         self.stack.push(n);
                     }
@@ -2628,6 +2700,7 @@ impl Vm {
                         self.stack.push(Value::Obj(t));
                     }
                     Op::RegExp(b, f) => {
+                        self.frames[fi].pc = pc;
                         let src = Self::const_str(&code, b);
                         let fl = Self::const_str(&code, f);
                         let r = tri!(crate::regexp::new_regexp(self, src, fl, None));
@@ -2688,6 +2761,7 @@ impl Vm {
                         self.stack.push(Value::Obj(o));
                     }
                     Op::EvalCheckGlobal(c, is_fn) => {
+                        self.frames[fi].pc = pc;
                         let name = Self::const_str(&code, c);
                         if self.global_lex.contains_key(&name) {
                             tri!(self.throw::<()>(
@@ -2820,13 +2894,13 @@ impl Vm {
                             tri!(self.type_error::<()>("Super constructor is not a constructor"));
                             unreachable!()
                         };
+                        let r = tri!(self.construct(&Value::Obj(sup), &args, nt));
                         if !matches!(self.frames[fi].this, Value::Empty) {
                             tri!(self.throw::<()>(
                                 ErrKind::Reference,
                                 "Super constructor may only be called once"
                             ));
                         }
-                        let r = tri!(self.construct(&Value::Obj(sup), &args, nt));
                         self.frames[fi].this = r.clone();
                         // `super()` in direct eval code binds the caller's `this`
                         let mut j = fi;
@@ -2857,6 +2931,7 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::SuperRef => {
+                        self.frames[fi].pc = pc;
                         if let Value::Empty = self.frames[fi].this {
                             tri!(self.this_uninitialised::<()>());
                         }
@@ -2891,6 +2966,7 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::ThrowDeleteSuper => {
+                        self.frames[fi].pc = pc;
                         tri!(self.throw::<()>(ErrKind::Reference, "Cannot delete a super property"));
                     }
                     Op::Return => {
@@ -2931,12 +3007,14 @@ impl Vm {
                         };
                         if construct && !matches!(v, Value::Obj(_)) {
                             if derived && !v.is_undefined() {
+                                self.frames[fi].pc = pc;
                                 tri!(self.type_error::<()>(
                                     "Derived constructors may only return object or undefined"
                                 ));
                             }
                             v = self.frames[fi].this.clone();
                             if let Value::Empty = v {
+                                self.frames[fi].pc = pc;
                                 tri!(self.throw::<()>(ErrKind::Reference, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"));
                             }
                         }
@@ -2963,6 +3041,7 @@ impl Vm {
                     Op::Class(ci, has_super) => {
                         let ccode = code.funcs[ci as usize].clone();
                         let (proto_parent, ctor_parent) = if has_super == 1 {
+                            self.frames[fi].pc = pc;
                             let sup = pop!();
                             match &sup {
                                 Value::Null => (None, self.realm.function_proto),
@@ -3038,6 +3117,7 @@ impl Vm {
                         }
                     }
                     Op::RunStaticInit => {
+                        self.frames[fi].pc = pc;
                         let f = pop!();
                         let n = self.stack.len();
                         let ctor = self.stack[n - 2].clone();
@@ -3058,6 +3138,7 @@ impl Vm {
                             drop_top!();
                             continue;
                         }
+                        self.frames[fi].pc = pc;
                         let b = pop!();
                         let a = pop!();
                         let r = match (&a, &b) {
@@ -3075,10 +3156,13 @@ impl Vm {
                         let v = pop!();
                         let r = match v {
                             Value::Num(n) => Value::Num(-n),
-                            v => match tri!(self.to_numeric(&v)) {
-                                Value::BigInt(b) => Value::from(b.neg()),
-                                n => Value::Num(-n.as_num().unwrap_or(f64::NAN)),
-                            },
+                            v => {
+                                self.frames[fi].pc = pc;
+                                match tri!(self.to_numeric(&v)) {
+                                    Value::BigInt(b) => Value::from(b.neg()),
+                                    n => Value::Num(-n.as_num().unwrap_or(f64::NAN)),
+                                }
+                            }
                         };
                         self.stack.push(r);
                     }
@@ -3086,7 +3170,10 @@ impl Vm {
                         let v = pop!();
                         let n = match v {
                             Value::Num(n) => n,
-                            v => tri!(self.to_number(&v)),
+                            v => {
+                                self.frames[fi].pc = pc;
+                                tri!(self.to_number(&v))
+                            }
                         };
                         self.stack.push(Value::Num(n));
                     }
@@ -3096,6 +3183,7 @@ impl Vm {
                         test!(r);
                     }
                     Op::BitNot => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let r = match tri!(self.to_numeric(&v)) {
                             Value::BigInt(b) => Value::from(b.not()),
@@ -3116,11 +3204,15 @@ impl Vm {
                                 ((f64_to_int32(*x) as u32) >> (f64_to_int32(*y) as u32 & 31))
                                     as f64,
                             ),
-                            _ => tri!(self.binary_numeric(op, a, b)),
+                            _ => {
+                                self.frames[fi].pc = pc;
+                                tri!(self.binary_numeric(op, a, b))
+                            }
                         };
                         self.stack.push(r);
                     }
                     Op::Eq | Op::Ne => {
+                        self.frames[fi].pc = pc;
                         let b = pop!();
                         let a = pop!();
                         let r = tri!(self.loose_eq(&a, &b));
@@ -3143,6 +3235,7 @@ impl Vm {
                             self.stack.truncate(self.stack.len() - 2);
                             r
                         } else {
+                            self.frames[fi].pc = pc;
                             let b = pop!();
                             let a = pop!();
                             match op {
@@ -3164,6 +3257,7 @@ impl Vm {
                                 continue;
                             }
                         }
+                        self.frames[fi].pc = pc;
                         let o = pop!();
                         let k = pop!();
                         let Value::Obj(oo) = o else {
@@ -3181,6 +3275,7 @@ impl Vm {
                         self.stack.push(Value::Bool(r));
                     }
                     Op::InstanceOf => {
+                        self.frames[fi].pc = pc;
                         let c = pop!();
                         let v = pop!();
                         let r = tri!(self.instance_of(&v, &c));
@@ -3206,7 +3301,10 @@ impl Vm {
                                 });
                                 match b.add(&one) {
                                     Some(r) => Value::from(r),
-                                    None => tri!(self.bigint_too_big()),
+                                    None => {
+                                        self.frames[fi].pc = pc;
+                                        tri!(self.bigint_too_big())
+                                    }
                                 }
                             }
                             _ => Value::Num(f64::NAN),
@@ -3218,6 +3316,7 @@ impl Vm {
                             ticks = ticks.wrapping_add(1);
                             self.stats.steps += 1;
                             if ticks & 0x3FF == 0 {
+                                self.frames[fi].pc = pc;
                                 tri!(self.check_limits());
                                 if self.native_depth <= 1 && self.heap.should_collect() {
                                     self.frames[fi].pc = t as usize;
@@ -3242,6 +3341,7 @@ impl Vm {
                                 ticks = ticks.wrapping_add(1);
                                 self.stats.steps += 1;
                                 if ticks & 0x3FF == 0 {
+                                    self.frames[fi].pc = pc;
                                     tri!(self.check_limits());
                                 }
                             }
@@ -3319,11 +3419,13 @@ impl Vm {
                         self.frames[fi].tries.pop();
                     }
                     Op::GetIter => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let r = tri!(self.get_iterator(&v));
                         self.stack.push(Value::Obj(r));
                     }
                     Op::IterNext(t) => {
+                        self.frames[fi].pc = pc;
                         let rec = top!().as_obj().unwrap();
                         match tri!(self.iter_step(rec)) {
                             Some(v) => self.stack.push(v),
@@ -3331,11 +3433,13 @@ impl Vm {
                         }
                     }
                     Op::IterValue => {
+                        self.frames[fi].pc = pc;
                         let rec = top!().as_obj().unwrap();
                         let v = tri!(self.iter_step(rec)).unwrap_or(Value::Undefined);
                         self.stack.push(v);
                     }
                     Op::IterRest => {
+                        self.frames[fi].pc = pc;
                         let rec = top!().as_obj().unwrap();
                         let mut v = Vec::new();
                         while let Some(x) = tri!(self.iter_step(rec)) {
@@ -3345,10 +3449,12 @@ impl Vm {
                         self.stack.push(Value::Obj(a));
                     }
                     Op::IterClose => {
+                        self.frames[fi].pc = pc;
                         let rec = pop!().as_obj().unwrap();
                         tri!(self.iter_close(rec));
                     }
                     Op::IterCloseThrow => {
+                        self.frames[fi].pc = pc;
                         let rec = pop!().as_obj().unwrap();
                         // a generator's return() is not a throw completion
                         if self.is_return_marker(top!()) {
@@ -3361,11 +3467,13 @@ impl Vm {
                         self.stack.pop();
                     }
                     Op::ForInInit => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let it = tri!(self.for_in_iterator(&v));
                         self.stack.push(Value::Obj(it));
                     }
                     Op::ForInNext(t) => {
+                        self.frames[fi].pc = pc;
                         let it = top!().as_obj().unwrap();
                         match tri!(self.for_in_next(it)) {
                             Some(k) => self.stack.push(Value::Str(k)),
@@ -3374,6 +3482,7 @@ impl Vm {
                     }
                     Op::GenStart => {
                         if code.is_gen {
+                            self.frames[fi].pc = pc;
                             // create the (async) generator; return it to the caller
                             let func = self.frames[fi].func.unwrap();
                             let pk = self.names.prototype.clone();
@@ -3430,13 +3539,15 @@ impl Vm {
                         return Ok(v);
                     }
                     Op::YieldStar => {
+                        self.frames[fi].pc = pc;
                         // [rec sent] → forward `sent` to the inner iterator as
                         // next/throw/return (how we were resumed); yield its
-                        // value, or finish with it
+                        // result object verbatim, or finish with its value
+                        use crate::iter::YieldStep;
                         let sent = pop!();
                         let rec = top!().as_obj().unwrap();
                         let mode = std::mem::replace(&mut self.resume_mode, ResumeMode::Next);
-                        let (value, done) = match mode {
+                        let step = match mode {
                             ResumeMode::Next => tri!(self.iter_send(rec, sent)),
                             ResumeMode::Throw => {
                                 let tk = self.names.throw_.clone();
@@ -3444,7 +3555,7 @@ impl Vm {
                                     Some(r) => r,
                                     None => {
                                         tri!(self.iter_close(rec));
-                                        tri!(self.type_error::<(Value, bool)>(
+                                        tri!(self.type_error::<YieldStep>(
                                             "The iterator does not provide a 'throw' method"
                                         ))
                                     }
@@ -3453,29 +3564,38 @@ impl Vm {
                             ResumeMode::Return => {
                                 let rk = self.names.return_.clone();
                                 match tri!(self.iter_call_method(rec, &rk, sent.clone())) {
-                                    Some((v, false)) => (v, false),
-                                    Some((v, true)) => {
+                                    Some(YieldStep::Done(v)) => {
                                         let m = self.return_marker(v);
-                                        tri!(Err::<(Value, bool), Value>(m))
+                                        tri!(Err::<YieldStep, Value>(m))
                                     }
+                                    Some(r) => r,
                                     None => {
                                         let m = self.return_marker(sent);
-                                        tri!(Err::<(Value, bool), Value>(m))
+                                        tri!(Err::<YieldStep, Value>(m))
                                     }
                                 }
                             }
                         };
-                        if done {
-                            self.stack.pop();
-                            self.stack.push(value);
-                        } else {
-                            // re-run YieldStar on resume (the sent value is pushed then)
-                            let f = self.suspend_top(pc - 1);
-                            debug_assert!(f.stop);
-                            return Ok(value);
+                        match step {
+                            YieldStep::Done(value) => {
+                                self.stack.pop();
+                                self.stack.push(value);
+                            }
+                            YieldStep::Value(value) => {
+                                let f = self.suspend_top(pc - 1);
+                                debug_assert!(f.stop);
+                                return Ok(value);
+                            }
+                            YieldStep::Raw(result) => {
+                                self.raw_yield = true;
+                                let f = self.suspend_top(pc - 1);
+                                debug_assert!(f.stop);
+                                return Ok(result);
+                            }
                         }
                     }
                     Op::Await => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let g = self.frames[fi].gen.expect("await outside async function");
                         let p = tri!(self.promise_resolve(v));
@@ -3496,11 +3616,13 @@ impl Vm {
                         continue 'outer;
                     }
                     Op::GetAsyncIter => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let r = tri!(self.get_async_iterator(&v));
                         self.stack.push(Value::Obj(r));
                     }
                     Op::AsyncForNext(t) => {
+                        self.frames[fi].pc = pc;
                         let rec = top!().as_obj().unwrap();
                         match self.async_record(rec) {
                             Some((iter, next)) => {
@@ -3519,6 +3641,7 @@ impl Vm {
                         }
                     }
                     Op::AsyncForUnwrap(t) => {
+                        self.frames[fi].pc = pc;
                         let rec = self.stack[self.stack.len() - 2].as_obj().unwrap();
                         if self.is_async_record(rec) {
                             let r = pop!();
@@ -3532,6 +3655,7 @@ impl Vm {
                         }
                     }
                     Op::YStarCall => {
+                        self.frames[fi].pc = pc;
                         let mode = match pop!() {
                             Value::Num(n) => n as u8,
                             _ => 0,
@@ -3569,6 +3693,7 @@ impl Vm {
                         self.stack.push(Value::Num(kind));
                     }
                     Op::YStarCheck(t) => {
+                        self.frames[fi].pc = pc;
                         let r = pop!();
                         let kind = match pop!() {
                             Value::Num(n) => n as u8,
@@ -3606,6 +3731,7 @@ impl Vm {
                         return Ok(v);
                     }
                     Op::AsyncIterClose(quiet) => {
+                        self.frames[fi].pc = pc;
                         let rec = pop!().as_obj().unwrap();
                         let r = self.async_iter_close(rec);
                         if quiet == 0 {
@@ -3632,6 +3758,7 @@ impl Vm {
                         }
                     }
                     Op::UsingAdd(slot, hint) => {
+                        self.frames[fi].pc = pc;
                         let v = top!().clone();
                         let list = self.stack[base + slot as usize].clone();
                         let f = Value::Obj(self.realm.using_add);
@@ -3639,6 +3766,7 @@ impl Vm {
                         tri!(self.call(&f, Value::Undefined, &[list, v, h]));
                     }
                     Op::Dispose(slot) | Op::DisposeErr(slot) => {
+                        self.frames[fi].pc = pc;
                         let err = matches!(op, Op::DisposeErr(_)).then(|| pop!());
                         let list = self.stack[base + slot as usize].clone();
                         let (has_err, err) = self.completion_error(err);
@@ -3646,6 +3774,7 @@ impl Vm {
                         tri!(self.call(&f, Value::Undefined, &[list, has_err, err]));
                     }
                     Op::DisposeAsync(slot, t) | Op::DisposeAsyncErr(slot, t) => {
+                        self.frames[fi].pc = pc;
                         let err = matches!(op, Op::DisposeAsyncErr(..)).then(|| pop!());
                         let list = self.stack[base + slot as usize].clone();
                         let (has_err, err) = self.completion_error(err);

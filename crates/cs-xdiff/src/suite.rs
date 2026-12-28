@@ -33,6 +33,9 @@ pub fn options() -> dump::Options {
         text: false,
         probe: true,
         verbose: false,
+        patience: Duration::MAX,
+        scripts: Vec::new(),
+        pages_only: false,
     }
 }
 

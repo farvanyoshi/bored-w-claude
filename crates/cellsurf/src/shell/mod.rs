@@ -17,6 +17,7 @@ mod select;
 mod settings;
 pub mod store;
 mod view;
+mod watch;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -57,7 +58,7 @@ const MAX_COPY: usize = 1 << 20;
 /// through the terminal and may start a program.
 const COPY_PAUSE: Duration = Duration::from_millis(500);
 
-const READER: &str = include_str!("reader.js");
+pub(crate) const READER: &str = include_str!("reader.js");
 
 const ZOOM_STEPS: &[f32] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
@@ -187,6 +188,8 @@ enum MenuAction {
     /// Of the list that the menu shows.
     Delete(usize),
     OpenPrivate(String),
+    /// What changed on the watched page in this row.
+    Watch(usize),
     /// Change the setting in this row.
     Setting(usize),
     Close,
@@ -197,6 +200,7 @@ enum MenuAction {
 enum List {
     Bookmarks,
     Permissions,
+    Watches,
 }
 
 struct Menu {
@@ -289,6 +293,7 @@ pub struct Shell {
     edit_job: Option<(bool, bool, String)>,
     help: bool,
     passwords: passwords::Passwords,
+    watching: watch::Watching,
     message: Option<(String, Instant, bool)>,
     bookmarks: Bookmarks,
     history: History,
@@ -464,6 +469,7 @@ impl Shell {
                 history_pos: None,
             },
             help: false,
+            watching: watch::Watching::default(),
             passwords: passwords::Passwords::new(opts.passwords),
             message: None,
             bookmarks,
@@ -805,6 +811,7 @@ impl Shell {
             }
             self.collect_tab_events();
             self.password_answers();
+            self.watch_tick();
             if let Some((to_box, one_line, text)) = self.edit_job.take() {
                 self.run_editor(to_box, one_line, &text);
             }
@@ -1713,6 +1720,9 @@ impl Shell {
             }
             "bookmark" => self.bookmark_page(),
             "other-engine" => self.reopen_in_other_engine(),
+            "watch" => self.watch_command(arg),
+            "unwatch" => self.unwatch_command(),
+            "watches" => self.show_watches(),
             "keys" => self.show_keys(),
             "bind" => self.bind_command(arg),
             "o" | "open" if arg.is_empty() => self.start_url_edit(false, true),
@@ -2041,13 +2051,21 @@ impl Shell {
                 let u = format!("view-source:{}", self.tab().url);
                 self.open_tab(&u, None, true);
             }
+            MenuAction::Watch(i) => self.show_changes(i),
             MenuAction::Delete(i) => {
-                if self.menu.take().and_then(|m| m.list) == Some(List::Permissions) {
-                    self.delete_permission(i);
-                    self.show_permissions();
-                } else {
-                    self.bookmarks.remove(i);
-                    self.show_bookmarks();
+                match self.menu.take().and_then(|m| m.list) {
+                    Some(List::Permissions) => {
+                        self.delete_permission(i);
+                        self.show_permissions();
+                    }
+                    Some(List::Watches) => {
+                        self.delete_watch(i);
+                        self.show_watches();
+                    }
+                    _ => {
+                        self.bookmarks.remove(i);
+                        self.show_bookmarks();
+                    }
                 }
                 if let Some(m) = self.menu.as_mut() {
                     m.selected = i.min(m.items.len().saturating_sub(1));
@@ -2925,6 +2943,9 @@ impl Shell {
             self.tabs.len()
         ));
         drop(session);
+        if self.watching.unseen > 0 {
+            right = format!("{} changed (gw)  {right}", self.watching.unseen);
+        }
         let right_w = str_width(&right) as u32;
         let left_w = cols.saturating_sub(right_w + str_width(mode) as u32 + 3 + private_w) as usize;
         let (left, left_style): (String, Style) = match &mut self.prompt {
@@ -3075,13 +3096,14 @@ NORMAL mode (:keys lists the keys in force, yours too)
   e / gc           page text / code blocks in $EDITOR
   Ctrl+E           edit the focused text box in $EDITOR
   gp               fill in a login from your password manager
+  :watch [min]     tell me when this page changes    gw  watched pages
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab
   :                command (open, tabopen, private, normal, engine, zoom,
                    protocol, js, permissions, block, settings, set,
                    reader, password, keys, bind, restore,
-                   import, q)
+                   watch, unwatch, watches, import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

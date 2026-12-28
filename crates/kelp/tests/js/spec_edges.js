@@ -386,3 +386,46 @@ test("Object.keys lists lazily created function keys before later keys", () => {
 if (eval("String.raw`a\rb`") !== "a\nb") throw new Error("CR in template");
 if (Math.round(-9007199254740991) !== -9007199254740991 || Math.round(2.5) !== 3 || Math.round(-2.5) !== -2) throw new Error("round");
 { function f() {} Object.defineProperty(f, "length", { value: 3.7 }); if (f.bind().length !== 3) throw new Error("bind length"); }
+
+// Stack traces report the current line on slow arithmetic, comparisons, and TDZ checks.
+{
+  const noop = () => {};
+  const check = (fn, wantLine, label) => {
+    let stack = "";
+    try { fn(); } catch (e) { stack = e.stack; }
+    if (!stack.includes(":" + wantLine + ")") && !stack.includes(":" + wantLine + "\n") && !stack.endsWith(":" + wantLine)) {
+      throw new Error(label + " stack line: " + stack);
+    }
+  };
+  let captured = "";
+  const probe = { valueOf() { captured = new Error().stack; return 1; } };
+  const addLine = () => {
+    noop();
+    return 1 + probe;
+  };
+  addLine();
+  if (!captured.includes(":404")) throw new Error("valueOf Add stack: " + captured);
+  const subErr = () => {
+    noop();
+    return 10 - { valueOf() { throw new Error("sub"); } };
+  };
+  check(subErr, 410, "valueOf Sub throw");
+  const symErr = () => {
+    noop();
+    return 1 + { valueOf() { return Symbol("sym"); } };
+  };
+  check(symErr, 415, "valueOf Symbol TypeError");
+  const cmpProbe = { valueOf() { captured = new Error().stack; return 2; } };
+  const ltLine = () => {
+    noop();
+    return 1 < cmpProbe;
+  };
+  ltLine();
+  if (!captured.includes(":421")) throw new Error("valueOf Lt stack: " + captured);
+  const tdzErr = () => {
+    noop();
+    let x = x;
+  };
+  check(tdzErr, 427, "TDZ ReferenceError");
+}
+

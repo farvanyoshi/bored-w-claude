@@ -48,8 +48,10 @@ shows a fault.
   varies between runs: npr, apnews and Google's Chromium column have changed
   from one run to the next. YouTube puts "Sign in to confirm you're not a bot"
   where the video goes. `tools/sites.py` counts that as a pass, because the
-  rest of the page has enough text; it is counted as a bot check here. Natively
-  only the header of that page is drawn. A script error on Google's check page
+  rest of the page has enough text; it is counted as a bot check here. In the
+  run above only the header of that page was drawn natively; that is fixed
+  (checked on a channel page, as the video page then showed this machine
+  Google's check instead). A script error on Google's check page
   is fixed natively; whether a person can now complete that check has not been
   tested. Cloudflare's check still errors inside its own script natively, so
   use `--engine cef` there. Cloudflare says custom browser engines may have
@@ -76,7 +78,6 @@ Seconds until the screenshot is taken, with three pages loading at once and
 
 | Site | Problem |
 |---|---|
-| youtube | the page under the header is not drawn (its text is there) |
 | apnews | the logo covers the first label of the header's second row |
 | bluesky | the small pictures beside posts are blank |
 | cnn, bbc, apnews, twitch | load time |
