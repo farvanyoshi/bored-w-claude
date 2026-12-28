@@ -151,23 +151,15 @@ pub fn gen_shader(rng: &mut Rng) -> Vec<u8> {
     let mut f = String::new();
     body(rng, 3, &mut main);
     body(rng, 1, &mut f);
-    // (the function returns something, and has no `return;`)
+    // (it returns something, and does not call itself)
     let f = f
         .replace("return;", "return a;")
-        .replace("a = f(", "a = min(a + ")
-        .replace("a + a, ", "a, 0.1 * length(");
-    let f = f
-        .replace("length(", "length(vec2(")
-        .replace(");\n", "));\n");
-    let f = if rng.chance(1, 2) {
-        f
-    } else {
-        "a = a * 0.5 + b.x;\n".into()
-    };
+        .replace("a = f(", "a = g(");
     let mut s = format!(
         "precision highp float;
 uniform sampler2D s; uniform float u; uniform vec4 k0; varying vec2 v; varying vec4 w;
 uniform mat2 m2; uniform mat3 m3; uniform mat4 m4;
+float g(float a, vec2 b) {{ return min(a, 0.1 * length(b)); }}
 float f(float a, vec2 b) {{ vec4 c = vec4(a); vec4 k[4]; int j = 0; {f} return a; }}
 void main() {{
 float a = 0.25; vec2 b = v; vec4 c = w; vec4 k[4]; int j = 0;
@@ -353,12 +345,7 @@ mod tests {
         let good = |_: &i32| {
             let s = gen_shader(&mut rng);
             let s = String::from_utf8_lossy(&s);
-            let mut p = Page::new(1);
-            let ok = p.program(&s).is_some();
-            if !ok {
-                if let Err(e) = cs_gl::glsl::compile::compile(cs_gl::glsl::compile::Stage::Fragment, &s, &[]) { eprintln!("ZZ {e}"); }
-            }
-            ok
+            Page::new(1).program(&s).is_some()
         };
         let n = (0..200).filter(good).count();
         assert!(n > 100, "only {n} of 200 compile");
