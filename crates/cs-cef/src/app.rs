@@ -57,9 +57,6 @@ wrap_app! {
             // Software output: every frame arrives through OnPaint.
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
-            // WebGL without a graphics card: Chromium only does it when asked.
-            add("use-angle", Some("swiftshader"));
-            add("enable-unsafe-swiftshader", None);
             // The terminal can move what it shows by whole rows only.
             add("disable-smooth-scrolling", None);
             // No keyring prompts, and as little traffic the user did not ask
