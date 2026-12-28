@@ -18,8 +18,6 @@ use crate::texture::*;
 
 /// Textures and renderbuffers have at most this many pixels a side.
 pub const MAX_SIDE: u32 = 4096;
-/// Bytes that all objects of a context may take.
-const MAX_BYTES: usize = 256 << 20;
 const UNITS: usize = 32;
 
 const ENUM: u32 = 0x500;
@@ -34,6 +32,44 @@ pub struct Thing<T> {
     pub tag: Cell<Option<u32>>,
     pub deleted: Cell<bool>,
     pub data: RefCell<T>,
+    room: RefCell<Room>,
+}
+
+/// Bytes that pictures and buffers may take, shared by all contexts of a
+/// page (and with whatever else the engine counts in it).
+#[derive(Clone)]
+pub struct Budget {
+    pub used: Rc<Cell<usize>>,
+    pub max: usize,
+}
+
+/// What an object takes of a budget while it lives.
+#[derive(Default)]
+struct Room {
+    of: Option<Budget>,
+    n: usize,
+}
+
+impl Room {
+    /// Take `n` bytes instead of what it has; `false` if there aren't any.
+    fn set(&mut self, of: &Budget, n: usize) -> bool {
+        let rest = of.used.get() - self.n;
+        if rest.saturating_add(n) > of.max && n > self.n {
+            return false;
+        }
+        of.used.set(rest + n);
+        self.n = n;
+        self.of = Some(of.clone());
+        true
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        if let Some(b) = &self.of {
+            b.used.set(b.used.get() - self.n);
+        }
+    }
 }
 
 type Ref<T> = Rc<Thing<T>>;
@@ -42,6 +78,9 @@ type Ref<T> = Rc<Thing<T>>;
 pub struct Buffer {
     data: Vec<u8>,
     usage: u32,
+    bound: bool,
+    /// Holds indices.
+    index: bool,
 }
 
 pub struct ShaderObj {
@@ -67,6 +106,25 @@ pub struct ProgramObj {
 pub struct Renderbuffer {
     level: Option<Level>,
     stencil: Vec<u8>,
+    size: (u32, u32),
+    internal: u32,
+    bound: bool,
+}
+
+impl Renderbuffer {
+    fn bits(&self, k: usize) -> u32 {
+        match self.internal {
+            0x8056 => 4,
+            0x8057 if k == 3 => 1,
+            0x8057 => 5,
+            0x8d62 if k == 1 => 6,
+            0x8d62 => 5,
+            _ => match self.level.as_ref().map(|l| l.format.kind) {
+                Some(Kind::U8) => 8,
+                _ => 32,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -85,6 +143,7 @@ pub struct Framebuffer {
     stencil: Attached,
     draw: Option<Vec<u32>>,
     read: u32,
+    bound: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +155,8 @@ struct Pointer {
     normalized: bool,
     int: bool,
     stride: usize,
+    /// the stride a script gave
+    given: u32,
     offset: usize,
     divisor: u32,
 }
@@ -103,6 +164,7 @@ struct Pointer {
 pub struct Vao {
     attribs: Vec<Pointer>,
     elements: Option<Ref<Buffer>>,
+    bound: bool,
 }
 
 impl Default for Vao {
@@ -115,12 +177,14 @@ impl Default for Vao {
             normalized: false,
             int: false,
             stride: 0,
+            given: 0,
             offset: 0,
             divisor: 0,
         };
         Vao {
             attribs: vec![p; MAX_ATTRIBS],
             elements: None,
+            bound: false,
         }
     }
 }
@@ -135,6 +199,9 @@ pub enum Object {
     Renderbuffer(Ref<Renderbuffer>),
     Vao(Ref<Vao>),
     Sampler(Ref<Params>),
+    Query(Ref<Query>),
+    Sync(Ref<()>),
+    Feedback(Ref<()>),
     /// a uniform of a program: which, and the element
     Location(Ref<(Ref<ProgramObj>, u32, usize, u32)>),
 }
@@ -151,24 +218,69 @@ impl Object {
             Object::Renderbuffer(o) => &o.tag,
             Object::Vao(o) => &o.tag,
             Object::Sampler(o) => &o.tag,
+            Object::Query(o) => &o.tag,
+            Object::Sync(o) => &o.tag,
+            Object::Feedback(o) => &o.tag,
             Object::Location(o) => &o.tag,
         }
     }
 
-    /// Its interface.
-    pub fn name(&self) -> &'static str {
+    /// Its place in [`KINDS`].
+    pub fn kind(&self) -> usize {
         match self {
-            Object::Buffer(_) => "WebGLBuffer",
-            Object::Texture(_) => "WebGLTexture",
-            Object::Shader(_) => "WebGLShader",
-            Object::Program(_) => "WebGLProgram",
-            Object::Framebuffer(_) => "WebGLFramebuffer",
-            Object::Renderbuffer(_) => "WebGLRenderbuffer",
-            Object::Vao(_) => "WebGLVertexArrayObject",
-            Object::Sampler(_) => "WebGLSampler",
-            Object::Location(_) => "WebGLUniformLocation",
+            Object::Buffer(_) => 0,
+            Object::Texture(_) => 1,
+            Object::Shader(_) => 2,
+            Object::Program(_) => 3,
+            Object::Framebuffer(_) => 4,
+            Object::Renderbuffer(_) => 5,
+            Object::Vao(_) => 6,
+            Object::Sampler(_) => 7,
+            Object::Query(_) => 8,
+            Object::Sync(_) => 9,
+            Object::Feedback(_) => 10,
+            Object::Location(_) => 11,
         }
     }
+
+    fn deleted(&self) -> &Cell<bool> {
+        match self {
+            Object::Buffer(o) => &o.deleted,
+            Object::Texture(o) => &o.deleted,
+            Object::Shader(o) => &o.deleted,
+            Object::Program(o) => &o.deleted,
+            Object::Framebuffer(o) => &o.deleted,
+            Object::Renderbuffer(o) => &o.deleted,
+            Object::Vao(o) => &o.deleted,
+            Object::Sampler(o) => &o.deleted,
+            Object::Query(o) => &o.deleted,
+            Object::Sync(o) | Object::Feedback(o) => &o.deleted,
+            Object::Location(o) => &o.deleted,
+        }
+    }
+}
+
+/// The interfaces of the objects.
+pub const KINDS: [&str; 12] = [
+    "WebGLBuffer",
+    "WebGLTexture",
+    "WebGLShader",
+    "WebGLProgram",
+    "WebGLFramebuffer",
+    "WebGLRenderbuffer",
+    "WebGLVertexArrayObject",
+    "WebGLSampler",
+    "WebGLQuery",
+    "WebGLSync",
+    "WebGLTransformFeedback",
+    "WebGLUniformLocation",
+];
+
+/// Counts what is drawn.
+#[derive(Default)]
+pub struct Query {
+    target: u32,
+    count: u64,
 }
 
 /// What a script passes.
@@ -180,6 +292,7 @@ pub enum Arg {
     /// the bytes of a buffer or view, and those of one element
     Bytes(Vec<u8>, usize),
     Nums(Vec<f64>),
+    Names(Vec<String>),
     Object(Object),
     /// a picture: straight alpha, top row first
     Image(u32, u32, Vec<u8>),
@@ -195,7 +308,6 @@ pub enum Ret {
     Object(Object),
     /// A typed array: `f`, `i`, `u`; `a` for a plain one, `b` of booleans.
     Nums(char, Vec<f64>),
-    Names(Vec<String>),
     Objects(Vec<Object>),
     /// name, size, type
     Info(String, u32, u32),
@@ -234,7 +346,10 @@ methods! {
     uniform2i uniform2iv uniform3f uniform3fv uniform3i uniform3iv uniform4f uniform4fv uniform4i
     uniform4iv uniformMatrix2fv uniformMatrix3fv uniformMatrix4fv useProgram validateProgram
     vertexAttrib1f vertexAttrib1fv vertexAttrib2f vertexAttrib2fv vertexAttrib3f vertexAttrib3fv
-    vertexAttrib4f vertexAttrib4fv vertexAttribPointer viewport
+    vertexAttrib4f vertexAttrib4fv vertexAttribPointer getUniform getVertexAttrib
+    getVertexAttribOffset getRenderbufferParameter getFramebufferAttachmentParameter
+    getShaderPrecisionFormat isBuffer isTexture isShader isProgram isFramebuffer isRenderbuffer
+    compressedTexImage2D compressedTexSubImage2D viewport
     createVertexArray deleteVertexArray bindVertexArray isVertexArray drawArraysInstanced
     drawElementsInstanced vertexAttribDivisor drawBuffers readBuffer texImage3D texSubImage3D
     texStorage2D texStorage3D framebufferTextureLayer renderbufferStorageMultisample
@@ -244,7 +359,15 @@ methods! {
     vertexAttribIPointer uniform1ui uniform1uiv uniform2ui uniform2uiv uniform3ui uniform3uiv
     uniform4ui uniform4uiv uniformMatrix2x3fv uniformMatrix2x4fv uniformMatrix3x2fv
     uniformMatrix3x4fv uniformMatrix4x2fv uniformMatrix4x3fv getFragDataLocation
-    drawRangeElements copyBufferSubData
+    drawRangeElements copyBufferSubData isSampler isQuery isSync isTransformFeedback
+    getSamplerParameter createQuery deleteQuery beginQuery endQuery getQuery getQueryParameter
+    fenceSync deleteSync clientWaitSync waitSync getSyncParameter getBufferSubData
+    vertexAttribI4i vertexAttribI4iv vertexAttribI4ui vertexAttribI4uiv copyTexSubImage3D
+    invalidateSubFramebuffer getActiveUniforms getUniformIndices getActiveUniformBlockName
+    getActiveUniformBlockParameter getIndexedParameter getInternalformatParameter
+    compressedTexImage3D compressedTexSubImage3D createTransformFeedback deleteTransformFeedback
+    bindTransformFeedback beginTransformFeedback endTransformFeedback pauseTransformFeedback
+    resumeTransformFeedback transformFeedbackVaryings getTransformFeedbackVarying
 }
 
 /// Methods from here on are WebGL 2's.
@@ -268,6 +391,12 @@ pub struct Gl {
     pub shown: bool,
     pub preserve: bool,
     pub lost: bool,
+    /// The last call found no room. Unless `last` is set it did nothing,
+    /// so that the engine can free some and try again.
+    pub full: bool,
+    pub last: bool,
+    budget: Budget,
+    room: Room,
     alpha: bool,
     screen: Screen,
     error: u32,
@@ -283,6 +412,7 @@ pub struct Gl {
     vao: Ref<Vao>,
     own_vao: Ref<Vao>,
     fixed: [[u32; 4]; MAX_ATTRIBS],
+    fixed_kind: [char; MAX_ATTRIBS],
     enabled: Vec<u32>,
     viewport: [i32; 4],
     scissor: [i32; 4],
@@ -297,6 +427,10 @@ pub struct Gl {
     offset: [f32; 2],
     store: HashMap<u32, i32>,
     screen_draw: bool,
+    query: Option<Ref<Query>>,
+    feedback: Option<Ref<()>>,
+    /// Extensions a script asked for.
+    pub extensions: Vec<String>,
 }
 
 fn new<T>(v: T) -> Ref<T> {
@@ -304,6 +438,7 @@ fn new<T>(v: T) -> Ref<T> {
         tag: Cell::new(None),
         deleted: Cell::new(false),
         data: RefCell::new(v),
+        room: RefCell::default(),
     })
 }
 
@@ -374,7 +509,14 @@ macro_rules! object {
 }
 
 impl Gl {
-    pub fn new(version: u32, w: u32, h: u32, alpha: bool, preserve: bool) -> Gl {
+    pub fn new(
+        version: u32,
+        w: u32,
+        h: u32,
+        alpha: bool,
+        preserve: bool,
+        budget: Budget,
+    ) -> Option<Gl> {
         let vao = new(Vao::default());
         let st = Stencil {
             func: 0x207,
@@ -390,6 +532,10 @@ impl Gl {
             shown: false,
             preserve,
             lost: false,
+            full: false,
+            last: true,
+            budget,
+            room: Room::default(),
             alpha,
             screen: blank(0, 0),
             error: 0,
@@ -405,6 +551,7 @@ impl Gl {
             vao: vao.clone(),
             own_vao: vao,
             fixed: [[0, 0, 0, 1f32.to_bits()]; MAX_ATTRIBS],
+            fixed_kind: ['f'; MAX_ATTRIBS],
             enabled: Vec::new(),
             viewport: [0, 0, w as i32, h as i32],
             scissor: [0, 0, w as i32, h as i32],
@@ -424,13 +571,32 @@ impl Gl {
             offset: [0.0; 2],
             store: HashMap::new(),
             screen_draw: true,
+            query: None,
+            feedback: None,
+            extensions: Vec::new(),
         };
-        g.resize(w, h);
-        g
+        g.resize(w, h).then_some(g)
     }
 
-    pub fn resize(&mut self, w: u32, h: u32) {
+    /// The canvas got another size; `false`: there is no room for it.
+    pub fn resize(&mut self, w: u32, h: u32) -> bool {
+        let (w, h) = (w.min(MAX_SIDE), h.min(MAX_SIDE));
+        if !self.room.set(&self.budget, w as usize * h as usize * 9) {
+            return false;
+        }
         self.screen = blank(w, h);
+        self.fresh();
+        true
+    }
+
+    /// Start a picture from nothing.
+    fn fresh(&mut self) {
+        let s = &mut self.screen;
+        s.depth.fill(1.0);
+        s.stencil.fill(0);
+        if let Store::U8(v) = &mut s.color.store {
+            v.fill([0; 4]);
+        }
         if !self.alpha {
             if let Store::U8(v) = &mut self.screen.color.store {
                 v.fill([0, 0, 0, 255]);
@@ -480,6 +646,18 @@ impl Gl {
         let used = v.attribs.iter().filter_map(|a| a.buffer.as_ref());
         used.chain(&v.elements)
             .for_each(|b| f(&Object::Buffer(b.clone())));
+    }
+
+    /// Room for `n` bytes in `o`.
+    fn room<T>(&mut self, o: &Thing<T>, n: usize) -> bool {
+        let ok = o.room.borrow_mut().set(&self.budget, n);
+        if !ok {
+            self.full = true;
+            if self.last {
+                self.fail(MEMORY);
+            }
+        }
+        ok
     }
 
     fn fail(&mut self, code: u32) -> Ret {
@@ -593,7 +771,8 @@ impl Gl {
             | flush
             | lineWidth
             | sampleCoverage
-            | invalidateFramebuffer => {}
+            | invalidateFramebuffer
+            | invalidateSubFramebuffer => {}
             getShaderParameter => {
                 let Some(s) = object!(a, 0, Shader) else {
                     return Ret::Null;
@@ -741,6 +920,26 @@ impl Gl {
             }
             bindBuffer => {
                 let b = object!(a, 1, Buffer);
+                let new = self.version == 2;
+                match a.u(0) {
+                    0x8892 | 0x8893 => {}
+                    0x8a11 | 0x8f36 | 0x8f37 | 0x88eb | 0x88ec | 0x8c8e if new => {}
+                    _ => return self.fail(ENUM),
+                }
+                if let Some(b) = &b {
+                    if b.deleted.get() {
+                        return self.fail(OPERATION);
+                    }
+                    // (indices and other data don't mix in one buffer)
+                    let mut d = b.data.borrow_mut();
+                    let index = a.u(0) == 0x8893;
+                    if d.bound && d.index != index && !(0x8f36..=0x8f37).contains(&a.u(0)) {
+                        return self.fail(OPERATION);
+                    }
+                    if !(0x8f36..=0x8f37).contains(&a.u(0)) {
+                        (d.bound, d.index) = (true, index);
+                    }
+                }
                 match (a.u(0), b) {
                     (0x8893, b) => self.vao.data.borrow_mut().elements = b,
                     (t, Some(b)) => {
@@ -756,7 +955,11 @@ impl Gl {
                     return self.fail(VALUE);
                 };
                 let b = object!(a, 2, Buffer);
+                if !matches!(a.u(0), 0x8a11 | 0x8c8e) {
+                    return self.fail(ENUM);
+                }
                 if let Some(b) = &b {
+                    b.data.borrow_mut().bound = true;
                     self.buffers.insert(a.u(0), b.clone());
                 }
                 if a.u(0) == 0x8a11 {
@@ -771,6 +974,13 @@ impl Gl {
                 let Some(b) = self.buffer(a.u(0)) else {
                     return self.fail(OPERATION);
                 };
+                let size = match a.0.get(1) {
+                    Some(Arg::Bytes(v, _)) => v.len(),
+                    _ => a.f(1).clamp(0.0, 1e12) as usize,
+                };
+                if !self.room(&b, size) {
+                    return Ret::Undefined;
+                }
                 let data = match a.0.get(1) {
                     Some(Arg::Bytes(v, each)) => {
                         let from = (a.u(3) as usize * each).min(v.len());
@@ -780,12 +990,7 @@ impl Gl {
                         };
                         v[from..from + n].to_vec()
                     }
-                    Some(Arg::Num(n)) if *n >= 0.0 => {
-                        if *n > MAX_BYTES as f64 {
-                            return self.fail(MEMORY);
-                        }
-                        vec![0; *n as usize]
-                    }
+                    Some(Arg::Num(n)) if *n >= 0.0 => vec![0; *n as usize],
                     _ => return self.fail(VALUE),
                 };
                 let mut b = b.data.borrow_mut();
@@ -858,6 +1063,17 @@ impl Gl {
             },
             bindFramebuffer => {
                 let f = object!(a, 1, Framebuffer);
+                match a.u(0) {
+                    0x8d40 => {}
+                    0x8ca8 | 0x8ca9 if self.version == 2 => {}
+                    _ => return self.fail(ENUM),
+                }
+                if let Some(f) = &f {
+                    if f.deleted.get() {
+                        return self.fail(OPERATION);
+                    }
+                    f.data.borrow_mut().bound = true;
+                }
                 if a.u(0) != 0x8ca8 {
                     self.draw_to = f.clone();
                 }
@@ -865,13 +1081,40 @@ impl Gl {
                     self.read_from = f;
                 }
             }
-            bindRenderbuffer => self.renderbuffer = object!(a, 1, Renderbuffer),
-            bindVertexArray => {
-                self.vao = object!(a, 0, Vao).unwrap_or_else(|| self.own_vao.clone());
+            bindRenderbuffer => {
+                let r = object!(a, 1, Renderbuffer);
+                if a.u(0) != 0x8d41 {
+                    return self.fail(ENUM);
+                }
+                if let Some(r) = &r {
+                    if r.deleted.get() {
+                        return self.fail(OPERATION);
+                    }
+                    r.data.borrow_mut().bound = true;
+                }
+                self.renderbuffer = r;
             }
-            isVertexArray => return Ret::Bool(object!(a, 0, Vao).is_some()),
-            deleteBuffer | deleteTexture | deleteFramebuffer | deleteRenderbuffer
-            | deleteShader | deleteProgram | deleteVertexArray | deleteSampler => self.delete(a),
+            bindVertexArray => {
+                let v = object!(a, 0, Vao);
+                if let Some(v) = &v {
+                    if v.deleted.get() {
+                        return self.fail(OPERATION);
+                    }
+                    v.data.borrow_mut().bound = true;
+                }
+                self.vao = v.unwrap_or_else(|| self.own_vao.clone());
+            }
+            deleteBuffer
+            | deleteTexture
+            | deleteFramebuffer
+            | deleteRenderbuffer
+            | deleteShader
+            | deleteProgram
+            | deleteVertexArray
+            | deleteSampler
+            | deleteQuery
+            | deleteSync
+            | deleteTransformFeedback => self.delete(a),
             blendColor => self.blend.color = [0, 1, 2, 3].map(|i| a.f(i) as f32),
             blendEquation => self.blend.eq = [a.u(0); 2],
             blendEquationSeparate => self.blend.eq = [a.u(0), a.u(1)],
@@ -974,6 +1217,7 @@ impl Gl {
                     normalized: !int && a.b(3),
                     int,
                     stride: if stride == 0 { tight } else { stride as usize },
+                    given: stride as u32,
                     offset: offset as usize,
                 };
             }
@@ -989,6 +1233,7 @@ impl Gl {
                 let Some(f) = self.fixed.get_mut(a.u(0) as usize) else {
                     return self.fail(VALUE);
                 };
+                self.fixed_kind[a.u(0) as usize] = 'f';
                 *f = [0, 0, 0, 1f32.to_bits()];
                 f.iter_mut().zip(v).for_each(|(f, v)| *f = v);
             }
@@ -1015,18 +1260,17 @@ impl Gl {
                     return self.fail(OPERATION);
                 };
                 let p = t.data.borrow().params;
-                return Ret::Num(match a.u(1) {
-                    0x2800 => p.mag,
-                    0x2801 => p.min,
-                    0x2802 => p.wrap[0],
-                    0x2803 => p.wrap[1],
-                    _ => p.wrap[2],
-                } as f64);
+                return self.param(&p, a.u(1), true);
             }
             generateMipmap => {
                 let Some(t) = self.texture(a.u(0)) else {
                     return self.fail(OPERATION);
                 };
+                let most = t.data.borrow().bytes() * 2;
+                if !self.room(&t, most) {
+                    return Ret::Undefined;
+                }
+                let o = t.clone();
                 let mut t = t.data.borrow_mut();
                 let (base, deep) = (t.params.levels[0] as usize, t.target == 0x806f);
                 let base = if self.version == 1 { 0 } else { base };
@@ -1034,6 +1278,7 @@ impl Gl {
                     return self.fail(OPERATION);
                 }
                 t.faces.iter_mut().for_each(|f| mipmaps(f, base, deep));
+                self.room(&o, t.bytes());
             }
             texImage2D | texSubImage2D | texImage3D | texSubImage3D => return self.upload(m, a),
             texStorage2D | texStorage3D => {
@@ -1049,8 +1294,9 @@ impl Gl {
                 if w.max(h).max(d) > MAX_SIDE || w.min(h).min(d) == 0 || a.u(1) > 13 {
                     return self.fail(VALUE);
                 }
-                if whole > MAX_BYTES as u64 {
-                    return self.fail(MEMORY);
+                let one = t.data.borrow().target != 0x8513;
+                if !self.room(&t, if one { whole / 6 } else { whole } as usize * 4 / 3) {
+                    return Ret::Undefined;
                 }
                 let mut t = t.data.borrow_mut();
                 let deep = t.target == 0x806f;
@@ -1073,9 +1319,14 @@ impl Gl {
                 if w.max(h) > MAX_SIDE {
                     return self.fail(VALUE);
                 }
+                let each = format(a.u(k), 0x1401).map_or(1, |f| f.bytes() + f.stencil as usize);
+                if !self.room(&r, w as usize * h as usize * each) {
+                    return Ret::Undefined;
+                }
                 let mut r = r.data.borrow_mut();
                 r.stencil = Vec::new();
                 r.level = None;
+                (r.size, r.internal) = ((w, h), a.u(k));
                 if matches!(a.u(k), 0x8d48) {
                     r.stencil = vec![0; w as usize * h as usize];
                     return Ret::Undefined;
@@ -1142,7 +1393,9 @@ impl Gl {
                 return self.clear_one(m, a)
             }
             readPixels => return self.read_pixels(a),
-            copyTexImage2D | copyTexSubImage2D => return self.copy_texture(m, a),
+            copyTexImage2D | copyTexSubImage2D | copyTexSubImage3D => {
+                return self.copy_texture(m, a)
+            }
             blitFramebuffer => return self.blit(a),
             drawArrays | drawArraysInstanced => {
                 let n = if m == drawArrays { 1 } else { a.u(3) };
@@ -1156,6 +1409,7 @@ impl Gl {
                 return self.draw(a.u(0), 0, a.i(3), Some((a.u(4), a.u(5) as usize)), 1);
             }
             getParameter => return self.parameter(a.u(0)),
+            _ => return self.more(m, a),
         }
         Ret::Undefined
     }
@@ -1182,49 +1436,524 @@ impl Gl {
         } else {
             Stage::Vertex
         };
-        let old: &[&str] = &[
-            "GL_OES_standard_derivatives",
-            "GL_EXT_shader_texture_lod",
-            "GL_EXT_frag_depth",
-            "GL_EXT_draw_buffers",
-        ];
+        // (what GLSL calls the extensions a script asked for)
+        let all: Vec<String> = match self.version {
+            1 => self.extensions.iter().map(|e| format!("GL_{e}")).collect(),
+            _ => Vec::new(),
+        };
+        let mut old: Vec<&str> = all.iter().map(String::as_str).collect();
+        if old.contains(&"GL_WEBGL_draw_buffers") {
+            old.push("GL_EXT_draw_buffers");
+        }
         s.log.clear();
         s.done = None;
-        match compile(stage, &s.source, if self.version == 1 { old } else { &[] }) {
+        match compile(stage, &s.source, &old) {
             Ok(d) => s.done = Some(Rc::new(d)),
             Err(e) => s.log = format!("ERROR: 0:{e}\n"),
         }
     }
 
     fn delete(&mut self, a: &Args) {
-        match a.0.first() {
-            Some(Arg::Object(Object::Buffer(b))) => {
-                b.deleted.set(true);
+        let Some(Arg::Object(o)) = a.0.first() else {
+            return;
+        };
+        if o.deleted().replace(true) {
+            return;
+        }
+        // (what is bound is let go; what is in use stays)
+        match o {
+            Object::Buffer(b) => {
                 self.buffers.retain(|_, x| !Rc::ptr_eq(x, b));
+                let gone = |x: &Option<Ref<Buffer>>| x.as_ref().is_some_and(|x| Rc::ptr_eq(x, b));
+                for r in &mut self.ranges {
+                    if r.as_ref().is_some_and(|r| Rc::ptr_eq(&r.0, b)) {
+                        *r = None;
+                    }
+                }
                 let mut v = self.vao.data.borrow_mut();
-                if v.elements.as_ref().is_some_and(|e| Rc::ptr_eq(e, b)) {
+                if gone(&v.elements) {
                     v.elements = None;
                 }
+                for p in &mut v.attribs {
+                    if gone(&p.buffer) {
+                        p.buffer = None;
+                    }
+                }
             }
-            Some(Arg::Object(Object::Texture(t))) => {
-                t.deleted.set(true);
+            Object::Texture(t) => {
                 self.textures.retain(|_, x| !Rc::ptr_eq(x, t));
+                self.detach(|x| matches!(x, Attached::Tex(x, ..) if Rc::ptr_eq(x, t)));
             }
-            Some(Arg::Object(Object::Framebuffer(f))) => {
+            Object::Renderbuffer(r) => {
+                if self.renderbuffer.as_ref().is_some_and(|x| Rc::ptr_eq(x, r)) {
+                    self.renderbuffer = None;
+                }
+                self.detach(|x| matches!(x, Attached::Buffer(x) if Rc::ptr_eq(x, r)));
+            }
+            Object::Framebuffer(f) => {
                 for at in [&mut self.draw_to, &mut self.read_from] {
                     if at.as_ref().is_some_and(|x| Rc::ptr_eq(x, f)) {
                         *at = None;
                     }
                 }
             }
-            Some(Arg::Object(Object::Vao(v))) => {
+            Object::Vao(v) => {
                 if Rc::ptr_eq(&self.vao, v) {
                     self.vao = self.own_vao.clone();
                 }
             }
-            Some(Arg::Object(Object::Shader(s))) => s.deleted.set(true),
-            Some(Arg::Object(Object::Program(p))) => p.deleted.set(true),
+            Object::Sampler(s) => {
+                for x in &mut self.samplers {
+                    if x.as_ref().is_some_and(|x| Rc::ptr_eq(x, s)) {
+                        *x = None;
+                    }
+                }
+            }
+            Object::Query(q) => {
+                if self.query.as_ref().is_some_and(|x| Rc::ptr_eq(x, q)) {
+                    self.query = None;
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Take what `which` says off the bound framebuffers.
+    fn detach(&self, which: impl Fn(&Attached) -> bool) {
+        for f in [&self.draw_to, &self.read_from].into_iter().flatten() {
+            let mut f = f.data.borrow_mut();
+            let f = &mut *f;
+            for a in f.colors.iter_mut().chain([&mut f.depth, &mut f.stencil]) {
+                if which(a) {
+                    *a = Attached::None;
+                }
+            }
+        }
+    }
+
+    /// Methods few pages use.
+    fn more(&mut self, m: M, a: &Args) -> Ret {
+        use M::*;
+        let num = |v: u32| Ret::Num(v as f64);
+        match m {
+            isBuffer | isTexture | isShader | isProgram | isFramebuffer | isRenderbuffer
+            | isVertexArray | isSampler | isQuery | isSync | isTransformFeedback => {
+                let kind = match m {
+                    isBuffer => 0,
+                    isTexture => 1,
+                    isShader => 2,
+                    isProgram => 3,
+                    isFramebuffer => 4,
+                    isRenderbuffer => 5,
+                    isVertexArray => 6,
+                    isSampler => 7,
+                    isQuery => 8,
+                    isSync => 9,
+                    _ => 10,
+                };
+                let Some(Arg::Object(o)) = a.0.first() else {
+                    return Ret::Bool(false);
+                };
+                // (some exist only once they were bound)
+                let used = match o {
+                    Object::Texture(t) => t.data.borrow().target != 0,
+                    Object::Buffer(b) => b.data.borrow().bound,
+                    Object::Framebuffer(f) => f.data.borrow().bound,
+                    Object::Renderbuffer(r) => r.data.borrow().bound,
+                    Object::Vao(v) => v.data.borrow().bound,
+                    Object::Query(q) => q.data.borrow().target != 0,
+                    _ => true,
+                };
+                return Ret::Bool(o.kind() == kind && used && !o.deleted().get());
+            }
+            getUniform => {
+                let (Some(p), Some(l)) = (object!(a, 0, Program), object!(a, 1, Location)) else {
+                    return Ret::Null;
+                };
+                let l = l.data.borrow();
+                let d = p.data.borrow();
+                if !Rc::ptr_eq(&l.0, &p) || l.1 != d.turn {
+                    self.fail(OPERATION);
+                    return Ret::Null;
+                }
+                let Some(u) = d.linked.as_ref().and_then(|x| x.uniforms.get(l.2)) else {
+                    return Ret::Null;
+                };
+                let n = u.ty.size();
+                let mut v = vec![0; n];
+                for (s, b) in d.store.iter().zip(u.base) {
+                    let at = b.map(|b| b as usize + l.3 as usize * n);
+                    if let Some(x) = at.and_then(|at| s.get(at..at + n)) {
+                        v.copy_from_slice(x);
+                    }
+                }
+                return typed(&u.ty, &v);
+            }
+            getVertexAttrib => {
+                let i = a.u(0) as usize;
+                if i >= MAX_ATTRIBS {
+                    self.fail(VALUE);
+                    return Ret::Null;
+                }
+                let v = self.vao.data.borrow();
+                let p = &v.attribs[i];
+                return match a.u(1) {
+                    0x8622 => Ret::Bool(p.on),
+                    0x8623 => num(p.size as u32),
+                    0x8624 => num(p.given),
+                    0x8625 => num(p.ty),
+                    0x886a => Ret::Bool(p.normalized),
+                    0x88fd => Ret::Bool(p.int),
+                    0x88fe => num(p.divisor),
+                    0x889f => match &p.buffer {
+                        Some(b) => Ret::Object(Object::Buffer(b.clone())),
+                        None => Ret::Null,
+                    },
+                    0x8626 => {
+                        let f = self.fixed[i];
+                        match self.fixed_kind[i] {
+                            'f' => Ret::Nums('f', f.map(|v| f32::from_bits(v) as f64).to_vec()),
+                            'i' => Ret::Nums('i', f.map(|v| v as i32 as f64).to_vec()),
+                            k => Ret::Nums(k, f.map(f64::from).to_vec()),
+                        }
+                    }
+                    _ => {
+                        drop(v);
+                        self.fail(ENUM);
+                        Ret::Null
+                    }
+                };
+            }
+            getVertexAttribOffset => {
+                let v = self.vao.data.borrow();
+                return num(v
+                    .attribs
+                    .get(a.u(0) as usize)
+                    .map_or(0, |p| p.offset as u32));
+            }
+            vertexAttribI4i | vertexAttribI4iv | vertexAttribI4ui | vertexAttribI4uiv => {
+                let v = match m {
+                    vertexAttribI4i | vertexAttribI4ui => (1..5).map(|i| a.u(i)).collect(),
+                    _ => a.list(1, false),
+                };
+                let i = a.u(0) as usize;
+                if i >= MAX_ATTRIBS || v.len() < 4 {
+                    return self.fail(VALUE);
+                }
+                self.fixed[i].copy_from_slice(&v[..4]);
+                let signed = matches!(m, vertexAttribI4i | vertexAttribI4iv);
+                self.fixed_kind[i] = if signed { 'i' } else { 'u' };
+            }
+            getRenderbufferParameter => {
+                let Some(r) = &self.renderbuffer else {
+                    self.fail(OPERATION);
+                    return Ret::Null;
+                };
+                let r = r.data.borrow();
+                let has = r.level.as_ref().map(|l| l.format);
+                let color = |k: usize| match has {
+                    Some(f) if f.kind != Kind::Depth && f.has[k] => r.bits(k),
+                    _ => 0,
+                };
+                return num(match a.u(1) {
+                    0x8d42 => r.size.0,
+                    0x8d43 => r.size.1,
+                    0x8d44 => r.internal,
+                    0x8cab => 0,
+                    c @ 0x8d50..=0x8d53 => color((c - 0x8d50) as usize),
+                    0x8d54 if has.is_some_and(|f| f.kind == Kind::Depth) => match r.internal {
+                        0x81a5 => 16,
+                        0x8cac | 0x8cad => 32,
+                        _ => 24,
+                    },
+                    0x8d55 if !r.stencil.is_empty() => 8,
+                    0x8d54 | 0x8d55 => 0,
+                    _ => {
+                        drop(r);
+                        self.fail(ENUM);
+                        return Ret::Null;
+                    }
+                });
+            }
+            getFramebufferAttachmentParameter => return self.attachment(a),
+            getShaderPrecisionFormat => {
+                return match a.u(1) {
+                    0x8df0..=0x8df2 => Ret::Nums('a', vec![127.0, 127.0, 23.0]),
+                    0x8df3..=0x8df5 => Ret::Nums('a', vec![31.0, 30.0, 0.0]),
+                    _ => {
+                        self.fail(ENUM);
+                        Ret::Null
+                    }
+                };
+            }
+            compressedTexImage2D
+            | compressedTexSubImage2D
+            | compressedTexImage3D
+            | compressedTexSubImage3D => return self.fail(ENUM),
+            getSamplerParameter => {
+                let Some(s) = object!(a, 0, Sampler) else {
+                    return Ret::Null;
+                };
+                let p = *s.data.borrow();
+                return self.param(&p, a.u(1), false);
+            }
+            createQuery => return Ret::Object(Object::Query(new(Query::default()))),
+            beginQuery | endQuery => {
+                let slot = match a.u(0) {
+                    0x8c2f | 0x8d6a => &mut self.query,
+                    // primitives written: always none
+                    0x8c88 => return Ret::Undefined,
+                    _ => return self.fail(ENUM),
+                };
+                if m == endQuery {
+                    if slot.take().is_none() {
+                        return self.fail(OPERATION);
+                    }
+                    return Ret::Undefined;
+                }
+                let q = object!(a, 1, Query);
+                let (Some(q), None) = (q, &slot) else {
+                    return self.fail(OPERATION);
+                };
+                *q.data.borrow_mut() = Query {
+                    target: a.u(0),
+                    count: 0,
+                };
+                self.query = Some(q);
+            }
+            getQuery => {
+                let q = self.query.clone();
+                return q.map_or(Ret::Null, |q| Ret::Object(Object::Query(q)));
+            }
+            getQueryParameter => {
+                let Some(q) = object!(a, 0, Query) else {
+                    return Ret::Null;
+                };
+                return match a.u(1) {
+                    0x8867 => Ret::Bool(true),
+                    0x8866 => num((q.data.borrow().count > 0) as u32),
+                    _ => {
+                        self.fail(ENUM);
+                        Ret::Null
+                    }
+                };
+            }
+            // drawing is over when the call returns
+            fenceSync => return Ret::Object(Object::Sync(new(()))),
+            clientWaitSync => return num(0x911a),
+            waitSync => {}
+            getSyncParameter => {
+                return num(match a.u(1) {
+                    0x9112 => 0x9116,
+                    0x9113 => 0x9117,
+                    0x9114 => 0x9119,
+                    0x9115 => 0,
+                    _ => {
+                        self.fail(ENUM);
+                        return Ret::Null;
+                    }
+                })
+            }
+            getBufferSubData => {
+                let Some(b) = self.buffer(a.u(0)) else {
+                    return self.fail(OPERATION);
+                };
+                let Some(Arg::Bytes(v, each)) = a.0.get(2) else {
+                    return self.fail(VALUE);
+                };
+                let from = a.u(3) as usize * each;
+                let n = match a.u(4) as usize {
+                    0 => v.len().saturating_sub(from),
+                    n => n * each,
+                };
+                let at = a.u(1) as usize;
+                let part = b.data.borrow().data.get(at..at + n).map(<[u8]>::to_vec);
+                return match part {
+                    Some(p) if from + n <= v.len() => Ret::Into(2, a.u(3) as usize, p),
+                    _ => self.fail(VALUE),
+                };
+            }
+            getActiveUniforms => {
+                let Some(p) = object!(a, 0, Program) else {
+                    return Ret::Null;
+                };
+                let p = p.data.borrow();
+                let mut out = Vec::new();
+                for i in a.enums(1) {
+                    let u = p.linked.as_ref().and_then(|l| l.uniforms.get(i as usize));
+                    let Some(u) = u else {
+                        drop(p);
+                        self.fail(VALUE);
+                        return Ret::Null;
+                    };
+                    out.push(match a.u(2) {
+                        0x8a37 => u.ty.gl() as f64,
+                        0x8a38 => u.count.max(1) as f64,
+                        0x8a3e => 0.0,
+                        _ => -1.0,
+                    });
+                }
+                return Ret::Nums(if a.u(2) == 0x8a3e { 'b' } else { 'a' }, out);
+            }
+            getUniformIndices => {
+                let (Some(p), Some(Arg::Names(names))) = (object!(a, 0, Program), a.0.get(1))
+                else {
+                    return Ret::Null;
+                };
+                let p = p.data.borrow();
+                let place = |n: &String| {
+                    let mut all = p.linked.iter().flat_map(|l| &l.uniforms);
+                    let i = all.position(|u| u.name == *n || u.name.strip_suffix("[0]") == Some(n));
+                    i.map_or(u32::MAX as f64, |i| i as f64)
+                };
+                return Ret::Nums('a', names.iter().map(place).collect());
+            }
+            getActiveUniformBlockName | getActiveUniformBlockParameter => {
+                let Some(p) = object!(a, 0, Program) else {
+                    return Ret::Null;
+                };
+                let p = p.data.borrow();
+                let all = p.linked.as_ref().map_or(&[][..], |l| &l.blocks);
+                let Some(b) = all.get(a.u(1) as usize) else {
+                    drop(p);
+                    self.fail(VALUE);
+                    return Ret::Null;
+                };
+                let uses = |stage| b.copies.iter().any(|c| c.stage == stage);
+                return match (m, a.u(2)) {
+                    (getActiveUniformBlockName, _) => Ret::Str(b.name.clone()),
+                    (_, 0x8a3f) => num(b.binding),
+                    (_, 0x8a40) => num(b.size),
+                    (_, 0x8a42) => num(0),
+                    (_, 0x8a43) => Ret::Nums('u', Vec::new()),
+                    (_, 0x8a44) => Ret::Bool(uses(0)),
+                    (_, 0x8a46) => Ret::Bool(uses(1)),
+                    _ => {
+                        drop(p);
+                        self.fail(ENUM);
+                        Ret::Null
+                    }
+                };
+            }
+            getIndexedParameter => {
+                let Some(r) = self.ranges.get(a.u(1) as usize) else {
+                    self.fail(VALUE);
+                    return Ret::Null;
+                };
+                return match (a.u(0), r) {
+                    (0x8a28, Some(r)) => Ret::Object(Object::Buffer(r.0.clone())),
+                    (0x8a29, Some(r)) => Ret::Num(r.1 as f64),
+                    (0x8a2a, Some(r)) if r.2 != usize::MAX => Ret::Num(r.2 as f64),
+                    (0x8a29 | 0x8a2a, _) => num(0),
+                    _ => Ret::Null,
+                };
+            }
+            getInternalformatParameter => return Ret::Nums('i', vec![4.0, 1.0]),
+            createTransformFeedback => return Ret::Object(Object::Feedback(new(()))),
+            bindTransformFeedback => self.feedback = object!(a, 1, Feedback),
+            // not made yet: a page gets an error instead of a wrong picture
+            beginTransformFeedback => return self.fail(OPERATION),
+            getTransformFeedbackVarying => return Ret::Null,
+            _ => {}
+        }
+        Ret::Undefined
+    }
+
+    fn param(&mut self, p: &Params, name: u32, texture: bool) -> Ret {
+        let num = |v: u32| Ret::Num(v as f64);
+        match name {
+            0x2800 => num(p.mag),
+            0x2801 => num(p.min),
+            0x2802 => num(p.wrap[0]),
+            0x2803 => num(p.wrap[1]),
+            0x8072 if self.version == 2 => num(p.wrap[2]),
+            0x813a if self.version == 2 => Ret::Num(p.lod[0] as f64),
+            0x813b if self.version == 2 => Ret::Num(p.lod[1] as f64),
+            0x884c if self.version == 2 => num(if p.compare { 0x884e } else { 0 }),
+            0x884d if self.version == 2 => num(p.func),
+            0x813c if texture && self.version == 2 => num(p.levels[0]),
+            0x813d if texture && self.version == 2 => num(p.levels[1]),
+            _ => {
+                self.fail(ENUM);
+                Ret::Null
+            }
+        }
+    }
+
+    fn attachment(&mut self, a: &Args) -> Ret {
+        let num = |v: u32| Ret::Num(v as f64);
+        let f = if a.u(0) == 0x8ca8 {
+            &self.read_from
+        } else {
+            &self.draw_to
+        };
+        let name = a.u(2);
+        let Some(f) = f.clone() else {
+            // the canvas itself
+            return match (self.version, name) {
+                (1, _) => {
+                    self.fail(OPERATION);
+                    Ret::Null
+                }
+                (_, 0x8cd0) => num(0x8218),
+                (_, 0x8210) => num(0x2601),
+                (_, 0x8211) => num(0x8c17),
+                (_, 0x8216) => num(24),
+                _ => num(8),
+            };
+        };
+        let f = f.data.borrow();
+        let at = match a.u(1) {
+            0x8d00 | 0x821a => &f.depth,
+            0x8d20 => &f.stencil,
+            c @ 0x8ce0..=0x8ce3 => &f.colors[(c - 0x8ce0) as usize],
+            _ => {
+                self.fail(ENUM);
+                return Ret::Null;
+            }
+        };
+        let format = |l: Option<&Level>| match (name, l.map(|l| l.format)) {
+            (0x8210, Some(f)) if f.srgb => 0x8c40,
+            (0x8210, _) => 0x2601,
+            (0x8211, Some(f)) => match f.kind {
+                Kind::U8 | Kind::Depth => 0x8c17,
+                Kind::F32 => 0x1406,
+                Kind::I32 => 0x1404,
+                Kind::U32 => 0x1405,
+            },
+            (0x8212..=0x8215, Some(f)) if f.has[(name - 0x8212) as usize] => match f.kind {
+                Kind::U8 => 8,
+                Kind::Depth => 0,
+                _ => 32,
+            },
+            (0x8216, Some(f)) if f.kind == Kind::Depth => 24,
+            (0x8217, Some(f)) if f.stencil => 8,
+            _ => 0,
+        };
+        match (at, name) {
+            (Attached::None, 0x8cd0) => num(0),
+            (Attached::None, _) => {
+                self.fail(if self.version == 1 { ENUM } else { OPERATION });
+                Ret::Null
+            }
+            (Attached::Tex(..), 0x8cd0) => num(0x1702),
+            (Attached::Buffer(_), 0x8cd0) => num(0x8d41),
+            (Attached::Tex(t, ..), 0x8cd1) => Ret::Object(Object::Texture(t.clone())),
+            (Attached::Buffer(r), 0x8cd1) => Ret::Object(Object::Renderbuffer(r.clone())),
+            (Attached::Tex(_, _, l, _), 0x8cd2) => num(*l as u32),
+            (Attached::Tex(t, f, ..), 0x8cd3) if t.data.borrow().target == 0x8513 => {
+                num(0x8515 + *f as u32)
+            }
+            (Attached::Tex(..), 0x8cd3) => num(0),
+            (Attached::Tex(_, _, _, z), 0x8cd4) => num(*z as u32),
+            (Attached::Tex(t, f, l, _), 0x8210..=0x8217) => {
+                num(format(t.data.borrow().level(*f, *l)))
+            }
+            (Attached::Buffer(r), 0x8210..=0x8217) => num(format(r.data.borrow().level.as_ref())),
+            _ => {
+                self.fail(ENUM);
+                Ret::Null
+            }
         }
     }
 
@@ -1285,7 +2014,7 @@ impl Gl {
     }
 
     fn upload(&mut self, m: M, a: &Args) -> Ret {
-        let Some(t) = self.texture(a.u(0)) else {
+        let Some(o) = self.texture(a.u(0)) else {
             return self.fail(OPERATION);
         };
         let face = a.u(0).wrapping_sub(0x8515) as usize;
@@ -1329,7 +2058,7 @@ impl Gl {
         if w.max(h).max(d) > MAX_SIDE {
             return self.fail(VALUE);
         }
-        let mut t = t.data.borrow_mut();
+        let mut t = o.data.borrow_mut();
         if !sub {
             let Some(f) = format(internal, ty) else {
                 return self.fail(VALUE);
@@ -1337,11 +2066,13 @@ impl Gl {
             if pixel_size(fmt, ty).is_none() {
                 return self.fail(ENUM);
             }
-            if w as u64 * h as u64 * d as u64 * f.bytes() as u64 > MAX_BYTES as u64 {
-                return self.fail(MEMORY);
-            }
             if t.fixed {
                 return self.fail(OPERATION);
+            }
+            let old = t.level(face, level).map_or(0, Level::bytes);
+            let need = w as usize * h as usize * d as usize * f.bytes();
+            if !self.room(&o, t.bytes() - old + need) {
+                return Ret::Undefined;
             }
             while t.faces[face].len() <= level {
                 t.faces[face].push(None);
@@ -1431,8 +2162,7 @@ impl Gl {
         let f = if read { &self.read_from } else { &self.draw_to };
         let Some(f) = f else {
             if self.shown && !self.preserve && !read {
-                let (w, h) = (self.screen.color.w, self.screen.color.h);
-                self.resize(w, h);
+                self.fresh();
             }
             self.shown = false;
             self.dirty |= !read;
@@ -1647,10 +2377,11 @@ impl Gl {
     }
 
     fn copy_texture(&mut self, m: M, a: &Args) -> Ret {
-        let sub = m == M::copyTexSubImage2D;
-        let (to, from) = match sub {
-            true => ([a.i(2), a.i(3)], 4),
-            false => ([0, 0], 3),
+        let sub = m != M::copyTexImage2D;
+        let (to, layer, from) = match m {
+            M::copyTexSubImage3D => ([a.i(2), a.i(3)], a.u(4), 5),
+            M::copyTexSubImage2D => ([a.i(2), a.i(3)], 0, 4),
+            _ => ([0, 0], 0, 3),
         };
         let (x, y, w, h) = (a.i(from), a.i(from + 1), a.u(from + 2), a.u(from + 3));
         if w.max(h) > MAX_SIDE {
@@ -1659,14 +2390,20 @@ impl Gl {
         let Some((mut l, inside)) = self.pixels(x, y, w, h) else {
             return self.fail(FRAMEBUFFER);
         };
-        let Some(t) = self.texture(a.u(0)) else {
+        let Some(o) = self.texture(a.u(0)) else {
             return self.fail(OPERATION);
         };
-        let mut t = t.data.borrow_mut();
+        let mut t = o.data.borrow_mut();
         let face = a.u(0).wrapping_sub(0x8515) as usize;
         let face = &mut t.faces[if face < 6 { face } else { 0 }];
         let level = (a.u(1) as usize).min(12);
         if !sub {
+            let old = face.get(level).and_then(Option::as_ref);
+            let old = old.map_or(0, Level::bytes);
+            let had = o.room.borrow().n;
+            if !self.room(&o, had.saturating_sub(old) + l.bytes()) {
+                return Ret::Undefined;
+            }
             if let Some(f) = format(a.u(2), 0x1401) {
                 l.format.has = f.has;
                 l.internal = a.u(2);
@@ -1682,12 +2419,16 @@ impl Gl {
         let Some(Some(d)) = face.get_mut(level) else {
             return self.fail(OPERATION);
         };
+        if layer >= d.d {
+            return self.fail(VALUE);
+        }
         for j in 0..h as i32 {
             for i in 0..w as i32 {
-                let (dx, dy) = (to[0] + i, to[1] + j);
+                let (dx, dy) = (to[0].saturating_add(i), to[1].saturating_add(j));
                 let k = j as usize * w as usize + i as usize;
                 if dx >= 0 && dy >= 0 && dx < d.w as i32 && dy < d.h as i32 && inside[k] {
-                    let at = dy as usize * d.w as usize + dx as usize;
+                    let row = layer as usize * d.h as usize + dy as usize;
+                    let at = row * d.w as usize + dx as usize;
                     d.store.copy(at, &l.store, k, 1);
                 }
             }
@@ -1939,6 +2680,9 @@ impl Gl {
             stencil: t.stencil.as_deref_mut().filter(|s| s.len() == n),
         };
         let done = draw(&drawing, &mut target, &mut next);
+        if let (Some(q), Some(n)) = (&self.query, done) {
+            q.data.borrow_mut().count += n;
+        }
         drop(views);
         drop(held);
         self.give(t, false);
@@ -2244,6 +2988,33 @@ fn set_param(p: &mut Params, name: u32, v: f64) -> bool {
     true
 }
 
+/// The value of a uniform.
+fn typed(ty: &Ty, v: &[u32]) -> Ret {
+    let (base, n) = match ty {
+        Ty::Num(b, c, r) => (*b, c * r),
+        _ => (Base::Int, 1),
+    };
+    let one = |v: &u32| match base {
+        Base::Float => f32::from_bits(*v) as f64,
+        Base::Int => *v as i32 as f64,
+        Base::Uint => *v as f64,
+        Base::Bool => (*v != 0) as u32 as f64,
+    };
+    match (base, n) {
+        (Base::Bool, 1) => Ret::Bool(v[0] != 0),
+        (_, 1) => Ret::Num(one(&v[0])),
+        _ => {
+            let kind = match base {
+                Base::Float => 'f',
+                Base::Int => 'i',
+                Base::Uint => 'u',
+                Base::Bool => 'b',
+            };
+            Ret::Nums(kind, v.iter().map(one).collect())
+        }
+    }
+}
+
 impl ProgramObj {
     fn link(&mut self) {
         self.linked = None;
@@ -2395,6 +3166,14 @@ mod tests {
         }
     }
 
+    fn gl(version: u32, w: u32, h: u32, alpha: bool, preserve: bool) -> Gl {
+        let budget = Budget {
+            used: Rc::default(),
+            max: 64 << 20,
+        };
+        Gl::new(version, w, h, alpha, preserve, budget).expect("room")
+    }
+
     fn n(v: u32) -> Arg {
         Arg::Num(v as f64)
     }
@@ -2417,7 +3196,7 @@ mod tests {
 
     #[test]
     fn triangles_cover_their_pixels() {
-        let mut t = T(Gl::new(1, 200, 100, true, false));
+        let mut t = T(gl(1, 200, 100, true, false));
         let p = t.program(VS, FS);
         t.points(2, &HALF);
         color(&mut t, &p, [1.0, 0.0, 0.5, 1.0]);
@@ -2431,7 +3210,7 @@ mod tests {
 
     #[test]
     fn two_halves_meet_without_gap_or_overlap() {
-        let mut t = T(Gl::new(1, 63, 41, true, false));
+        let mut t = T(gl(1, 63, 41, true, false));
         let p = t.program(VS, FS);
         let v = [
             -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0,
@@ -2450,7 +3229,7 @@ mod tests {
 
     #[test]
     fn what_is_nearer_stays() {
-        let mut t = T(Gl::new(1, 20, 20, true, false));
+        let mut t = T(gl(1, 20, 20, true, false));
         let p = t.program(VS, FS);
         let v = [
             -1.0, -1.0, -0.5, 3.0, -1.0, -0.5, -1.0, 3.0, -0.5, -1.0, -1.0, 0.5, 3.0, -1.0, 0.5,
@@ -2467,7 +3246,7 @@ mod tests {
 
     #[test]
     fn textures_show_and_can_be_drawn_on() {
-        let mut t = T(Gl::new(1, 16, 16, true, false));
+        let mut t = T(gl(1, 16, 16, true, false));
         let fs = "precision mediump float; uniform sampler2D s;
             void main() { gl_FragColor = texture2D(s, gl_FragCoord.xy / 16.0); }";
         let tex = t.make("createTexture", &[]);
@@ -2507,7 +3286,7 @@ mod tests {
 
     #[test]
     fn indices_past_the_buffer_are_refused() {
-        let mut t = T(Gl::new(1, 8, 8, true, false));
+        let mut t = T(gl(1, 8, 8, true, false));
         t.program(VS, FS);
         t.points(2, &HALF);
         t.go("drawArrays", &[n(4), n(1), n(3)]);
@@ -2527,7 +3306,7 @@ mod tests {
 
     #[test]
     fn a_drawing_out_of_sight_does_nothing() {
-        let mut t = T(Gl::new(1, 8, 8, true, false));
+        let mut t = T(gl(1, 8, 8, true, false));
         t.program(VS, FS);
         t.points(2, &HALF.map(|v| v + 9.0));
         t.go("drawArrays", &[n(4), n(0), n(3)]);
@@ -2537,7 +3316,7 @@ mod tests {
 
     #[test]
     fn a_drawing_past_its_time_loses_the_context() {
-        let mut t = T(Gl::new(1, 64, 64, true, false));
+        let mut t = T(gl(1, 64, 64, true, false));
         t.program(VS, FS);
         t.points(2, &HALF);
         t.0.deadline = Some(Instant::now());
@@ -2568,7 +3347,7 @@ mod tests {
         let start = Instant::now();
         let (mut drawn, mut lost) = (0, 0);
         for round in 0..3000 {
-            let mut t = T(Gl::new(1 + round % 2, 33, 17, true, round % 3 == 0));
+            let mut t = T(gl(1 + round % 2, 33, 17, true, round % 3 == 0));
             let fs = "precision mediump float; uniform sampler2D s; uniform samplerCube k;
                 uniform vec4 c; void main() { gl_FragColor = c + texture2D(s, gl_FragCoord.xy / 9.0)
                 + textureCube(k, gl_FragCoord.xyz); }";

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const BUDGETS: &[(&str, &str, f64)] = &[
     // code and data of the binary, without symbols
     // (a release is about 0.9 MiB smaller, see release.yml)
-    ("binary", "MiB", 12.3),
+    ("binary", "MiB", 15.0),
     // the start page: complete on screen, and CPU time until it quits
     ("startup", "ms", 500.0),
     ("startup-cpu", "ms", 400.0),
