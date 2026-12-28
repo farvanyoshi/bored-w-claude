@@ -9,6 +9,8 @@ function installWebGL(N, G, D) {
   "use strict";
   const { I, hidden, illegal, Event, fire } = D;
 
+  const MESSAGE = Symbol("message");
+
   // name and value, in hexadecimal
   const ONE = [
     "DEPTH_BUFFER_BIT 100 STENCIL_BUFFER_BIT 400 COLOR_BUFFER_BIT 4000 POINTS 0 LINES 1 LINE_LOOP 2 LINE_STRIP 3 TRIANGLES 4 TRIANGLE_STRIP 5 TRIANGLE_FAN 6",
@@ -114,9 +116,9 @@ function installWebGL(N, G, D) {
   class WebGLContextEvent extends Event {
     constructor(type, init) {
       super(type, init);
-      hidden(this, I, String(Object(init).statusMessage ?? ""));
+      hidden(this, MESSAGE, String(Object(init).statusMessage ?? ""));
     }
-    get statusMessage() { return this[I]; }
+    get statusMessage() { return this[MESSAGE]; }
   }
   const classes = { WebGLRenderingContext, WebGL2RenderingContext, WebGLObject, WebGLActiveInfo, WebGLShaderPrecisionFormat, WebGLContextEvent };
   // (in the order the natives number them)

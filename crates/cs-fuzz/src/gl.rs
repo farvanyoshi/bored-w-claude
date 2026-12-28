@@ -342,3 +342,25 @@ pub fn run_calls(d: &[u8]) -> Result<(), String> {
     drop(objects);
     page.end()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn most_shaders_compile() {
+        let mut rng = Rng::new(1);
+        let good = |_: &i32| {
+            let s = gen_shader(&mut rng);
+            let s = String::from_utf8_lossy(&s);
+            let mut p = Page::new(1);
+            let ok = p.program(&s).is_some();
+            if !ok {
+                if let Err(e) = cs_gl::glsl::compile::compile(cs_gl::glsl::compile::Stage::Fragment, &s, &[]) { eprintln!("ZZ {e}"); }
+            }
+            ok
+        };
+        let n = (0..200).filter(good).count();
+        assert!(n > 100, "only {n} of 200 compile");
+    }
+}

@@ -691,7 +691,54 @@ impl Gl {
             };
         }
         let a = Args(args);
-        self.run(m, &a)
+        match self.known(m, &a) {
+            true => self.run(m, &a),
+            false => self.fail(ENUM),
+        }
+    }
+
+    /// Are the names among the arguments ones the method takes?
+    fn known(&self, m: M, a: &Args) -> bool {
+        use M::*;
+        let new = self.version == 2;
+        let equation = |v| matches!(v, 0x8006..=0x8008 | 0x800a | 0x800b);
+        let factor = |v| matches!(v, 0 | 1 | 0x300..=0x308 | 0x8001..=0x8004);
+        let compare = |v| matches!(v, 0x200..=0x207);
+        let face = |v| matches!(v, 0x404 | 0x405 | 0x408);
+        let op = |v| matches!(v, 0 | 0x1e00..=0x1e03 | 0x150a | 0x8507 | 0x8508);
+        let buffer = |v| match v {
+            0x8892 | 0x8893 => true,
+            0x8a11 | 0x8f36 | 0x8f37 | 0x88eb | 0x88ec | 0x8c8e => new,
+            _ => false,
+        };
+        let texture = |v| matches!(v, 0xde1 | 0x8513) || new && matches!(v, 0x806f | 0x8c1a);
+        match m {
+            enable | disable | isEnabled => match a.u(0) {
+                0xb44 | 0xb71 | 0xb90 | 0xbd0 | 0xbe2 | 0xc11 | 0x8037 | 0x809e | 0x80a0 => true,
+                0x8c89 => new,
+                _ => false,
+            },
+            blendEquation => equation(a.u(0)),
+            blendEquationSeparate => equation(a.u(0)) && equation(a.u(1)),
+            blendFunc => factor(a.u(0)) && factor(a.u(1)),
+            blendFuncSeparate => (0..4).all(|i| factor(a.u(i))),
+            depthFunc | stencilFunc => compare(a.u(0)),
+            stencilFuncSeparate => face(a.u(0)) && compare(a.u(1)),
+            stencilOp => (0..3).all(|i| op(a.u(i))),
+            stencilOpSeparate => face(a.u(0)) && (1..4).all(|i| op(a.u(i))),
+            stencilMaskSeparate | cullFace => face(a.u(0)),
+            frontFace => matches!(a.u(0), 0x900 | 0x901),
+            bufferData => {
+                let usage = a.u(2);
+                let old = matches!(usage, 0x88e0 | 0x88e4 | 0x88e8);
+                buffer(a.u(0)) && (old || new && matches!(usage, 0x88e0..=0x88ea))
+            }
+            bufferSubData | getBufferParameter => buffer(a.u(0)),
+            bindTexture | generateMipmap | getTexParameter => texture(a.u(0)),
+            texParameteri | texParameterf => texture(a.u(0)) && value_known(a.u(1), a.u(2)),
+            samplerParameteri | samplerParameterf => value_known(a.u(1), a.u(2)),
+            _ => true,
+        }
     }
 
     fn run(&mut self, m: M, a: &Args) -> Ret {
@@ -1396,6 +1443,7 @@ impl Gl {
                     f.data.borrow_mut().read = a.u(0);
                 }
             }
+            clear if a.u(0) & !0x4500 != 0 => return self.fail(VALUE),
             clear => return self.clear_planes(a.u(0)),
             clearBufferfv | clearBufferiv | clearBufferuiv | clearBufferfi => {
                 return self.clear_one(m, a)
@@ -2975,6 +3023,18 @@ fn lack(s: &mut Store, at: usize, n: usize, f: &Format) {
                 }
             }
         }
+    }
+}
+
+/// Is `v` a value of the texture parameter `name`?
+fn value_known(name: u32, v: u32) -> bool {
+    match name {
+        0x2800 => matches!(v, 0x2600 | 0x2601),
+        0x2801 => matches!(v, 0x2600 | 0x2601 | 0x2700..=0x2703),
+        0x2802 | 0x2803 | 0x8072 => matches!(v, 0x2901 | 0x812f | 0x8370),
+        0x884c => matches!(v, 0 | 0x884e),
+        0x884d => matches!(v, 0x200..=0x207),
+        _ => true,
     }
 }
 
