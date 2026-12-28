@@ -342,11 +342,41 @@ fn entries(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn assign(vm: &mut Vm, c: &Call) -> JsResult {
     let t = vm.to_object(&c.arg(0))?;
+    let obj_proto = vm.realm.object_proto;
     for src in c.args.iter().skip(1) {
         if src.is_nullish() {
             continue;
         }
         let s = vm.to_object(src)?;
+        let cloned = {
+            let to = vm.heap.get(t);
+            let t_empty_plain = matches!(to.kind, Kind::Ordinary)
+                && !to.lazy
+                && to.extensible
+                && to.proto == Some(obj_proto)
+                && to.props.is_empty();
+            if t_empty_plain {
+                let op = vm.heap.get(obj_proto);
+                vm.plain_props(s)
+                    .filter(|ps| {
+                        ps.iter().all(|(k, p)| {
+                            p.flags == WEC
+                                && matches!(p.slot, Slot::Data(_))
+                                && !op.props.contains(k)
+                        })
+                    })
+                    .cloned()
+            } else {
+                None
+            }
+        };
+        if let Some(ps) = cloned {
+            for _ in 0..ps.len() {
+                vm.tick()?;
+            }
+            vm.heap.get_mut(t).props = ps;
+            continue;
+        }
         for k in vm.own_keys(s)? {
             // a page controls how many keys there are (F53)
             vm.tick()?;
