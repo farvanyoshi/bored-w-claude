@@ -41,6 +41,9 @@ pub struct Options {
     pub verbose: bool,
     /// Scripts to run in turn after settling, for [`Dump::answers`].
     pub scripts: Vec<String>,
+    /// An address that turns out to be a file is an error, and the copy the
+    /// engine saved is removed.
+    pub pages_only: bool,
 }
 
 pub struct Dump {
@@ -126,6 +129,10 @@ pub fn render(
                 *last_change = Instant::now();
             }
             TabEvent::Crashed(m) => return Err(m),
+            TabEvent::Download(d) if opts.pages_only && d.complete => {
+                let _ = std::fs::remove_file(d.path);
+                return Err("that address is a file, not a page".into());
+            }
             TabEvent::JsResult { id, result } => return Ok(Some((id, result))),
             _ => {}
         }

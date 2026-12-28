@@ -25,8 +25,10 @@ pub struct Args {
     pub dump_layout: Option<String>,
     /// `--print`: write the page to stdout.
     pub print: Option<Format>,
-    /// `--reader`: with `--print`, only the page's article.
+    /// `--reader`: with `--print` or `--watch`, only the page's article.
     pub reader: bool,
+    /// `--watch`: minutes between two looks at the page (`--every`).
+    pub watch: Option<u64>,
     pub size: (u32, u32),
     pub scale: f32,
     pub wait_ms: u64,
@@ -82,7 +84,9 @@ usage: cellsurf [OPTIONS] [URL]
   --file-access              let pages opened from disk read the files next to them
                              (native engine; for developing one)
   --print text|md|json       write the page to stdout and exit, for scripts
-  --reader                   with --print: only the page's article
+  --watch                    wait until the page changes, print what did, exit
+  --every MIN                with --watch: minutes between looks (default 10)
+  --reader                   with --print, --watch: only the page's article
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
   --dump-console FILE        also (or only) write its console messages, one per line
@@ -124,6 +128,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         dump_layout: None,
         print: None,
         reader: false,
+        watch: None,
         size: (1280, 800),
         scale: 1.0,
         wait_ms: 500,
@@ -139,6 +144,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         location: None,
         file_access: false,
     };
+    let (mut watch, mut every) = (false, None);
     let mut it = argv.peekable();
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -188,6 +194,14 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                 })
             }
             "--reader" => a.reader = true,
+            "--watch" => watch = true,
+            "--every" => {
+                every = Some(
+                    val("--every")?
+                        .parse::<u64>()
+                        .map_err(|_| "--every expects a number of minutes")?,
+                )
+            }
             "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
             "--scale" => {
                 a.scale = val("--scale")?
@@ -219,11 +233,23 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             s => a.url = Some(s.to_string()),
         }
     }
+    if every.is_some() && !watch {
+        return Err("--every goes with --watch".into());
+    }
+    if watch {
+        if a.url.is_none() || a.print.is_some() {
+            return Err("--watch needs a URL, and no --print".into());
+        }
+        let every = every.unwrap_or(crate::watch::USUAL_MINUTES);
+        a.watch = Some(every.max(crate::watch::MIN_MINUTES));
+        // (the page is read as for --print text)
+        a.print = Some(Format::Text);
+    }
     if a.print.is_some() && a.url.is_none() {
         return Err("--print needs a URL".into());
     }
     if a.reader && a.print.is_none() {
-        return Err("--reader goes with --print (in the browser, press gr)".into());
+        return Err("--reader goes with --print or --watch (in the browser, press gr)".into());
     }
     Ok(a)
 }
