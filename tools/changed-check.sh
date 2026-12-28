@@ -72,5 +72,5 @@ echo "Testing: $crates"
 cargo fmt --all -- --check
 args=()
 for c in $crates; do args+=(-p "$c"); done
-cargo test "${args[@]}" --release --no-fail-fast
+cargo test "${args[@]}" --release --no-default-features --no-fail-fast
 echo "changed-check passed for: $crates (run tools/gate.sh before merging)"
