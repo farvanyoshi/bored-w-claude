@@ -725,8 +725,13 @@ fn work<'b>(
 }
 
 fn fill(d: &Drawing, t: &mut Target, set: &Set, pool: &mut Vec<Regs>) -> Option<u64> {
-    let y0 = set.tris.iter().map(|t| t.bounds[1]).min()? as usize & !1;
-    let y1 = set.tris.iter().map(|t| t.bounds[3]).max()? as usize;
+    let y0 = set.tris.iter().map(|t| t.bounds[1]).min();
+    let y1 = set.tris.iter().map(|t| t.bounds[3]).max();
+    let (Some(y0), Some(y1)) = (y0, y1) else {
+        // (nothing of it is in the picture)
+        return Some(0);
+    };
+    let (y0, y1) = (y0 as usize & !1, y1 as usize);
     let area = |t: &Tri| (t.bounds[2] - t.bounds[0]) as u64 * (t.bounds[3] - t.bounds[1]) as u64;
     let each = d.program.fs.main.len() as u64 + 40 * d.program.fs.tex.len() as u64 + 20;
     let effort = set.tris.iter().map(area).sum::<u64>() / 2 * each;

@@ -4,15 +4,15 @@
 //! has at this point of the program. An assignment only puts another value
 //! in the slot; after an `if`, each slot that differs becomes `cond ? a :
 //! b`. Statements after a `return`, `break` or `discard` that only some
-//! pixels ran become an `if` of their own ([`Comp::alive`] says for whom).
+//! pixels ran become an `if` of their own (`Comp::alive` says for whom).
 //! So code is always written as if all pixels run it.
 //!
 //! Loops with a known number of turns are unrolled. In others, what the
 //! body assigns lives in variables (`Phi`) that are set at its end.
 //!
-//! **Limits.** A shader has at most `MAX_NODES` values and [`MAX_WORK`]
+//! **Limits.** A shader has at most `MAX_NODES` values and `MAX_WORK`
 //! expressions once its functions and loops are written out, and
-//! [`MAX_SLOTS`] slots.
+//! `MAX_SLOTS` slots.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc as Rc;

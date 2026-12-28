@@ -719,8 +719,7 @@ impl Gl {
                 }
             }
             uniform1f | uniform2f | uniform3f | uniform4f => {
-                let v = a.0[1..].iter().enumerate();
-                let v = v.map(|(i, _)| (a.f(i + 1) as f32).to_bits()).collect();
+                let v = (1..a.0.len()).map(|i| (a.f(i) as f32).to_bits()).collect();
                 return self.uniform(a, v, 'f', None);
             }
             uniform1i | uniform2i | uniform3i | uniform4i | uniform1ui | uniform2ui
@@ -2527,6 +2526,16 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_out_of_sight_does_nothing() {
+        let mut t = T(Gl::new(1, 8, 8, true, false));
+        t.program(VS, FS);
+        t.points(2, &HALF.map(|v| v + 9.0));
+        t.go("drawArrays", &[n(4), n(0), n(3)]);
+        assert_eq!(t.error(), 0);
+        assert!(!t.0.lost);
+    }
+
+    #[test]
     fn a_drawing_past_its_time_loses_the_context() {
         let mut t = T(Gl::new(1, 64, 64, true, false));
         t.program(VS, FS);
@@ -2535,5 +2544,94 @@ mod tests {
         t.go("drawArrays", &[n(4), n(0), n(3)]);
         assert!(t.0.lost);
         assert_eq!(t.error(), 0x9242);
+    }
+
+    /// Random calls with plausible and with wild arguments: nothing panics.
+    #[test]
+    fn random_calls_do_no_harm() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut roll = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        const ENUMS: &[u32] = &[
+            0xde1, 0x8513, 0x806f, 0x8c1a, 0x8515, 0x8517, 0x8892, 0x8893, 0x8a11, 0x8d40, 0x8ca8,
+            0x8ca9, 0x8ce0, 0x8ce1, 0x8d00, 0x8d20, 0x821a, 0x1908, 0x1907, 0x1909, 0x190a, 0x1902,
+            0x84f9, 0x8058, 0x881a, 0x8814, 0x8d7c, 0x8c43, 0x81a6, 0x88f0, 0x8d48, 0x1400, 0x1401,
+            0x1402, 0x1403, 0x1404, 0x1405, 0x1406, 0x140b, 0x8363, 0x8033, 0x84fa, 0x8d99, 0xb44,
+            0xb71, 0xb90, 0xbe2, 0xc11, 0x8037, 0x2600, 0x2601, 0x2703, 0x2800, 0x2801, 0x2802,
+            0x4000, 0x4500, 0x812f, 0x8370, 0x1800, 0x1801, 0x1802, 0x8d61, 0x9240, 0x9241, 0xcf2,
+            0xcf3, 0xcf4, 0xcf5, 0x806e, 0x806d, 0x813c, 0x813d, 0x813a, 0x884c, 0x84c0, 0x84c1,
+        ];
+        let start = Instant::now();
+        let (mut drawn, mut lost) = (0, 0);
+        for round in 0..3000 {
+            let mut t = T(Gl::new(1 + round % 2, 33, 17, true, round % 3 == 0));
+            let fs = "precision mediump float; uniform sampler2D s; uniform samplerCube k;
+                uniform vec4 c; void main() { gl_FragColor = c + texture2D(s, gl_FragCoord.xy / 9.0)
+                + textureCube(k, gl_FragCoord.xyz); }";
+            let p = t.program(VS, fs);
+            t.points(2, &HALF);
+            let mut objects = vec![p.clone()];
+            for u in ["c", "s", "k"] {
+                let a = [p.clone(), Arg::Str(u.into())];
+                objects.push(t.make("getUniformLocation", &a));
+            }
+            for _ in 0..150 {
+                let i = roll(METHODS.len());
+                let name = METHODS[i];
+                // (what draws comes more often than its share)
+                let name = match roll(8) {
+                    0 => "drawArrays",
+                    1 => "texImage2D",
+                    2 => "framebufferTexture2D",
+                    _ => name,
+                };
+                let mut args: Vec<Arg> = (0..roll(11))
+                    .map(|_| match roll(12) {
+                        0..=4 => n(ENUMS[roll(ENUMS.len())]),
+                        5..=7 => n(roll(9) as u32),
+                        8 => Arg::Bytes(vec![roll(256) as u8; roll(3000)], [1, 2, 4][roll(3)]),
+                        9 => Arg::Num([-1.0, 4e9, f64::NAN, 1e300, -5e9, 300.0][roll(6)]),
+                        10 => Arg::Image(3, 5, vec![7; 60]),
+                        _ => objects[roll(objects.len())].clone(),
+                    })
+                    .collect();
+                if name.starts_with("create") {
+                    args = vec![n(0x8b30)];
+                }
+                if name == "drawArrays" {
+                    args = vec![n(roll(7) as u32), n(roll(2) as u32), n(roll(4) as u32)];
+                }
+                if name == "texImage2D" && roll(2) == 0 {
+                    let f = ENUMS[17 + roll(6)];
+                    let (w, h) = (n(roll(20) as u32), n(roll(20) as u32));
+                    let data = Arg::Bytes(vec![roll(256) as u8; 4096], 1);
+                    args = vec![n(ENUMS[roll(6)]), n(roll(3) as u32), n(f), w, h, n(0), n(f)];
+                    args.extend([n(0x1401), data]);
+                }
+                if name == "framebufferTexture2D" && roll(2) == 0 {
+                    let o = objects[roll(objects.len())].clone();
+                    args = vec![n(0x8d40), n(ENUMS[12 + roll(5)]), n(0xde1), o, n(0)];
+                }
+                if name.starts_with("bind") && !args.is_empty() {
+                    let last = args.len() - 1;
+                    args[last] = objects[roll(objects.len())].clone();
+                }
+                t.0.deadline = Some(Instant::now() + std::time::Duration::from_millis(50));
+                t.0.error = 0;
+                if let Ret::Object(o) = t.go(name, &args) {
+                    objects.push(Arg::Object(o));
+                }
+                drawn += (name == "drawArrays" && t.0.error == 0 && !t.0.lost) as u32;
+            }
+            lost += t.0.lost as u32;
+            if start.elapsed().as_secs() > 20 {
+                break;
+            }
+        }
+        assert!(drawn > 1000 && lost < 100, "{drawn} drawn, {lost} lost");
     }
 }
