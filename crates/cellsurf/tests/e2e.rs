@@ -44,10 +44,14 @@ mod files;
 mod keys;
 #[path = "e2e/media.rs"]
 mod media;
+#[path = "e2e/print.rs"]
+mod print;
 #[path = "e2e/reader.rs"]
 mod reader;
 #[path = "e2e/sessions.rs"]
 mod sessions;
+#[path = "e2e/watch.rs"]
+mod watch;
 
 struct Term {
     master: std::fs::File,

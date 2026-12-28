@@ -203,6 +203,13 @@ fn parse_string(vm: &mut Vm, p: &mut P) -> Result<JsStr, Value> {
 
 /// EnumerableOwnProperties(o, key): own string keys that are enumerable.
 fn enumerable_string_keys(vm: &mut Vm, o: ObjRef) -> Result<Vec<PropKey>, Value> {
+    if let Some(props) = vm.plain_props(o) {
+        return Ok(props
+            .iter()
+            .filter(|(_, p)| p.enumerable())
+            .map(|(k, _)| k.clone())
+            .collect());
+    }
     let mut out = Vec::new();
     for k in vm.own_keys(o)? {
         if matches!(k, PropKey::Str(_))
@@ -325,6 +332,31 @@ struct Ser {
     stack: Vec<ObjRef>,
 }
 
+const NULL_U16: [u16; 4] = [0x6e, 0x75, 0x6c, 0x6c];
+const TRUE_U16: [u16; 4] = [0x74, 0x72, 0x75, 0x65];
+const FALSE_U16: [u16; 5] = [0x66, 0x61, 0x6c, 0x73, 0x65];
+
+fn push_i32(out: &mut Vec<u16>, n: i32) {
+    if n == 0 {
+        out.push(0x30);
+        return;
+    }
+    let mut v = if n < 0 {
+        out.push(0x2d);
+        (n as i64).unsigned_abs()
+    } else {
+        n as u64
+    };
+    let mut buf = [0u16; 11];
+    let mut i = buf.len();
+    while v > 0 {
+        i -= 1;
+        buf[i] = 0x30 + (v % 10) as u16;
+        v /= 10;
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
 fn serialize(
     vm: &mut Vm,
     st: &mut Ser,
@@ -363,14 +395,18 @@ fn serialize(
         return vm.type_error("Do not know how to serialize a BigInt");
     }
     match &v {
-        Value::Null => out.extend("null".encode_utf16()),
-        Value::Bool(b) => out.extend(if *b { "true" } else { "false" }.encode_utf16()),
+        Value::Null => out.extend_from_slice(&NULL_U16),
+        Value::Bool(b) => out.extend_from_slice(if *b { &TRUE_U16[..] } else { &FALSE_U16[..] }),
         Value::Str(s) => quote_within(vm, s, out)?,
         Value::Num(n) => {
             if n.is_finite() {
-                out.extend(crate::numfmt::to_js_string(*n).encode_utf16());
+                if n.fract() == 0.0 && *n >= i32::MIN as f64 && *n <= i32::MAX as f64 {
+                    push_i32(out, *n as i32);
+                } else {
+                    out.extend(crate::numfmt::to_js_string(*n).encode_utf16());
+                }
             } else {
-                out.extend("null".encode_utf16());
+                out.extend_from_slice(&NULL_U16);
             }
         }
         Value::Obj(o) if !vm.is_callable(&v) => {
@@ -379,15 +415,22 @@ fn serialize(
                 return vm.type_error("Converting circular structure to JSON");
             }
             st.stack.push(o);
-            let stepback = st.indent.clone();
-            st.indent.extend_from_slice(&st.gap.clone());
+            let prev_indent = st.indent.len();
+            if !st.gap.is_empty() {
+                let g = st.gap.len();
+                st.indent.reserve(g);
+                for i in 0..g {
+                    let u = st.gap[i];
+                    st.indent.push(u);
+                }
+            }
             let is_arr = vm.is_array(&v)?;
             let r = if is_arr {
                 ser_array(vm, st, o, out)
             } else {
                 ser_object(vm, st, o, out)
             };
-            st.indent = stepback;
+            st.indent.truncate(prev_indent);
             st.stack.pop();
             r?;
         }
@@ -447,7 +490,7 @@ fn ser_array(vm: &mut Vm, st: &mut Ser, o: ObjRef, out: &mut Vec<u16>) -> Result
         }
         newline_indent(st, out);
         if !serialize(vm, st, o, PropKey::index(i as u32), out)? {
-            out.extend("null".encode_utf16());
+            out.extend_from_slice(&NULL_U16);
         }
     }
     if n > 0 && !st.gap.is_empty() {

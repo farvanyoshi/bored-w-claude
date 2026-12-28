@@ -388,6 +388,9 @@ impl Vm {
         let mut depth = 0;
         while let Some(c) = cur {
             let obj = self.heap.get(c);
+            if c != o && matches!(obj.kind, Kind::Namespace(_)) {
+                return Ok(false);
+            }
             if matches!(obj.kind, Kind::Proxy(_)) {
                 return self.proxy_set(c, key, val, receiver);
             }
@@ -465,7 +468,10 @@ impl Vm {
                 None => self.create_data_property(r, key, val),
             };
         }
-        if let Some(p) = self.get_own(r, &key) {
+        if let Some(p) = self.get_own_checked(r, &key)? {
+            if matches!(self.heap.get(r).kind, Kind::Namespace(_)) {
+                return Ok(false);
+            }
             return match p.slot {
                 Slot::Accessor(..) => Ok(false),
                 Slot::Data(_) => {
@@ -483,7 +489,7 @@ impl Vm {
                 }
             };
         }
-        if !self.heap.get(r).extensible {
+        if matches!(self.heap.get(r).kind, Kind::Namespace(_)) || !self.heap.get(r).extensible {
             return Ok(false);
         }
         Ok(self.define_own(r, key, Prop::data(val, WEC)))

@@ -30,6 +30,10 @@ terminal emulator, and a hostile certificate authority.
   page or a link in it leads to is written only after the user says yes
   (`offer_download` in `cs-native/src/tab/asking.rs`). An address that the
   user types or picks is saved at once. The Chromium engine does not ask yet.
+- **A watched page is loaded unattended** (`cellsurf/src/shell/watch.rs`) in a
+  tab that is never in front: its questions are answered with no, a file the
+  address has turned into is removed again, its text is made safe before it is
+  kept or shown, and pages are looked at one at a time, a minute apart or more.
 - **Other sites learn who asks, and no more than the page wants:** a form or
   other post to another site names its origin, so a server can refuse it. A
   page's referrer policy (header, `<meta>`, `rel=noreferrer`,

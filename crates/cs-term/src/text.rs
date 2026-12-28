@@ -115,6 +115,31 @@ pub fn escape_controls(text: &str) -> String {
     out
 }
 
+/// Text from outside the program as a JSON string, with nothing in it that
+/// a terminal would obey: all it would is written as `\u` escapes, so none
+/// is lost.
+pub fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            // (all of these are below U+10000 but kitty's placeholder)
+            c if is_unsafe(c) => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Write `text` at (row, col), truncated with `…` / padded with spaces to
 /// exactly `width` cells. The text goes through [`safe_text`], and in the
 /// order it shows in: the terminal is told not to turn it round itself.

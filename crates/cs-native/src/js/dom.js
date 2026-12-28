@@ -2856,11 +2856,14 @@
     if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
     if (st.adopters) for (const tell of st.adopters.values()) tell();
   };
+  // `list`, once a script has asked for cssRules, is kept up to date rather
+  // than made again: scripts read its length before every insertRule
+  const cssRule = (cssText) => ({ cssText, type: 1 });
   class CSSStyleSheet {
     constructor() {
       hidden(this, I, { el: null, rules: [] });
     }
-    get cssRules() { return this[I].rules.map((cssText) => ({ cssText, type: 1 })); }
+    get cssRules() { return this[I].list || (this[I].list = this[I].rules.map(cssRule)); }
     get rules() { return this.cssRules; }
     get ownerNode() { return this[I].el; }
     get disabled() { return false; }
@@ -2869,18 +2872,22 @@
     insertRule(rule, index) {
       const st = this[I];
       index = index === undefined ? 0 : index >>> 0;
-      st.rules.splice(Math.min(index, st.rules.length), 0, String(rule));
+      const at = Math.min(index, st.rules.length);
+      st.rules.splice(at, 0, String(rule));
+      if (st.list) st.list.splice(at, 0, cssRule(st.rules[at]));
       sheetChanged(st);
       return index;
     }
     deleteRule(index) {
       const st = this[I];
       st.rules.splice(index >>> 0, 1);
+      if (st.list) st.list.splice(index >>> 0, 1);
       sheetChanged(st);
     }
     addRule(sel, style, index) { return this.insertRule(sel + "{" + style + "}", index === undefined ? this[I].rules.length : index); }
     replaceSync(text) {
       this[I].rules = [String(text)];
+      this[I].list = null;
       sheetChanged(this[I]);
     }
     replace(text) {

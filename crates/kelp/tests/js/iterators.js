@@ -328,3 +328,28 @@ test("a replaced next() is called, but not by Set and Map methods", () => {
     proto.next = next;
   }
 });
+
+test("yield* passes unfinished inner iterator results through without reading value", () => {
+  const make = (r) => ({
+    [Symbol.iterator]() { return this; },
+    next() { return r; },
+    return() { return r; },
+    throw() { return r; },
+  });
+  let reads = 0;
+  const raw = { get value() { reads++; throw new Error("value read"); }, done: false };
+  function* g(it) { yield* it; }
+  const a = g(make(raw));
+  eq(a.next(), raw);
+  eq(a.throw("x"), raw);
+  eq(a.return(1), raw);
+  eq(reads, 0);
+  const doneNoVal = { done: true };
+  let ret = "unset";
+  function* g2() { ret = yield* make(doneNoVal); }
+  const b = g2();
+  const fin = b.next();
+  eq(fin.done, true);
+  eq(fin.value, undefined);
+  eq(ret, undefined);
+});
