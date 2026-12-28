@@ -201,20 +201,17 @@ fn this_gen(vm: &mut Vm, c: &Call) -> Result<ObjRef, Value> {
 
 fn gen_next(vm: &mut Vm, c: &Call) -> JsResult {
     let g = this_gen(vm, c)?;
-    let (v, done) = vm.resume(g, c.arg(0), ResumeMode::Next)?;
-    Ok(vm.iter_result(v, done))
+    vm.resume_result(g, c.arg(0), ResumeMode::Next)
 }
 
 fn gen_return(vm: &mut Vm, c: &Call) -> JsResult {
     let g = this_gen(vm, c)?;
-    let (v, done) = vm.resume(g, c.arg(0), ResumeMode::Return)?;
-    Ok(vm.iter_result(v, done))
+    vm.resume_result(g, c.arg(0), ResumeMode::Return)
 }
 
 fn gen_throw(vm: &mut Vm, c: &Call) -> JsResult {
     let g = this_gen(vm, c)?;
-    let (v, done) = vm.resume(g, c.arg(0), ResumeMode::Throw)?;
-    Ok(vm.iter_result(v, done))
+    vm.resume_result(g, c.arg(0), ResumeMode::Throw)
 }
 
 pub fn install(vm: &mut Vm) {
