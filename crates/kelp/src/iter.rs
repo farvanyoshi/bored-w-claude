@@ -6,6 +6,13 @@ use crate::object::*;
 use crate::value::*;
 use crate::vm::{truthy, NativeFn, Vm};
 
+/// Outcome of one `yield*` delegation step.
+pub enum YieldStep {
+    Done(Value),
+    Value(Value),
+    Raw(Value),
+}
+
 impl Vm {
     fn alloc_iter(&mut self, st: IterState, proto: Option<ObjRef>) -> ObjRef {
         self.heap
@@ -423,7 +430,7 @@ impl Vm {
         it: ObjRef,
         name: &PropKey,
         arg: Value,
-    ) -> Result<Option<(Value, bool)>, Value> {
+    ) -> Result<Option<YieldStep>, Value> {
         let inner = match &self.heap.get(it).kind {
             Kind::Iter(s) => match &**s {
                 IterState::Record {
@@ -444,21 +451,22 @@ impl Vm {
             return self.type_error("Iterator result is not an object");
         }
         let dk = self.names.done.clone();
-        let vk = self.names.value.clone();
         let done = truthy(&self.get(&r, &dk)?);
-        let v = self.get(&r, &vk)?;
         if done {
             if let Kind::Iter(s) = &mut self.heap.get_mut(it).kind {
                 if let IterState::Record { done, .. } = &mut **s {
                     *done = true;
                 }
             }
+            let vk = self.names.value.clone();
+            let v = self.get(&r, &vk)?;
+            return Ok(Some(YieldStep::Done(v)));
         }
-        Ok(Some((v, done)))
+        Ok(Some(YieldStep::Raw(r)))
     }
 
-    /// `yield*` step: next(sent) → (value, done).
-    pub fn iter_send(&mut self, it: ObjRef, sent: Value) -> Result<(Value, bool), Value> {
+    /// `yield*` step: next(sent) → YieldStep.
+    pub fn iter_send(&mut self, it: ObjRef, sent: Value) -> Result<YieldStep, Value> {
         let rec = match &self.heap.get(it).kind {
             Kind::Iter(s) => match &**s {
                 IterState::Record { iter, next, done } => Some((iter.clone(), next.clone(), *done)),
@@ -467,21 +475,25 @@ impl Vm {
             _ => None,
         };
         match rec {
-            Some((_, _, true)) => Ok((Value::Undefined, true)),
+            Some((_, _, true)) => Ok(YieldStep::Done(Value::Undefined)),
             Some((iter, next, false)) => {
                 let r = self.call(&next, iter, &[sent])?;
                 if !matches!(r, Value::Obj(_)) {
                     return self.type_error("Iterator result is not an object");
                 }
                 let dk = self.names.done.clone();
-                let vk = self.names.value.clone();
                 let done = truthy(&self.get(&r, &dk)?);
-                let v = self.get(&r, &vk)?;
-                Ok((v, done))
+                if done {
+                    let vk = self.names.value.clone();
+                    let v = self.get(&r, &vk)?;
+                    Ok(YieldStep::Done(v))
+                } else {
+                    Ok(YieldStep::Raw(r))
+                }
             }
             None => match self.iter_step(it)? {
-                Some(v) => Ok((v, false)),
-                None => Ok((Value::Undefined, true)),
+                Some(v) => Ok(YieldStep::Value(v)),
+                None => Ok(YieldStep::Done(Value::Undefined)),
             },
         }
     }

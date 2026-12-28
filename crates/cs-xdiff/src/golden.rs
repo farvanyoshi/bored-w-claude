@@ -58,6 +58,7 @@ fn options() -> Options {
         verbose: false,
         patience: Duration::MAX,
         scripts: Vec::new(),
+        pages_only: false,
     }
 }
 

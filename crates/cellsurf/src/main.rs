@@ -8,6 +8,7 @@ mod paths;
 mod print;
 mod session;
 mod shell;
+mod watch;
 
 use std::os::fd::AsFd;
 use std::sync::Arc;
@@ -126,7 +127,12 @@ fn main() {
             let config = shell::store::Config::load();
             args.engine = args.engine.or(config.get("engine").map(String::from));
             if args.no_js || config.flag("javascript") == Some(false) {
-                eprintln!("cellsurf: --print needs JavaScript, which is turned off");
+                let what = if args.watch.is_some() {
+                    "--watch"
+                } else {
+                    "--print"
+                };
+                eprintln!("cellsurf: {what} needs JavaScript, which is turned off");
                 std::process::exit(1);
             }
         }
@@ -162,7 +168,11 @@ fn main() {
                 height: args.size.1,
                 scale: args.scale,
             },
-            settle: Duration::from_millis(args.wait_ms),
+            // (a page half filled in would look changed)
+            settle: Duration::from_millis(match args.watch {
+                Some(_) => args.wait_ms.max(2000),
+                None => args.wait_ms,
+            }),
             timeout: Duration::from_secs(30),
             patience: match args.print {
                 Some(_) => Duration::from_millis(args.wait_ms.saturating_add(5000)),
@@ -172,7 +182,21 @@ fn main() {
             text: args.dump_text.is_some(),
             verbose: args.verbose,
             scripts: print::scripts(&args),
+            pages_only: args.watch.is_some(),
         };
+        if let Some(every) = args.watch {
+            let r = stdout.map_err(|e| e.to_string()).and_then(|out| {
+                let mut out = std::fs::File::from(out);
+                watch::run(engine.as_mut(), &url, &opts, every, &mut out, &say)
+            });
+            engine.shutdown();
+            paths::cleanup_temp_profile();
+            if let Err(e) = r {
+                say(&format!("cellsurf: {e}"));
+                std::process::exit(1);
+            }
+            return;
+        }
         let r = cs_xdiff::dump::render(engine.as_mut(), &url, &opts, &say).and_then(|d| {
             // each output is made only when asked for (PNG encoding is not free)
             let write = |out: &Option<String>, bytes: &dyn Fn() -> Vec<u8>| match out {

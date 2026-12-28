@@ -157,6 +157,31 @@ cellsurf --print json https://news.ycombinator.com | jq -r '.links[].url'
 - Nothing in the output can act on a terminal: control characters are taken
   out (in `json`, written as `\u` escapes).
 
+## Watching pages
+
+To be told when a page changes, press `:` on it and type `watch`:
+
+- `:watch` looks every 10 minutes, `:watch 60` every hour (1 minute is the
+  least). `:watch 30 reader` compares only the article.
+- While cellsurf runs, it loads the page again in a tab you don't see. A change
+  shows on the status line (`1 changed (gw)`) and as a desktop notification, if
+  your terminal passes those on.
+- `gw` (or `:watches`) lists the pages: Enter shows what changed (`-` gone,
+  `+` new), `x` stops watching. `:unwatch` stops watching the page in front.
+- Watched pages are kept, with their text, in `~/.cellsurf/watched`, and
+  looked at again the next time. Private pages can't be watched.
+
+From the command line, `--watch` waits until the page changes, prints what did
+and exits (`--every MIN`, `--reader`):
+
+```bash
+cellsurf --watch https://example.com/tickets --every 5 && notify-send "tickets changed"
+```
+
+Only the text the page shows is compared, so a picture that changes goes
+unnoticed, and "5 minutes ago" is ignored. A page that shows something new on
+every load (ads, counters) always counts as changed: try `reader`.
+
 ## Logins from a password manager
 
 Put `passwords = pass`, `bitwarden` or `1password` in `~/.cellsurf/config` and

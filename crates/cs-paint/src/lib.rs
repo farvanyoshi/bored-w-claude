@@ -21,7 +21,7 @@ use std::sync::Arc;
 use cs_api::{Frame, Rect as IRect, TextCells, TextRun};
 use cs_css::style::{
     BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, DecoStyle, Float, ImageRendering,
-    ObjectFit, Overflow, RadialSize, StopPos, Stops,
+    ObjectFit, Overflow, Position, RadialSize, StopPos, Stops,
 };
 use cs_css::transform::Mat;
 use cs_css::values::Lp;
@@ -413,6 +413,15 @@ fn is_layer(f: &Fragment) -> bool {
 fn is_atomic(f: &Fragment) -> bool {
     matches!(f.kind, FragKind::Box)
         && (f.style.float != Float::None || f.style.display.is_inline_level())
+}
+
+/// Where the absolutely positioned descendants of a box are clipped and
+/// scrolled: as at their containing block, so a static `overflow` box
+/// between the two does neither.
+struct Abs {
+    clip: Option<IRect>,
+    round: Vec<RoundClip>,
+    off: (f32, f32),
 }
 
 struct Painter<'a, 'c> {
@@ -948,10 +957,26 @@ impl<'a, 'c> Painter<'a, 'c> {
         let base = self.off;
         let off = (base.0 - f.scroll.0, base.1 - f.scroll.1);
         let round: Vec<RoundClip> = self.round_clip(f, st.fixed, self.off).into_iter().collect();
+        // a context that positions nothing (only faded, say) does not clip
+        // or scroll the boxes that are positioned outside it
+        let abs = if f.positioned || f.node.is_none() {
+            Abs {
+                clip: inner,
+                round: round.clone(),
+                off,
+            }
+        } else {
+            Abs {
+                clip,
+                round: Vec::new(),
+                off: base,
+            }
+        };
         self.collect(
             f,
             st.fixed,
             (inner, &round),
+            &abs,
             off,
             base,
             &mut layers,
@@ -987,6 +1012,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         f: &'f Fragment,
         fixed: bool,
         (clip, round): (Option<IRect>, &[RoundClip]),
+        abs: &Abs,
         off: (f32, f32),
         base: (f32, f32),
         out: &mut Vec<Layer<'f>>,
@@ -997,6 +1023,8 @@ impl<'a, 'c> Painter<'a, 'c> {
             // a fixed box isn't clipped or moved by scrolled ancestors
             let (cclip, cround, coff) = if c.fixed && !fixed {
                 (None, &[][..], base)
+            } else if c.positioned && c.style.position == Position::Absolute {
+                (abs.clip, &abs.round[..], abs.off)
             } else {
                 (clip, round, off)
             };
@@ -1030,7 +1058,27 @@ impl<'a, 'c> Painter<'a, 'c> {
             let noff = (coff.0 - c.scroll.0, coff.1 - c.scroll.1);
             let mut inner_round = cround.to_vec();
             inner_round.extend(self.round_clip(c, cfixed, coff));
-            self.collect(c, cfixed, (inner, &inner_round), noff, base, out, order);
+            let own;
+            let cabs = if c.positioned {
+                own = Abs {
+                    clip: inner,
+                    round: inner_round.clone(),
+                    off: noff,
+                };
+                &own
+            } else {
+                abs
+            };
+            self.collect(
+                c,
+                cfixed,
+                (inner, &inner_round),
+                cabs,
+                noff,
+                base,
+                out,
+                order,
+            );
         }
     }
 
@@ -2363,6 +2411,24 @@ mod tests {
         scroll_y: f32,
     ) -> Frame {
         render_scrolled(html, w, h, img, scale, scroll_y, &[])
+    }
+
+    #[test]
+    fn a_static_overflow_box_does_not_clip_what_is_positioned_outside_it() {
+        let html = "<body style='margin:0'>\
+            <div style='width:20px;height:20px;overflow:hidden'>\
+            <div style='position:absolute;left:0;top:50px;width:30px;height:30px;background:#f00'>\
+            </div></div>\
+            <div style='position:relative;width:20px;height:20px;overflow:hidden'>\
+            <div style='position:absolute;left:0;top:100px;width:30px;height:30px;background:#f00'>\
+            </div></div>";
+        let f = render(html, 60, 160, None);
+        let red = |x: usize, y: usize| {
+            // green is the second byte whichever way round red and blue are
+            f.pixels[(y * 60 + x) * 4 + 1] < 100
+        };
+        assert!(red(25, 75), "escapes a static box");
+        assert!(!red(25, 125), "clipped by its containing block");
     }
 
     /// [`render_at`], with the scroll containers of the given ids

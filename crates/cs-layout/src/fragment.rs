@@ -481,6 +481,24 @@ impl Fragment {
     /// The deepest node under (x, y) in document coordinates; `scroll_y`
     /// is used for fixed fragments.
     pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
+        self.hit(Some((x, y)), Some((x, y)), scroll_y)
+    }
+
+    /// `flow` is the point as this box's parent has it, `abs` as its
+    /// containing block has it if it is absolutely positioned; `None` where
+    /// an `overflow` box on the way has clipped the point off. A static
+    /// `overflow` box neither clips nor scrolls what is positioned outside it.
+    fn hit(
+        &self,
+        flow: Option<(f32, f32)>,
+        abs: Option<(f32, f32)>,
+        scroll_y: f32,
+    ) -> Option<NodeId> {
+        use cs_css::style::Position;
+        let escapes = self.positioned && self.style.position == Position::Absolute;
+        let own = if escapes { abs } else { flow };
+        // nothing left to find: clipped off, here and for what escapes
+        let (x, y) = own.or(abs)?;
         let (mut px, mut py) = if self.fixed {
             (x, y - scroll_y)
         } else {
@@ -492,28 +510,33 @@ impl Fragment {
             Xf::Degenerate => return None,
             Xf::M(m) => (px, py) = m.inverse()?.apply(px, py),
         }
-        if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
-            return None;
-        }
         let at = (px - self.rect.x, py - self.rect.y);
         let placed = !matches!(self.kind, FragKind::Placeholder(_));
-        if placed && self.style.clipped_away(at, (self.rect.w, self.rect.h)) {
+        if placed && own.is_some() && self.style.clipped_away(at, (self.rect.w, self.rect.h)) {
             return None;
         }
+        let inside = own.is_some()
+            && (!self.clip || self.padding_box().contains(px, py) || self.rect.contains(px, py));
         // positioned children paint on top: test them first, then the rest, in reverse order
         for pass in [true, false] {
             for c in self.children.iter().rev() {
                 if c.positioned == pass {
                     // children of a scrolled box are shown moved up and left
-                    let cx = if c.fixed { x } else { px + self.scroll.0 };
-                    let cy = if c.fixed { y } else { py + self.scroll.1 };
-                    if let Some(n) = c.hit_test(cx, cy, scroll_y) {
-                        return Some(n);
+                    let moved = (px + self.scroll.0, py + self.scroll.1);
+                    let found = if c.fixed {
+                        c.hit(Some((x, y)), Some((x, y)), scroll_y)
+                    } else {
+                        let flow = inside.then_some(moved);
+                        let abs = if self.positioned { flow } else { abs };
+                        c.hit(flow, abs, scroll_y)
+                    };
+                    if found.is_some() {
+                        return found;
                     }
                 }
             }
         }
-        if self.rect.contains(px, py) && self.style.pointer_events && self.style.visible {
+        if inside && self.rect.contains(px, py) && self.style.pointer_events && self.style.visible {
             if !matches!(self.kind, FragKind::Placeholder(_)) {
                 return self.node;
             }

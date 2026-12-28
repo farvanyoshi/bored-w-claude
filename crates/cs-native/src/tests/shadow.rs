@@ -65,6 +65,19 @@ fn shadow_trees_from_script() {
 }
 
 #[test]
+fn css_rules_is_one_list_that_follows_the_sheet() {
+    let h = &mut H::open(&[("index.html", "<style id=s>p { color: red }</style>")]);
+    h.js("var sheet = document.getElementById('s').sheet, list = sheet.cssRules");
+    h.js("sheet.insertRule('b { color: blue }', list.length)");
+    assert_eq!(
+        h.js("(list === sheet.cssRules) + ' ' + list.length + ' ' + list[0].cssText"),
+        "true 1 b { color: blue }"
+    );
+    h.js("sheet.deleteRule(0)");
+    assert_eq!(h.js("list.length"), "0");
+}
+
+#[test]
 fn events_leave_shadow_trees_retargeted() {
     let mut h = H::open(&[("index.html", CARD)]);
     h.js("log.length = 0");

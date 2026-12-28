@@ -21,7 +21,12 @@ pub fn scripts(args: &Args) -> Vec<String> {
         Format::Markdown => "md",
         Format::Json => "json",
     };
-    let reader = args.reader.then(|| crate::shell::READER.to_string());
+    page_scripts(what, args.reader)
+}
+
+/// The scripts that read a page; the last one answers (see print.js).
+pub fn page_scripts(what: &str, reader: bool) -> Vec<String> {
+    let reader = reader.then(|| crate::shell::READER.to_string());
     reader
         .into_iter()
         .chain([format!("{SCRIPT}('{what}')")])

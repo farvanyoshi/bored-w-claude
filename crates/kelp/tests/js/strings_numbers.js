@@ -73,3 +73,14 @@ test("Boolean", () => {
   eq(new Boolean(false) ? "truthy" : "falsy", "truthy");
   eq(String(true), "true");
 });
+
+test("toLocaleString does not insert commas into exponents and matchAll checks this first", () => {
+  eq((1e21).toLocaleString(), "1e+21");
+  eq((-1e21).toLocaleString(), "-1e+21");
+  let read = false;
+  const rx = { get [Symbol.match]() { read = true; return true; } };
+  let threw = false;
+  try { String.prototype.matchAll.call(null, rx); } catch (e) { threw = e instanceof TypeError; }
+  eq(threw, true);
+  eq(read, false);
+});
