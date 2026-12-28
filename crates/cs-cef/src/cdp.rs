@@ -169,6 +169,23 @@ pub fn set_location(shared: &Shared) {
     send(shared, "", Call::Ignore, method, &params);
 }
 
+/// Refuses passkey requests, which would wait for a window of Chromium's
+/// that is never shown. Also run in every frame as it starts to load
+/// (client.rs), for the frames of other sites that this does not reach.
+pub const PASSKEYS: &str = include_str!("passkeys.js");
+
+/// Have pages refuse passkeys before their first script runs. `ready` is
+/// what Chromium's answer leads to.
+pub fn refuse_passkeys(shared: &Shared, ready: Call) {
+    let params = format!(r#""source":{}"#, js_string(PASSKEYS));
+    let method = "Page.addScriptToEvaluateOnNewDocument";
+    send(shared, "", Call::Ignore, "Page.enable", "");
+    let then_load = matches!(ready, Call::Ready);
+    if !send(shared, "", ready, method, &params) && then_load {
+        load_pending(shared);
+    }
+}
+
 /// Without a display Chromium refuses what a page asks for before anyone is
 /// asked (camera and microphone aside). `permissions.js` then has the page's
 /// calls wait until the user has decided.
@@ -177,7 +194,6 @@ pub fn ask_without_display(shared: &Shared) {
     let script = format!("{script}({});", js_string(&shared.borrow().env.token));
     let params = format!(r#""source":{}"#, js_string(&script));
     let method = "Page.addScriptToEvaluateOnNewDocument";
-    send(shared, "", Call::Ignore, "Page.enable", "");
     if !send(shared, "", Call::Ready, method, &params) {
         load_pending(shared);
     }
