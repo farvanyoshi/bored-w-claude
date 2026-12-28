@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::gen::{css, data, html, js, policy, svg};
+use crate::gl;
 use crate::mutate::mutate;
 use crate::net;
 use crate::rng::Rng;
@@ -277,6 +278,20 @@ pub const TARGETS: &[Target] = &[
         weight: 10,
         generate: gen_filters,
         run: run_filters,
+    },
+    Target {
+        name: "shader",
+        about: "WebGL shaders compiled, linked and drawn with, within the time given",
+        weight: 5,
+        generate: gl::gen_shader,
+        run: gl::run_shader,
+    },
+    Target {
+        name: "webgl",
+        about: "calls of WebGL's methods; objects stay within their memory and give it back",
+        weight: 5,
+        generate: gl::gen_calls,
+        run: gl::run_calls,
     },
 ];
 
