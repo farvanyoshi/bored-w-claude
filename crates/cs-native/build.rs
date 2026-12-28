@@ -9,6 +9,7 @@ const DOM: &[&str] = &[
     "dom",
     "net",
     "canvas",
+    "webgl",
     "media",
     "media-source",
     "record",

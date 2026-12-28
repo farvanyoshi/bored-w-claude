@@ -294,8 +294,9 @@ pub enum Arg {
     Nums(Vec<f64>),
     Names(Vec<String>),
     Object(Object),
-    /// a picture: straight alpha, top row first
-    Image(u32, u32, Vec<u8>),
+    /// a picture: straight alpha, top row first; `true`: taken as it is,
+    /// whatever `pixelStorei` says
+    Image(u32, u32, Vec<u8>, bool),
 }
 
 /// What it gets back.
@@ -459,6 +460,7 @@ impl Args<'_> {
     fn f(&self, i: usize) -> f64 {
         match self.0.get(i) {
             Some(Arg::Num(v)) => *v,
+            Some(Arg::Str(s)) => s.trim().parse().unwrap_or(0.0),
             _ => 0.0,
         }
     }
@@ -587,6 +589,12 @@ impl Gl {
         self.screen = blank(w, h);
         self.fresh();
         true
+    }
+
+    /// Forget everything, as when a graphics card is unplugged.
+    pub fn lose(&mut self) {
+        self.lost = true;
+        self.error = 0x9242;
     }
 
     /// Start a picture from nothing.
@@ -2051,7 +2059,7 @@ impl Gl {
             }
             // (the border)
             k += !sub as usize;
-        } else if let Some(Arg::Image(iw, ih, _)) = image.map(|i| &a.0[i]) {
+        } else if let Some(Arg::Image(iw, ih, ..)) = image.map(|i| &a.0[i]) {
             (w, h) = (*iw, *ih);
         }
         let (fmt, ty) = (a.u(k), a.u(k + 1));
@@ -2090,14 +2098,15 @@ impl Gl {
         if end[0] > l.w as u64 || end[1] > l.h as u64 || end[2] > l.d as u64 {
             return self.fail(VALUE);
         }
-        let flip = self.option(0x9240, 0) != 0;
-        let multiply = self.option(0x9241, 0) != 0;
+        let raw = matches!(image.map(|i| &a.0[i]), Some(Arg::Image(.., true)));
+        let flip = !raw && self.option(0x9240, 0) != 0;
+        let multiply = !raw && self.option(0x9241, 0) != 0;
         let mut row = self.option(0x0cf2, 0).max(0) as usize;
         let align = self.option(0x0cf5, 4).clamp(1, 8) as usize;
         let (data, size, stride, from, fmt, ty, skip);
         let held;
         match (image.map(|i| &a.0[i]), a.0.get(k + 2)) {
-            (Some(Arg::Image(iw, ih, px)), _) => {
+            (Some(Arg::Image(iw, ih, px, _)), _) => {
                 if *iw < w || *ih < h {
                     return self.fail(VALUE);
                 }
@@ -2713,8 +2722,8 @@ impl Gl {
         let ints = |v: [i32; 4]| Ret::Nums('i', v.map(f64::from).to_vec());
         let new = self.version == 2;
         match name {
-            0x1f00 => Ret::Str("cellsurf".into()),
-            0x1f01 => Ret::Str("cellsurf software renderer".into()),
+            0x1f00 | 0x9245 => Ret::Str("cellsurf".into()),
+            0x1f01 | 0x9246 => Ret::Str("cellsurf software renderer".into()),
             0x1f02 if new => Ret::Str("WebGL 2.0 (cellsurf)".into()),
             0x1f02 => Ret::Str("WebGL 1.0 (cellsurf)".into()),
             0x8b8c if new => Ret::Str("WebGL GLSL ES 3.00 (cellsurf)".into()),
@@ -3374,7 +3383,7 @@ mod tests {
                         5..=7 => n(roll(9) as u32),
                         8 => Arg::Bytes(vec![roll(256) as u8; roll(3000)], [1, 2, 4][roll(3)]),
                         9 => Arg::Num([-1.0, 4e9, f64::NAN, 1e300, -5e9, 300.0][roll(6)]),
-                        10 => Arg::Image(3, 5, vec![7; 60]),
+                        10 => Arg::Image(3, 5, vec![7; 60], false),
                         _ => objects[roll(objects.len())].clone(),
                     })
                     .collect();

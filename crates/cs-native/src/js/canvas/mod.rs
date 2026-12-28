@@ -17,10 +17,30 @@
 //! No `RefCell` here is borrowed while JavaScript runs: natives convert
 //! their arguments first.
 
+macro_rules! host_data {
+    ($t:ty, $name:literal $(, $trace:expr)?) => {
+        impl HostData for $t {
+            $(fn trace(&self, out: &mut Vec<ObjRef>) {
+                $trace(self, out)
+            })?
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+            fn class_name(&self) -> &'static str {
+                $name
+            }
+        }
+    };
+}
+
 mod ctx;
 mod image;
 mod path;
 mod text;
+mod webgl;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -195,7 +215,7 @@ impl State {
     }
 }
 
-/// A canvas with a 2D context.
+/// A canvas with a context.
 pub(crate) struct Canvas {
     /// The element; `None` for an `OffscreenCanvas`.
     node: Option<NodeId>,
@@ -215,6 +235,8 @@ pub(crate) struct Canvas {
     dirty: bool,
     /// The pixels as the page renderer wants them.
     raster: Option<Arc<Raster>>,
+    /// Drawn on with WebGL: `held` is a copy.
+    gl: Option<webgl::GlPart>,
 }
 
 impl Canvas {
@@ -233,6 +255,7 @@ impl Canvas {
             path: Path::default(),
             dirty: false,
             raster: None,
+            gl: None,
         }
     }
 
@@ -250,6 +273,12 @@ impl Canvas {
         self.tainted = false;
         self.reset_state();
         self.dirty = true;
+        if let Some(part) = &self.gl {
+            let mut gl = part.gl.borrow_mut();
+            if !gl.resize(w, h) {
+                gl.resize(1, 1);
+            }
+        }
     }
 
     fn reset_state(&mut self) {
@@ -276,6 +305,10 @@ impl Canvas {
     }
 
     fn raster(&mut self) -> Option<Arc<Raster>> {
+        webgl::pull(self);
+        if let Some(part) = &self.gl {
+            part.gl.borrow_mut().shown = true;
+        }
         let Some(held) = &self.held else {
             (self.raster, self.dirty) = (None, false);
             return None;
@@ -475,25 +508,6 @@ struct GradientRef(Rc<RefCell<Gradient>>);
 struct PatternRef(Rc<Pattern>);
 /// `ImageBitmap`; empty once closed.
 struct BitmapRef(Option<Rc<Bitmap>>);
-
-macro_rules! host_data {
-    ($t:ty, $name:literal $(, $trace:expr)?) => {
-        impl HostData for $t {
-            $(fn trace(&self, out: &mut Vec<ObjRef>) {
-                $trace(self, out)
-            })?
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-            fn as_any_mut(&mut self) -> &mut dyn Any {
-                self
-            }
-            fn class_name(&self) -> &'static str {
-                $name
-            }
-        }
-    };
-}
 
 host_data!(CtxRef, "CanvasRenderingContext2D", trace_styles);
 host_data!(OffscreenRef, "OffscreenCanvas");

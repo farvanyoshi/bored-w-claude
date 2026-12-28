@@ -31,6 +31,7 @@ fn canvas_state() {
         &[
             ("c.getContext('2d') === g && g.canvas === c", "true"),
             ("c.getContext('webgl')", "null"),
+            ("document.createElement('canvas').getContext('nonsense')", "null"),
             ("g.fillStyle = 'rgb(1 2 3 / 50%)'; g.fillStyle", "rgba(1, 2, 3, 0.5)"),
             ("g.fillStyle = 'nonsense'; g.fillStyle = 'inherit'; g.fillStyle", "rgba(1, 2, 3, 0.5)"),
             ("g.fillStyle = 'red'; g.fillStyle", "#ff0000"),
