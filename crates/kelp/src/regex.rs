@@ -1542,6 +1542,8 @@ pub struct Regex {
     pub flags: Flags,
     /// The match must begin with this code unit (fast scan).
     first: Option<u16>,
+    /// The match must begin with an ASCII code unit in this 128-bit mask (fast scan).
+    first_ascii: Option<[u64; 2]>,
     /// Starts with `^` (non-multiline): only position 0 can match.
     anchored: bool,
 }
@@ -1913,6 +1915,41 @@ fn first_unit(n: &Node, ignore_case: bool) -> Option<u16> {
     }
 }
 
+fn first_ascii_mask(n: &Node, ignore_case: bool) -> Option<[u64; 2]> {
+    if ignore_case {
+        return None;
+    }
+    match n {
+        Node::Char(c) if *c < 128 => {
+            let mut m = [0u64; 2];
+            m[(*c >> 6) as usize] |= 1u64 << (*c & 63);
+            Some(m)
+        }
+        Node::Class(set, false) if set.ranges.iter().all(|&(_, hi)| hi < 128) => {
+            let mut m = [0u64; 2];
+            for &(lo, hi) in &set.ranges {
+                for c in lo..=hi {
+                    m[(c >> 6) as usize] |= 1u64 << (c & 63);
+                }
+            }
+            Some(m)
+        }
+        Node::Seq(v) => v.first().and_then(|x| first_ascii_mask(x, ignore_case)),
+        Node::Group(x, _) => first_ascii_mask(x, ignore_case),
+        Node::Repeat { node, min, .. } if *min > 0 => first_ascii_mask(node, ignore_case),
+        Node::Alt(v) if !v.is_empty() => {
+            let mut m = [0u64; 2];
+            for x in v {
+                let b = first_ascii_mask(x, ignore_case)?;
+                m[0] |= b[0];
+                m[1] |= b[1];
+            }
+            Some(m)
+        }
+        _ => None,
+    }
+}
+
 fn starts_anchored(n: &Node) -> bool {
     match n {
         Node::Bol => true,
@@ -1920,6 +1957,24 @@ fn starts_anchored(n: &Node) -> bool {
         Node::Group(x, _) => starts_anchored(x),
         Node::Alt(v) => v.iter().all(starts_anchored),
         _ => false,
+    }
+}
+
+/// Reusable working buffers for repeated [`Regex::exec_into`] calls.
+#[derive(Default)]
+pub struct Scratch {
+    caps: Vec<usize>,
+    regs: Vec<usize>,
+    pool: Vec<Vec<Bt>>,
+}
+
+impl Scratch {
+    pub fn caps(&self, ncaps: usize) -> Vec<Option<(usize, usize)>> {
+        (0..ncaps).map(|i| self.cap(i)).collect()
+    }
+    pub fn cap(&self, i: usize) -> Option<(usize, usize)> {
+        let (a, b) = (self.caps[2 * i], self.caps[2 * i + 1]);
+        (a != UNSET && b != UNSET).then_some((a.min(b), a.max(b)))
     }
 }
 
@@ -1968,6 +2023,11 @@ impl Regex {
         c.node(main, &tree)?;
         c.emit(main, Inst::Match)?;
         let first = first_unit(&tree, flags.ignore_case);
+        let first_ascii = if first.is_some() {
+            None
+        } else {
+            first_ascii_mask(&tree, flags.ignore_case)
+        };
         let anchored = !flags.multiline && starts_anchored(&tree);
         Ok(Regex {
             subs: c.subs,
@@ -1978,8 +2038,65 @@ impl Regex {
             names,
             flags,
             first,
+            first_ascii,
             anchored,
         })
+    }
+
+    /// Match at `start` (sticky) or search from `start`, reusing `sc`.
+    pub fn exec_into(
+        &self,
+        input: &[u16],
+        start: usize,
+        sc: &mut Scratch,
+    ) -> Result<bool, Exhausted> {
+        sc.caps.resize(self.ncaps * 2, UNSET);
+        sc.regs.resize(self.nregs, UNSET);
+        sc.regs.fill(UNSET);
+        let mut m = Matcher {
+            re: self,
+            input,
+            steps: 0,
+            unicode: self.flags.full_unicode(),
+            pool: std::mem::take(&mut sc.pool),
+        };
+        let mut s = start;
+        let matched = loop {
+            if s > input.len() {
+                break false;
+            }
+            if self.anchored && s > 0 && !self.flags.sticky {
+                break false;
+            }
+            if !self.flags.sticky {
+                if let Some(f) = self.first {
+                    match input[s..].iter().position(|&x| x == f) {
+                        Some(k) => s += k,
+                        None => break false,
+                    }
+                } else if let Some(mask) = self.first_ascii {
+                    match input[s..]
+                        .iter()
+                        .position(|&x| x < 128 && (mask[(x >> 6) as usize] >> (x & 63)) & 1 != 0)
+                    {
+                        Some(k) => s += k,
+                        None => break false,
+                    }
+                }
+            }
+            sc.caps.fill(UNSET);
+            if let Some(end) = m.run(0, s, &mut sc.caps, &mut sc.regs)? {
+                sc.caps[0] = s;
+                sc.caps[1] = end;
+                break true;
+            }
+            if self.flags.sticky {
+                break false;
+            }
+            s = advance(input, s, m.unicode);
+        };
+        sc.pool = m.pool;
+        Ok(matched)
     }
 
     /// Match at `start` (sticky) or search from `start`. Returns the
@@ -1990,47 +2107,11 @@ impl Regex {
         input: &[u16],
         start: usize,
     ) -> Result<Option<Vec<Option<(usize, usize)>>>, Exhausted> {
-        let mut m = Matcher {
-            re: self,
-            input,
-            steps: 0,
-            unicode: self.flags.full_unicode(),
-            pool: Vec::new(),
-        };
-        let mut caps = vec![UNSET; self.ncaps * 2];
-        let mut regs = vec![UNSET; self.nregs];
-        let mut s = start;
-        loop {
-            if s > input.len() {
-                return Ok(None);
-            }
-            if self.anchored && s > 0 && !self.flags.sticky {
-                return Ok(None);
-            }
-            if !self.flags.sticky {
-                if let Some(f) = self.first {
-                    match input[s..].iter().position(|&x| x == f) {
-                        Some(k) => s += k,
-                        None => return Ok(None),
-                    }
-                }
-            }
-            caps.iter_mut().for_each(|c| *c = UNSET);
-            if let Some(end) = m.run(0, s, &mut caps, &mut regs)? {
-                caps[0] = s;
-                caps[1] = end;
-                let out = (0..self.ncaps)
-                    .map(|i| {
-                        let (a, b) = (caps[2 * i], caps[2 * i + 1]);
-                        (a != UNSET && b != UNSET).then_some((a.min(b), a.max(b)))
-                    })
-                    .collect();
-                return Ok(Some(out));
-            }
-            if self.flags.sticky {
-                return Ok(None);
-            }
-            s = advance(input, s, m.unicode);
+        let mut sc = Scratch::default();
+        if self.exec_into(input, start, &mut sc)? {
+            Ok(Some(sc.caps(self.ncaps)))
+        } else {
+            Ok(None)
         }
     }
 }
