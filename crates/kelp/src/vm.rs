@@ -3423,6 +3423,11 @@ impl Vm {
                         let r = tri!(self.get_iterator(&v));
                         self.stack.push(Value::Obj(r));
                     }
+                    Op::JumpIfNotArrayIter(t) => {
+                        if !self.array_proto_iter_unmodified() {
+                            pc = t as usize;
+                        }
+                    }
                     Op::IterNext(t) => {
                         self.frames[fi].pc = pc;
                         let rec = top!().as_obj().unwrap();

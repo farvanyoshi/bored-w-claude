@@ -23,6 +23,11 @@ impl Vm {
         self.alloc_iter(st, Some(proto))
     }
 
+    pub(crate) fn array_proto_iter_unmodified(&self) -> bool {
+        let ik = PropKey::Sym(self.sym.iterator.clone());
+        matches!(self.heap.get(self.realm.array_proto).props.get(&ik).map(|p| &p.slot), Some(Slot::Data(Value::Obj(f))) if *f == self.realm.array_values)
+    }
+
     fn array_iter_unmodified(&mut self, o: ObjRef) -> bool {
         let ik = PropKey::Sym(self.sym.iterator.clone());
         let ap = self.realm.array_proto;
@@ -30,7 +35,7 @@ impl Vm {
         if !matches!(obj.kind, Kind::Array(_)) || obj.proto != Some(ap) || obj.props.contains(&ik) {
             return false;
         }
-        matches!(self.heap.get(ap).props.get(&ik).map(|p| &p.slot), Some(Slot::Data(Value::Obj(f))) if *f == self.realm.array_values)
+        self.array_proto_iter_unmodified()
     }
 
     fn string_iter_unmodified(&self) -> bool {
