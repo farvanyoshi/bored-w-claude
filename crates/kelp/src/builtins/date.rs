@@ -203,10 +203,13 @@ fn parse_iso(s: &str) -> Option<(f64, bool)> {
                 if i == st {
                     return None;
                 }
-                let frac: f64 = format!("0.{}", std::str::from_utf8(&b[st..i]).ok()?)
-                    .parse()
-                    .ok()?;
-                ms = (frac * 1000.0).floor();
+                let mut m = 0u32;
+                let mut scale = 100u32;
+                for &d in b[st..i].iter().take(3) {
+                    m += (d - b'0') as u32 * scale;
+                    scale /= 10;
+                }
+                ms = m as f64;
             }
         }
         if h > 24 || mi > 59 || sec > 59 || (h == 24 && (mi > 0 || sec > 0 || ms > 0.0)) {
@@ -254,6 +257,7 @@ fn parse_loose(s: &str) -> Option<(f64, bool)> {
     let (mut h, mut mi, mut sec, mut ms) = (0i64, 0i64, 0i64, 0i64);
     let mut pm: Option<bool> = None;
     let mut offset: Option<i64> = None;
+    let mut has_time = false;
     let mut nums: Vec<i64> = Vec::new();
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -338,10 +342,9 @@ fn parse_loose(s: &str) -> Option<(f64, bool)> {
         if (c == '+' || c == '-')
             && i + 1 < chars.len()
             && chars[i + 1].is_ascii_digit()
-            && !nums.is_empty()
-            && h + mi > 0
+            && has_time
         {
-            // a bare offset after the time: "10:00 +0100"
+            // a bare offset after the time: "10:00 +0100", "00:00 +0100"
             offset = Some(0);
             continue;
         }
@@ -353,6 +356,7 @@ fn parse_loose(s: &str) -> Option<(f64, bool)> {
             let v: i64 = chars[st..i].iter().collect::<String>().parse().ok()?;
             if i < chars.len() && chars[i] == ':' {
                 // time
+                has_time = true;
                 h = v;
                 i += 1;
                 let st = i;
