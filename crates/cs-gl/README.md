@@ -1,7 +1,7 @@
 # cs-gl
 
-WebGL 1 and 2 in software, for the native engine. **In progress: it draws in
-its own tests, but nothing uses the crate yet, so pages have no WebGL.**
+WebGL 1 and 2 in software, for the native engine. Used by
+`cs-native` (`js/canvas/webgl.rs`).
 
 No graphics card: pages run in a locked process, and shaders and buffers
 come from strangers. No `unsafe` and no dependencies.
@@ -27,16 +27,12 @@ come from strangers. No `unsafe` and no dependencies.
 | nesting | 128 | `parse.rs` `MAX_DEPTH` |
 | values, expressions written out | 400,000 and 1,000,000 | `ir.rs`, `compile.rs` |
 | registers | 8,192 (256 bytes each) | `ir.rs` `MAX_REGS` |
+| textures and buffers | the page's budget (256 MiB with its canvases), 4,096 a side | `gl.rs` `Budget`, `MAX_SIDE` |
 | time | a deadline, looked at in loops | `exec.rs` `Stop` |
 
 ## Still to do
 
-1. In `gl.rs`: transform feedback, queries, sync objects, integer vertex
-   attributes given one by one, sharing a stencil with a texture, the many
-   errors the standard asks for, and **one memory limit for all objects of
-   a context** (there is only one for each object).
-2. In cs-native: `getContext`, the interfaces, canvas and image uploads,
-   extensions, showing the result.
-3. A `cs-fuzz` target for shaders and one for calls; the Khronos
-   conformance tests; pictures and frame rates compared with Chromium.
-4. The size of the program with all of it.
+- Transform feedback, a stencil in a texture, uniforms inside blocks in
+  `getActiveUniforms`, uploads from and reads into pixel buffers, and more of
+  the errors the standard asks for.
+- The Khronos conformance tests have not been run.
