@@ -1159,18 +1159,20 @@ impl Vm {
     fn make_closure(&mut self, code: &Rc<Code>, fi: usize) -> Value {
         let f = &self.frames[fi];
         let arrow = code.kind == FnKind::Arrow;
-        let (this_val, nt, home) = if arrow {
+        let (arrow_env, home) = if arrow {
             let home = f.func.and_then(|fo| match &self.heap.get(fo).kind {
                 Kind::Closure(c) => c.home,
                 _ => None,
             });
             (
-                Some(f.this.clone()),
-                Some(f.new_target.map(Value::Obj).unwrap_or(Value::Undefined)),
+                Some(Box::new((
+                    f.this.clone(),
+                    f.new_target.map(Value::Obj).unwrap_or(Value::Undefined),
+                ))),
                 home,
             )
         } else {
-            (None, None, None)
+            (None, None)
         };
         let proto = if code.is_async && code.is_gen {
             self.realm.async_generator_function_proto
@@ -1189,8 +1191,7 @@ impl Vm {
                 env,
                 home,
                 fields: None,
-                this_val,
-                new_target: nt,
+                arrow: arrow_env,
             })),
         );
         o.lazy = true;
@@ -1444,11 +1445,17 @@ impl Vm {
             let Kind::Closure(c) = &self.heap.get(fo).kind else {
                 unreachable!()
             };
-            let nt = match c.new_target {
-                Some(Value::Obj(o)) => Some(o),
-                _ => None,
+            let (this, nt) = match &c.arrow {
+                Some(a) => (
+                    a.0.clone(),
+                    match a.1 {
+                        Value::Obj(o) => Some(o),
+                        _ => None,
+                    },
+                ),
+                None => (Value::Undefined, None),
             };
-            (c.this_val.clone().unwrap_or(Value::Undefined), nt)
+            (this, nt)
         } else {
             let t = std::mem::replace(&mut self.stack[fpos + 1], Value::Undefined);
             let t = if !code.strict && !construct {
@@ -3110,8 +3117,7 @@ impl Vm {
                                 env,
                                 home: Some(proto),
                                 fields: None,
-                                this_val: None,
-                                new_target: None,
+                                arrow: None,
                             })),
                         ));
                         let (lk, nk, pk, ck) = (
