@@ -159,8 +159,7 @@ impl Gl {
             return self.fail(VALUE);
         }
         let mut t = o.data.borrow_mut();
-        let kind;
-        if sub {
+        let kind = if sub {
             let Some(l) = t.level(face, level) else {
                 return self.fail(OPERATION);
             };
@@ -179,7 +178,7 @@ impl Gl {
             if l.internal == fmt && !same || deep && self.version == 1 {
                 return self.fail(OPERATION);
             }
-            kind = l.format;
+            l.format
         } else {
             if let Some(e) = self.data_wrong(target, internal, fmt, ty) {
                 return self.fail(e);
@@ -190,8 +189,8 @@ impl Gl {
             if t.fixed {
                 return self.fail(OPERATION);
             }
-            kind = f;
-        }
+            f
+        };
 
         // the data, checked before anything changes
         let raw = matches!(image.map(|i| &a.0[i]), Some(Arg::Image(.., true)));

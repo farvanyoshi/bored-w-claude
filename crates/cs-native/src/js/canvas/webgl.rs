@@ -358,6 +358,7 @@ fn least(name: &str) -> usize {
         "compressedTexSubImage2D" | "copyTexImage2D" | "copyTexSubImage2D" => 8,
         "texImage3D" | "blitFramebuffer" => 10,
         "texSubImage3D" => 11,
+        "bindBuffer" | "bindTexture" | "bindFramebuffer" | "bindRenderbuffer" => 2,
         _ => 0,
     }
 }
@@ -526,6 +527,10 @@ fn argument(vm: &mut Vm, name: &str, i: usize, v: &Value) -> Result<Arg, Value> 
         "bufferData" if i == 1 => {
             let n = vm.to_number(v)?;
             Ok(Arg::Num(if n.is_finite() { n.trunc() } else { 0.0 }))
+        }
+        // (not one of ours: `suits` refuses it)
+        _ if name.starts_with("bind") || name.starts_with("delete") || name == "useProgram" => {
+            Ok(Arg::Nums(Vec::new()))
         }
         _ => Ok(Arg::Null),
     }

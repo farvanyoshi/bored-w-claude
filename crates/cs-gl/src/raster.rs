@@ -307,7 +307,9 @@ pub fn capture(
             v.vary.chunks_exact(n.max(1)).for_each(&mut *out);
             keys.clear();
         }
-        p?;
+        if p.is_none() {
+            return Some(());
+        }
     }
 }
 

@@ -56,6 +56,12 @@ fn strip(src: &str) -> String {
         match b[i] {
             b'/' if b.get(i + 1) == Some(&b'/') => {
                 while i < b.len() && b[i] != b'\n' {
+                    // (a joined line is still the comment)
+                    let joined = b[i..].starts_with(b"\\\n") || b[i..].starts_with(b"\\\r\n");
+                    if joined {
+                        owed += 1;
+                        i += if b[i + 1] == b'\r' { 2 } else { 1 };
+                    }
                     i += 1;
                 }
             }
