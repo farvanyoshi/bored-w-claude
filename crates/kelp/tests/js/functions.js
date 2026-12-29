@@ -226,3 +226,23 @@ test("arrow parameters with templates and regexps in their defaults", () => {
   eq(slash(), "1\\)`");
   eq((`)=>${1}`, (4) / 2 + 1), 3);
 });
+
+test("paren_is_arrow handles nested IIFEs and all arrow parameter starts", () => {
+  const iife = (function () {
+    return (function () {
+      return (function () {
+        return 42;
+      })();
+    })();
+  })();
+  eq(iife, 42);
+  const f0 = () => 1;
+  const f1 = (a) => a + 1;
+  const f2 = (a, b = 2) => a + b;
+  const f3 = ([a, b]) => a + b;
+  const f4 = ({ a, b = 3 }) => a + b;
+  const f5 = (...xs) => xs.length;
+  const f6 = (a = /\)/) => a.source;
+  const f7 = (yield) => yield + 1;
+  eq([f0(), f1(1), f2(1), f3([1, 2]), f4({ a: 1 }), f5(1, 2, 3), f6(), f7(4)], [1, 2, 3, 3, 4, 3, "\\)", 5]);
+});
