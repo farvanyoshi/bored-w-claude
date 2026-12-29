@@ -4038,7 +4038,17 @@ impl<'a> Gen<'a> {
     }
 
     fn object(&mut self, props: &'a [ObjProp]) -> R<()> {
-        self.emit(Op::NewObject);
+        let cap = props
+            .iter()
+            .filter(|p| match p.kind {
+                PropKind::Spread => false,
+                PropKind::Init => {
+                    matches!(p.key, PropName::Computed(_)) || static_key(&p.key) != "__proto__"
+                }
+                _ => true,
+            })
+            .count();
+        self.emit(Op::NewObject(cap.min(u32::MAX as usize) as u32));
         for p in props {
             match p.kind {
                 PropKind::Spread => {
@@ -4244,7 +4254,6 @@ impl<'a> Gen<'a> {
             ),
             None => (FnKind::Normal, false, false, None),
         };
-        let nconsts = self.consts.len();
         let mut lines = self.lines;
         Ok(Rc::new(Code {
             name,
@@ -4264,10 +4273,7 @@ impl<'a> Gen<'a> {
             is_script,
             source,
             file: self.file,
-            gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
-            sites: vec![Default::default(); nconsts],
-            paths: (0..nconsts).map(|_| Default::default()).collect(),
-            steps: (0..nconsts).map(|_| Default::default()).collect(),
+            caches: std::cell::OnceCell::new(),
             module: self.r.module,
             evals: self.evals,
             is_eval: self.is_eval,

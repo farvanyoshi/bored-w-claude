@@ -133,7 +133,7 @@ pub enum Op {
     InitFields,
 
     // objects and arrays
-    NewObject,
+    NewObject(u32),
     NewArray(u32),
     /// arr v → arr
     ArrayPush,
@@ -432,6 +432,20 @@ pub struct TemplateSite {
     pub raw: Vec<JsStr>,
 }
 
+/// Inline caches allocated lazily when a [`Code`] object first runs.
+#[derive(Debug)]
+pub struct InlineCaches {
+    /// Inline cache for global variable access, one entry per constant
+    /// (all sites naming the same global share it). See `Vm::global_ic`.
+    pub gcache: Vec<std::cell::Cell<u64>>,
+    /// Where property accesses found their key, one entry per constant.
+    pub sites: Vec<std::cell::Cell<crate::props_map::Site>>,
+    /// How property reads found an inherited key, one entry per constant.
+    pub paths: Vec<std::cell::RefCell<crate::props_map::Path>>,
+    /// How property writes added their key, one entry per constant.
+    pub steps: Vec<std::cell::RefCell<Option<Box<crate::props_map::Step>>>>,
+}
+
 /// A compiled function (or script).
 #[derive(Debug)]
 pub struct Code {
@@ -457,15 +471,8 @@ pub struct Code {
     /// Source text and span for Function.prototype.toString.
     pub source: Option<(Rc<str>, usize, usize)>,
     pub file: Rc<str>,
-    /// Inline cache for global variable access, one entry per constant
-    /// (all sites naming the same global share it). See `Vm::global_ic`.
-    pub gcache: Vec<std::cell::Cell<u64>>,
-    /// Where property accesses found their key, one entry per constant.
-    pub sites: Vec<std::cell::Cell<crate::props_map::Site>>,
-    /// How property reads found an inherited key, one entry per constant.
-    pub paths: Vec<std::cell::RefCell<crate::props_map::Path>>,
-    /// How property writes added their key, one entry per constant.
-    pub steps: Vec<std::cell::RefCell<Option<Box<crate::props_map::Step>>>>,
+    /// Inline caches, created on first execution so uncalled functions pay nothing.
+    pub caches: std::cell::OnceCell<Box<InlineCaches>>,
     /// The module this code belongs to (`Vm::modules` index).
     pub module: Option<u32>,
     /// Direct `eval` call sites (`Op::CallEval`).
@@ -475,6 +482,18 @@ pub struct Code {
 }
 
 impl Code {
+    #[inline]
+    pub fn ic(&self) -> &InlineCaches {
+        self.caches.get_or_init(|| {
+            let n = self.consts.len();
+            Box::new(InlineCaches {
+                gcache: (0..n).map(|_| std::cell::Cell::new(0)).collect(),
+                sites: vec![Default::default(); n],
+                paths: (0..n).map(|_| Default::default()).collect(),
+                steps: (0..n).map(|_| Default::default()).collect(),
+            })
+        })
+    }
     pub fn line_at(&self, pc: usize) -> u32 {
         let mut line = 0;
         for &(p, l) in &self.lines {
