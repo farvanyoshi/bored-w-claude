@@ -17,7 +17,7 @@ use cs_css::interpolate::Prop;
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::{BgImage, ComputedStyle, ContainerType, Content, ContentItem};
 use cs_css::{Cascade, ElementState, MediaContext, ParsedSheet, StyleMap};
-use cs_dom::{Changes, Document, Namespace, NodeId, Point, ROOT};
+use cs_dom::{Change, Changes, Document, Namespace, NodeId, Point, ROOT};
 use cs_font::ttf::Font;
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
@@ -1078,6 +1078,30 @@ impl Page {
         self.origin.sign(&mut req);
         req.vet = cs_block::shared().vet(kind, &self.origin.url, &self.origin.page_url());
         fetcher.submit(req)
+    }
+
+    /// Before a script reads styles: take up the `<style>` elements that it
+    /// has just added or changed.
+    pub fn sync_styles(&mut self, fetcher: &Fetcher, dpr: f32) {
+        if self.synced_version != self.doc.structure && self.styles_changed() {
+            self.sync_resources(fetcher, dpr);
+        }
+    }
+
+    /// May a mutation since the last restyling have to do with a sheet?
+    fn styles_changed(&self) -> bool {
+        let doc = &self.doc;
+        let has = |n: NodeId| doc.is(n, "style") || doc.is(n, "link");
+        let changes = doc.changes();
+        changes.overflow
+            || changes.list.iter().any(|c| match c {
+                Change::Attr { node, .. } => has(*node),
+                Change::Text { parent, .. } => has(*parent),
+                Change::Child { child, .. } => {
+                    has(*child) || doc.shadow_including_descendants(*child).any(has)
+                }
+                Change::Defined(_) | Change::Shadow(_) => false,
+            })
     }
 
     /// Bring stylesheets, images and the base URL in line with the
@@ -2224,6 +2248,12 @@ impl Page {
             self.geometry.read(&self.layout);
         }
         (&self.geometry, &self.layout)
+    }
+
+    /// The first box of `n` (not of an inline one), after
+    /// [`geometry`](Page::geometry).
+    pub fn known_box(&self, n: NodeId) -> Option<&cs_layout::Fragment> {
+        self.geometry.first_box(&self.layout, n)
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {

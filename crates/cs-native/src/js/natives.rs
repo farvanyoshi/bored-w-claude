@@ -5,8 +5,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use cs_css::style::{ComputedStyle, LineHeight, Position};
-use cs_css::values::{CColor, Color, Lp, LpAuto};
+use cs_css::style::Position;
 use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::cookies::Access;
 use cs_net::url::Url;
@@ -14,7 +13,7 @@ use kelp::builtins::function::dynamic_function;
 use kelp::builtins::object::{define_from_desc, Desc};
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
-use super::{asking, custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
+use super::{asking, computed, custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
 use crate::csp::Inline;
 use crate::page::{self, Page, ScriptKind};
 
@@ -316,6 +315,7 @@ fn flush_as_far(vm: &mut Vm, layout: bool) {
     let (Some(page), Some(env)) = (st.page.as_mut(), st.env.as_ref()) else {
         return;
     };
+    page.sync_styles(&env.fetcher, env.scale);
     page.note_dom_changes();
     if page.needs_style() {
         page.restyle(&env.state, &env.media, &env.fetcher);
@@ -1802,199 +1802,6 @@ fn n_hit(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(wrap_opt(vm, hit))
 }
 
-fn kebab(v: impl std::fmt::Debug) -> String {
-    let d = format!("{v:?}");
-    let mut out = String::new();
-    for (i, ch) in d.chars().enumerate() {
-        if ch.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('-');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn rgb(c: Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        let a = (c.a as f32 / 255.0 * 1000.0).round() / 1000.0;
-        format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
-    }
-}
-
-fn ccolor(c: &CColor, cur: Color) -> String {
-    match c {
-        CColor::Current => rgb(cur),
-        CColor::Rgba(c) => rgb(*c),
-    }
-}
-
-fn px(v: f32) -> String {
-    let r = (v * 100.0).round() / 100.0;
-    if r.fract() == 0.0 {
-        format!("{}px", r as i64)
-    } else {
-        format!("{r}px")
-    }
-}
-
-fn lp(v: &Lp) -> String {
-    match v {
-        Lp::Px(p) => px(*p),
-        Lp::Pct(p) => format!("{p}%"),
-        Lp::Calc(_) => "auto".into(),
-    }
-}
-
-fn lp_auto(v: &LpAuto) -> String {
-    match v {
-        LpAuto::Auto => "auto".into(),
-        LpAuto::Lp(l) => lp(l),
-    }
-}
-
-/// A computed value as CSS text (`used` = the element's border box and
-/// borders/padding from layout, for width/height).
-fn computed_value(
-    cs: &ComputedStyle,
-    used: Option<([f32; 4], [f32; 4], [f32; 4])>,
-    prop: &str,
-) -> String {
-    let sides = ["top", "right", "bottom", "left"];
-    let side = |p: &str, pre: &str, post: &str| -> Option<usize> {
-        p.strip_prefix(pre)
-            .and_then(|r| r.strip_suffix(post))
-            .and_then(|s| sides.iter().position(|x| *x == s))
-    };
-    match prop {
-        "display" => match cs.display {
-            cs_css::style::Display::BlockMath => "block math".into(),
-            d => kebab(d),
-        },
-        "position" => kebab(cs.position),
-        "float" => kebab(cs.float),
-        "clear" => kebab(cs.clear),
-        "visibility" => if cs.visible { "visible" } else { "hidden" }.into(),
-        "opacity" => format!("{}", cs.opacity),
-        "color" => rgb(cs.color),
-        "background-color" => ccolor(&cs.background_color, cs.color),
-        "font-size" => px(cs.font_size),
-        "font-family" => cs
-            .font_family
-            .iter()
-            .map(|f| {
-                if f.contains(' ') {
-                    format!("\"{f}\"")
-                } else {
-                    f.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        "font-weight" => cs.font_weight.to_string(),
-        "font-style" => if cs.italic { "italic" } else { "normal" }.into(),
-        "line-height" => match cs.line_height {
-            LineHeight::Normal => "normal".into(),
-            LineHeight::Number(n) => px(n * cs.font_size),
-            LineHeight::Px(p) => px(p),
-        },
-        "text-align" => match kebab(cs.text_align) {
-            a if a.starts_with("webkit") => format!("-{a}"),
-            a => a,
-        },
-        "white-space" => kebab(cs.white_space),
-        "text-transform" => kebab(cs.text_transform),
-        "z-index" => cs
-            .z_index
-            .map(|z| z.to_string())
-            .unwrap_or_else(|| "auto".into()),
-        "overflow" | "overflow-x" => kebab(cs.overflow_x),
-        "overflow-y" => kebab(cs.overflow_y),
-        "cursor" => {
-            if cs.cursor.is_empty() {
-                "auto".into()
-            } else {
-                cs.cursor.clone()
-            }
-        }
-        "user-select" | "-webkit-user-select" => kebab(cs.user_select),
-        "pointer-events" => if cs.pointer_events { "auto" } else { "none" }.into(),
-        "box-sizing" => if cs.border_box {
-            "border-box"
-        } else {
-            "content-box"
-        }
-        .into(),
-        "flex-direction" => kebab(cs.flex_direction),
-        "flex-wrap" => kebab(cs.flex_wrap),
-        "justify-content" => kebab(cs.justify_content),
-        "align-items" => kebab(cs.align_items),
-        "flex-grow" => format!("{}", cs.flex_grow),
-        "flex-shrink" => format!("{}", cs.flex_shrink),
-        "order" => cs.order.to_string(),
-        "letter-spacing" => {
-            if cs.letter_spacing == 0.0 {
-                "normal".into()
-            } else {
-                px(cs.letter_spacing)
-            }
-        }
-        "width" | "height" => {
-            let i = if prop == "width" { 0 } else { 1 };
-            match used {
-                Some((rect, border, pad)) => {
-                    let (a, b) = if i == 0 { (3, 1) } else { (0, 2) };
-                    let full = if i == 0 { rect[2] } else { rect[3] };
-                    let v = if cs.border_box {
-                        full
-                    } else {
-                        full - border[a] - border[b] - pad[a] - pad[b]
-                    };
-                    px(v.max(0.0))
-                }
-                None => lp_auto(if i == 0 { &cs.width } else { &cs.height }),
-            }
-        }
-        "top" | "right" | "bottom" | "left" => {
-            lp_auto(&cs.inset[sides.iter().position(|x| *x == prop).unwrap()])
-        }
-        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
-            lp_auto(&cs.margin[side(prop, "margin-", "").unwrap()])
-        }
-        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
-            lp(&cs.padding[side(prop, "padding-", "").unwrap()])
-        }
-        p if side(p, "border-", "-width").is_some() => {
-            px(cs.border_width[side(p, "border-", "-width").unwrap()])
-        }
-        p if side(p, "border-", "-color").is_some() => ccolor(
-            &cs.border_color[side(p, "border-", "-color").unwrap()],
-            cs.color,
-        ),
-        p if side(p, "border-", "-style").is_some() => {
-            kebab(cs.border_style[side(p, "border-", "-style").unwrap()])
-        }
-        "container-type" => kebab(cs.container_type),
-        "container-name" => match &cs.container_names {
-            Some(names) => names.join(" "),
-            None => "none".into(),
-        },
-        p if p.starts_with("--") => cs
-            .custom
-            .get(p)
-            .map(|v| cs_css::parser::to_css(v).trim().to_string())
-            .unwrap_or_default(),
-        "margin" => cs.margin.iter().map(lp_auto).collect::<Vec<_>>().join(" "),
-        "padding" => cs.padding.iter().map(lp).collect::<Vec<_>>().join(" "),
-        _ => String::new(),
-    }
-}
-
 fn n_computed(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let prop = arg_str(vm, c, 1)?;
@@ -2003,32 +1810,47 @@ fn n_computed(vm: &mut Vm, c: &Call) -> JsResult {
     } else {
         arg_str(vm, c, 2)?
     };
-    let sized = pseudo.is_empty() && matches!(prop.as_str(), "width" | "height");
-    flush_as_far(vm, sized);
-    let p = page_mut(vm);
-    let Some(styles) = p.styles.as_ref() else {
-        return Ok(s(""));
+    let own = pseudo.is_empty();
+    flush_as_far(vm, false);
+    let of = |p: &Page| {
+        let styles = p.styles.as_ref()?;
+        match pseudo.trim_start_matches(':') {
+            "before" => styles.before.get(&n),
+            "after" => styles.after.get(&n),
+            _ => styles.get(n),
+        }
+        .cloned()
     };
-    let cs = match pseudo.trim_start_matches(':') {
-        "before" => styles.before.get(&n),
-        "after" => styles.after.get(&n),
-        _ => styles.get(n),
-    };
-    let Some(cs) = cs.cloned() else {
+    let Some(cs) = of(page_mut(vm)) else {
         // not rendered (display: none or detached)
+        let p = page_mut(vm);
         return Ok(s(if prop == "display" && p.doc.is_element(n) {
             "none"
         } else {
             ""
         }));
     };
-    // width and height don't apply to an inline box
-    let used = sized.then(|| p.geometry()).and_then(|(g, layout)| {
-        let f = g.first_box(layout, n)?;
-        let r = f.rect;
-        Some(([r.x, r.y, r.w, r.h], f.border, f.padding))
-    });
-    Ok(s(&computed_value(&cs, used, &prop)))
+    let placed = own && computed::needs_layout(&cs, &prop);
+    let mut cs = cs;
+    if placed {
+        flush_as_far(vm, true);
+        // (container queries can restyle it)
+        cs = of(page_mut(vm)).unwrap_or(cs);
+    }
+    let view = host(vm).env.as_ref().map_or((0.0, 0.0), |e| (e.vw, e.vh));
+    let p = page_mut(vm);
+    if placed {
+        p.geometry();
+    }
+    let p = &*p;
+    let source = computed::Source {
+        page: p,
+        cs: &cs,
+        node: n,
+        frag: if placed { p.known_box(n) } else { None },
+        view,
+    };
+    Ok(s(&source.get(&prop)))
 }
 
 // ------------------------------------------------------------ document & window

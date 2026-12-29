@@ -19,6 +19,7 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 mod asking;
 mod canvas;
 mod components;
+mod computed;
 mod forms;
 mod frames;
 mod idb;

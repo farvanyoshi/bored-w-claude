@@ -8,7 +8,7 @@ use cs_css::style::{
 use cs_css::ComputedStyle;
 
 use crate::boxes::{drawn_marker, marker_size, BlockKind, BoxKind, LBox};
-use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
+use crate::fragment::{Control, FragKind, Fragment, GridTracks, Line, Rect};
 use crate::{
     absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, reuse, table, AbsAt, Basis, Ctx,
 };
@@ -585,6 +585,8 @@ pub(crate) struct ContentOut {
     pub caps_bottom: f32,
     pub caps_top_frags: Vec<Fragment>,
     pub caps_bottom_frags: Vec<Fragment>,
+    /// See [`Fragment::grid`].
+    pub grid: Option<Box<GridTracks>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1128,6 +1130,7 @@ fn build_frag(ctx: &Ctx, b: &LBox, c: &Constraints, out: &mut ContentOut, size: 
     frag.clip = !b.is_replaced()
         && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
     frag.positioned = s.position != Position::Static || s.transform.is_set();
+    frag.grid = out.grid.take();
     frag.sticky = crate::sticky::Sticky::of(s, c.cb_w);
     let mut children = std::mem::take(&mut out.children);
     for ch in &mut children {
