@@ -33,6 +33,7 @@ mod selection;
 mod shadow;
 mod sockets;
 mod streaming;
+mod webgl;
 mod workers;
 
 struct H {

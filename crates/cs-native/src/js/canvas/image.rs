@@ -4,6 +4,7 @@
 use cs_codec::png::{encode_rgba, EncodeOptions, FilterStrategy};
 use cs_gfx::canvas2d::premul;
 use cs_gfx::canvas2d_paint::box_for;
+use cs_gl::gl::Arg;
 use cs_layout::svg::transform::Tf;
 use kelp::binary::TaKind;
 use kelp::{Call, ErrKind, JsResult};
@@ -78,7 +79,8 @@ fn source_of(vm: &mut Vm, v: &Value, what: &str) -> Result<Option<Source>, Value
     };
     let canvas = |c: CanvasRc| {
         let (w, h, tainted) = {
-            let c = c.borrow();
+            let mut c = c.borrow_mut();
+            webgl::pull(&mut c);
             (c.width, c.height, c.tainted)
         };
         Source {
@@ -519,9 +521,68 @@ pub(super) fn bitmap_close(vm: &mut Vm, c: &Call) -> JsResult {
 
 // ------------------------------------------------------------ pixels
 
+/// An image as WebGL takes it: straight alpha, top row first.
+pub(super) fn picture_of(vm: &mut Vm, v: &Value, name: &str) -> Result<Arg, Value> {
+    let none = Arg::Image(0, 0, Vec::new(), false);
+    // `ImageData`
+    if node_of(vm, v).is_none()
+        && host_ref::<BitmapRef>(vm, v).is_none()
+        && host_ref::<OffscreenRef>(vm, v).is_none()
+    {
+        let data = vm.get_str(v, "data")?;
+        if let Some(b) = vm.buffer_source_bytes(&data) {
+            let w = vm.get_str(v, "width")?;
+            let h = vm.get_str(v, "height")?;
+            let (w, h) = (vm.to_number(&w)? as u32, vm.to_number(&h)? as u32);
+            if b.len() as u64 == w as u64 * h as u64 * 4 {
+                return Ok(Arg::Image(w, h, b, false));
+            }
+        }
+    }
+    let what = format!("{name}' on 'WebGLRenderingContext'");
+    let Some(src) = source_of(vm, v, &what)? else {
+        return Ok(none);
+    };
+    if src.tainted {
+        return webgl::refuse(vm, name);
+    }
+    if let Pixels::Raster(r) = &src.pixels {
+        if r.svg.is_none() {
+            cs_mem::check_grow(r.rgba.len());
+            return Ok(Arg::Image(r.width, r.height, r.rgba.clone(), false));
+        }
+    }
+    // (a bitmap was turned and multiplied when it was made)
+    let bitmap = matches!(src.pixels, Pixels::Bitmap(_));
+    let (w, h) = (src.width.ceil() as u32, src.height.ceil() as u32);
+    let copy = |pix: &Pixmap| {
+        cs_mem::check_grow(pix.data.len());
+        let mut out = vec![0; pix.data.len()];
+        straight(&pix.data, &mut out);
+        Arg::Image(pix.width, pix.height, out, bitmap)
+    };
+    match &src.pixels {
+        Pixels::Bitmap(b) => return Ok(copy(&b.held.pix)),
+        Pixels::Canvas(c) => {
+            if let Some(h) = &c.borrow().held {
+                return Ok(copy(&h.pix));
+            }
+        }
+        _ => {}
+    }
+    let all = [0.0, 0.0, src.width, src.height];
+    Ok(copy_of(vm, src, all, (w, h), false).map_or(none, |h| copy(&h.pix)))
+}
+
 /// The canvas of a context, an `OffscreenCanvas` or a canvas element with
 /// a context.
 pub(super) fn canvas_arg(vm: &mut Vm, v: &Value) -> Option<CanvasRc> {
+    let c = find_canvas(vm, v)?;
+    webgl::pull(&mut c.borrow_mut());
+    Some(c)
+}
+
+fn find_canvas(vm: &mut Vm, v: &Value) -> Option<CanvasRc> {
     if let Some(c) = host_ref::<CtxRef>(vm, v) {
         return Some(c.0.clone());
     }

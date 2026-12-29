@@ -43,12 +43,14 @@ findings as a regression corpus.
 | `xz` | xz files (the Chromium download) |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
 | `filters` | block lists (ad blocking) and requests; more rules never block less |
+| `shader` | WebGL shaders: compiled, linked and drawn with, within the time given |
+| `webgl` | calls of WebGL's methods with plausible and wild arguments; objects stay within their memory and give it back |
 | `remote` | what a page process says to the browser (Linux): whole and damaged messages, cut anywhere; no `file:` address that the user didn't open reaches the shell |
 | `form` | form fields: values, limits, steps and validity of every input type; cleaning a value twice is cleaning it once, and dates and numbers read back as written |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `h2` 2, `ws` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` and
-`video` 5, `encode` 2, the rest 10).
+(`layout` 2, `h2` 2, `ws` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font`, `shader`,
+`webgl` and `video` 5, `encode` 2, the rest 10).
 
 The JavaScript generator makes programs that parse: about 95% of its
 unmutated output does.

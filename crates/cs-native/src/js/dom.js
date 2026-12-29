@@ -4509,7 +4509,7 @@
   const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, FormDataEvent, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
   const net = installNet(N, G, D);
   const { Crypto, crypto } = installCrypto(N, D);
-  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
+  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob, webgl: () => webgl() });
   const messaging = installMessaging(N, G, Object.assign({ MessageEvent, DOMException, isNode, classes: net.classes, blobOf: net.blobOf, ImageData: canvas.ImageData }, D));
   D.clone = messaging.clone;
   const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
@@ -4549,6 +4549,10 @@
   // media handed over in pieces, in media-source.js
   mediaSource = () => (mediaSourceApi ||= installMediaSource(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, ranges: media.ranges }));
   lazily(["MediaSource", "SourceBuffer", "SourceBufferList"], () => mediaSource().classes);
+  // drawing in 3D, in webgl.js
+  let webglApi = null;
+  const webgl = () => (webglApi ||= installWebGL(N, G, { I, hidden, illegal, Event, fire }));
+  lazily(["WebGLRenderingContext", "WebGL2RenderingContext", "WebGLObject", "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLContextEvent", "WebGLBuffer", "WebGLTexture", "WebGLShader", "WebGLProgram", "WebGLFramebuffer", "WebGLRenderbuffer", "WebGLVertexArrayObject", "WebGLSampler", "WebGLQuery", "WebGLSync", "WebGLTransformFeedback", "WebGLUniformLocation"], () => webgl().classes);
   // recording, in record.js
   let recording = null;
   const record = () => (recording ||= installRecord(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob }));

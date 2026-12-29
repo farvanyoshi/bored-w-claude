@@ -12,6 +12,7 @@ function installCanvas(N, G, D) {
   "use strict";
   const { I, hidden, define, domError, illegal, EventTarget, Blob } = D;
   const CTX = Symbol("context");
+  const KIND = Symbol("kind");
   const OWNER = Symbol("canvas");
   const toBase64 = Function.prototype.call.bind(Uint8Array.prototype.toBase64);
   const need = (args, n, what, verb = "execute ") => {
@@ -249,16 +250,28 @@ function installCanvas(N, G, D) {
     adopt(C.prototype, extras);
   }
 
-  // the context of a canvas: only "2d", and always the same one
+  // the context of a canvas: the first kind asked for, and always the same one
+  const GL = { __proto__: null, webgl: 1, "experimental-webgl": 1, webgl2: 2 };
   const context = (canvas, C, type, options) => {
-    if (String(type) !== "2d") return null;
-    if (canvas[CTX]) return canvas[CTX];
+    type = String(type);
+    const kind = type === "2d" ? 0 : GL[type];
+    if (kind === undefined) return null;
+    if (canvas[CTX]) return canvas[KIND] === kind ? canvas[CTX] : null;
+    if (kind) {
+      const gl = D.webgl().context(canvas, kind, options);
+      if (gl) {
+        hidden(canvas, CTX, gl);
+        hidden(canvas, KIND, kind);
+      }
+      return gl;
+    }
     const o = Object(options);
     const alpha = o.alpha === undefined ? true : !!o.alpha;
     const ctx = N.ctxOf(C.prototype, canvas, alpha);
     hidden(ctx, OWNER, canvas);
     hidden(ctx, I, { alpha, colorSpace: "srgb", desynchronized: !!o.desynchronized, willReadFrequently: !!o.willReadFrequently });
     hidden(canvas, CTX, ctx);
+    hidden(canvas, KIND, 0);
     return ctx;
   };
   const pngBlob = (canvas, what) => {

@@ -1,0 +1,9 @@
+[package]
+name = "cs-gl"
+description = "WebGL 1 and 2 in software: a GLSL ES compiler, a vectorized shader interpreter, a rasterizer and the WebGL state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

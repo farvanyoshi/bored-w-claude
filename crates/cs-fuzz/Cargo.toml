@@ -16,6 +16,7 @@ cs-term.workspace = true
 cs-net.workspace = true
 cs-font.workspace = true
 cs-dom.workspace = true
+cs-gl.workspace = true
 cs-html.workspace = true
 cs-css.workspace = true
 cs-native.workspace = true
