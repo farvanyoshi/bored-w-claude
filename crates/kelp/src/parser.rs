@@ -1291,9 +1291,43 @@ impl Parser {
     /// Is the `(` at the current token the start of arrow parameters?
     fn paren_is_arrow(&mut self) -> R<bool> {
         let st = self.lex.state();
-        // one entry per open bracket: true for a template's `${`
-        let mut open = vec![false];
         let mut ok = false;
+        let first = match self.lex.next() {
+            Ok(t) => t,
+            Err(_) => {
+                self.lex.restore(st);
+                return Ok(false);
+            }
+        };
+        let need_scan = match &first.t {
+            T::P(")") => {
+                if let Ok(n) = self.lex.next() {
+                    ok = n.t == T::P("=>") && !n.nl;
+                }
+                false
+            }
+            T::P("...") | T::P("[") | T::P("{") => true,
+            T::Ident(_) => match self.lex.next() {
+                Ok(n) if n.t == T::P(")") => {
+                    if let Ok(a) = self.lex.next() {
+                        ok = a.t == T::P("=>") && !a.nl;
+                    }
+                    false
+                }
+                Ok(n) => matches!(n.t, T::P(",") | T::P("=")),
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        if !need_scan {
+            self.lex.restore(st);
+            return Ok(ok);
+        }
+        // one entry per open bracket: true for a template's `${`
+        let mut open = match first.t {
+            T::P("[") | T::P("{") => vec![false, false],
+            _ => vec![false],
+        };
         // whether a `/` here starts a regular expression, not a division
         let mut operand = true;
         while let Ok(mut t) = self.lex.next() {
