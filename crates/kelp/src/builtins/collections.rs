@@ -360,7 +360,7 @@ fn registry_ctor(vm: &mut Vm, c: &Call) -> JsResult {
 fn registry_cells(vm: &mut Vm, this: &Value, method: &str) -> Result<ObjRef, Value> {
     if let Value::Obj(o) = this {
         let k = vm.names.fr_cells.clone();
-        if let Some(Prop {
+        if let Some(crate::props_map::PropRef {
             slot: Slot::Data(Value::Obj(c)),
             ..
         }) = vm.heap.get(*o).props.get(&k)

@@ -778,7 +778,7 @@ pub fn install(vm: &mut Vm) {
     // toString is Array.prototype.toString
     let ts = vm.names.to_string.clone();
     let ap = vm.realm.array_proto;
-    if let Some(p) = vm.heap.get(ap).props.get(&ts).cloned() {
+    if let Some(p) = vm.heap.get(ap).props.get(&ts).map(|p| p.cloned()) {
         vm.heap.get_mut(tproto).props.insert(ts, p);
     }
 

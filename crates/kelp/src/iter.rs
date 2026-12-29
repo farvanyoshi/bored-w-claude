@@ -25,7 +25,7 @@ impl Vm {
 
     pub(crate) fn array_proto_iter_unmodified(&self) -> bool {
         let ik = PropKey::Sym(self.sym.iterator.clone());
-        matches!(self.heap.get(self.realm.array_proto).props.get(&ik).map(|p| &p.slot), Some(Slot::Data(Value::Obj(f))) if *f == self.realm.array_values)
+        matches!(self.heap.get(self.realm.array_proto).props.get(&ik).map(|p| p.slot), Some(Slot::Data(Value::Obj(f))) if *f == self.realm.array_values)
     }
 
     fn array_iter_unmodified(&mut self, o: ObjRef) -> bool {
@@ -40,7 +40,7 @@ impl Vm {
 
     fn string_iter_unmodified(&self) -> bool {
         let ik = PropKey::Sym(self.sym.iterator.clone());
-        matches!(self.heap.get(self.realm.string_proto).props.get(&ik).map(|p| &p.slot), Some(Slot::Data(Value::Obj(f))) if *f == self.realm.string_iter_fn)
+        matches!(self.heap.get(self.realm.string_proto).props.get(&ik).map(|p| p.slot), Some(Slot::Data(Value::Obj(f))) if *f == self.realm.string_iter_fn)
     }
 
     /// GetIterator: an internal iterator record object.
