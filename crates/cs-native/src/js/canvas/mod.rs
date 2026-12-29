@@ -87,6 +87,9 @@ pub(crate) struct Store {
     used: Rc<Cell<usize>>,
     /// Colours parsed lately (scripts set the same few again and again).
     colors: HashMap<String, Color>,
+    /// When the running task ends because of WebGL drawings, and how much
+    /// later that is.
+    excused: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 impl Store {

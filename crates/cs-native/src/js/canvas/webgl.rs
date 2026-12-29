@@ -5,6 +5,8 @@
 //! All methods are one native, [`method`], which carries the method's place
 //! in [`METHODS`]. A [`Gl`] is never borrowed while JavaScript runs.
 
+use std::time::{Duration, Instant};
+
 use cs_gl::gl::{is_new, Arg, Budget, Gl, Ret, KINDS, METHODS};
 use kelp::binary::TaKind;
 use kelp::{Call, JsResult, NativeFn, PropKey};
@@ -12,6 +14,9 @@ use kelp::{Call, JsResult, NativeFn, PropKey};
 use super::image::{canvas_arg, picture_of};
 use super::*;
 use crate::js::natives::{arg_num, dom_err, node_of, page_mut};
+
+/// Script budgets that drawing may add to one task.
+const EXCUSED: u32 = 3;
 
 pub(super) type GlRc = Rc<RefCell<Gl>>;
 
@@ -258,6 +263,7 @@ fn method(vm: &mut Vm, c: &Call) -> JsResult {
         gl.last = false;
         gl.lost
     };
+    let start = Instant::now();
     let mut ret = gl.borrow_mut().call(which, &args);
     if std::mem::take(&mut gl.borrow_mut().full) {
         // unreachable pictures may be holding the room
@@ -265,6 +271,9 @@ fn method(vm: &mut Vm, c: &Call) -> JsResult {
         gl.borrow_mut().last = true;
         ret = gl.borrow_mut().call(which, &args);
         gl.borrow_mut().full = false;
+    }
+    if name.starts_with("draw") {
+        excuse(vm, start.elapsed());
     }
     if name.starts_with("tex") || name == "bufferData" {
         // let the collector know that these objects are heavier than they look
@@ -293,6 +302,18 @@ fn method(vm: &mut Vm, c: &Call) -> JsResult {
         }
     }
     give(vm, c, ret)
+}
+
+/// Elsewhere a graphics card draws while the script goes on, so time spent
+/// drawing isn't the script's: it ends later, up to [`EXCUSED`] budgets.
+fn excuse(vm: &mut Vm, took: Duration) {
+    let Some(end) = vm.deadline else { return };
+    let given = &mut page_mut(vm).canvases.excused;
+    // (another end than the one set here: another task)
+    let had = given.filter(|g| g.0 == end).map_or(Duration::ZERO, |g| g.1);
+    let more = took.min((crate::js::task_budget() * EXCUSED).saturating_sub(had));
+    *given = Some((end + more, had + more));
+    vm.deadline = Some(end + more);
 }
 
 fn weight(a: &Arg) -> usize {

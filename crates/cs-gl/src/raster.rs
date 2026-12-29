@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
-use crate::exec::{run, Env, Lane, Regs, Stop, N};
+use crate::exec::{run, Env, Lane, Op, Regs, Stop, N};
 use crate::link::Program;
 use crate::texture::{compare, light, to_u8, unlight, Store, View};
 
@@ -734,6 +734,9 @@ fn fill(d: &Drawing, t: &mut Target, set: &Set, pool: &mut Vec<Regs>) -> Option<
     let (y0, y1) = (y0 as usize & !1, y1 as usize);
     let area = |t: &Tri| (t.bounds[2] - t.bounds[0]) as u64 * (t.bounds[3] - t.bounds[1]) as u64;
     let each = d.program.fs.main.len() as u64 + 40 * d.program.fs.tex.len() as u64 + 20;
+    // (how often loops turn isn't known: many times)
+    let loops = d.program.fs.main.iter().any(|i| i.op == Op::JumpAny);
+    let each = if loops { each * 32 } else { each };
     let effort = set.tris.iter().map(area).sum::<u64>() / 2 * each;
     let n = threads().min((effort / WORTH) as usize + 1);
     let width = t.width;
