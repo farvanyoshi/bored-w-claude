@@ -2203,7 +2203,7 @@ impl Gl {
                 let to = ((at[2] as usize + z) * l.h as usize + at[1] as usize + y) * l.w as usize
                     + at[0] as usize;
                 unpack(&mut l.store, to, n, src, fmt, ty);
-                if !l.format.has[3] || !l.format.has[1] {
+                if !l.format.has[3] || !l.format.has[1] || l.format.gray {
                     lack(&mut l.store, to, n, &l.format);
                 }
             }
@@ -2462,7 +2462,7 @@ impl Gl {
                 return Ret::Undefined;
             }
             if let Some(f) = format(a.u(2), 0x1401) {
-                l.format.has = f.has;
+                (l.format.has, l.format.gray) = (f.has, f.gray);
                 l.internal = a.u(2);
                 let n = l.store.len();
                 lack(&mut l.store, 0, n, &f);
@@ -2487,6 +2487,7 @@ impl Gl {
                     let row = layer as usize * d.h as usize + dy as usize;
                     let at = row * d.w as usize + dx as usize;
                     d.store.copy(at, &l.store, k, 1);
+                    lack(&mut d.store, at, 1, &d.format);
                 }
             }
         }
@@ -3007,9 +3008,19 @@ fn wipe_stencil(t: &mut Taken, c: [i32; 4], v: u8, mask: u8) {
     }
 }
 
-/// Channels a format lacks read as 0, and alpha as 1.
+/// Channels a format lacks read as 0, and alpha as 1; gray is taken from
+/// red.
 fn lack(s: &mut Store, at: usize, n: usize, f: &Format) {
-    if f.gray {
+    if f.gray && f.has[0] {
+        match s {
+            Store::U8(v) => v[at..at + n].iter_mut().for_each(|p| {
+                *p = [p[0], p[0], p[0], if f.has[3] { p[3] } else { 255 }];
+            }),
+            Store::F32(v) => v[at..at + n].iter_mut().for_each(|p| {
+                *p = [p[0], p[0], p[0], if f.has[3] { p[3] } else { 1.0 }];
+            }),
+            _ => {}
+        }
         return;
     }
     for i in at..at + n {

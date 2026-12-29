@@ -1175,7 +1175,7 @@ const PRIMITIVES: [(&str, u32, NativeFn); 18] = [
     ("offscreen", 3, image::n_offscreen),
     ("offscreenSize", 3, image::n_offscreen_size),
     ("canvasPng", 2, image::n_png),
-    ("bitmapOf", 9, image::n_bitmap),
+    ("bitmapOf", 10, image::n_bitmap),
     ("bitmapTake", 2, image::n_bitmap_take),
     ("isPath2D", 1, n_is_path2d),
     ("canvasSize", 1, n_canvas_size),

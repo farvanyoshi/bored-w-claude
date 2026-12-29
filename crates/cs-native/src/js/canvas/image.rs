@@ -388,8 +388,8 @@ fn copy_of(vm: &mut Vm, src: Source, s: [f64; 4], size: (u32, u32), flip: bool) 
     held
 }
 
-/// `bitmapOf(proto, source, kind, width, height, rect | null, dw, dh, flip)
-/// -> ImageBitmap | null`. `kind` 0: an image, canvas or bitmap; 1: RGBA
+/// `bitmapOf(proto, source, kind, width, height, rect | null, dw, dh, flip,
+/// plain)/// -> ImageBitmap | null`. `kind` 0: an image, canvas or bitmap; 1: RGBA
 /// bytes, `width` by `height`; 2: the bytes of an image file. `dw` and `dh`
 /// are 0 when not given. `null`: the source has nothing to draw.
 pub(super) fn n_bitmap(vm: &mut Vm, c: &Call) -> JsResult {
@@ -411,6 +411,7 @@ pub(super) fn n_bitmap(vm: &mut Vm, c: &Call) -> JsResult {
         }
     };
     let flip = kelp::vm::truthy(&c.arg(8));
+    let plain = kelp::vm::truthy(&c.arg(9));
     let raster = |width: u32, height: u32, rgba: Vec<u8>| Source {
         pixels: Pixels::Raster(Arc::new(Raster {
             width,
@@ -454,11 +455,33 @@ pub(super) fn n_bitmap(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let size = (w.round() as u32, h.round() as u32);
     let tainted = src.tainted;
+    let straight = match &src.pixels {
+        Pixels::Raster(r)
+            if plain
+                && r.svg.is_none()
+                && size == (r.width, r.height)
+                && s == [0.0, 0.0, size.0 as f64, size.1 as f64]
+                && r.rgba.chunks_exact(4).any(|p| p[3] < 255) =>
+        {
+            cs_mem::check_grow(r.rgba.len());
+            let row = r.width as usize * 4;
+            Some(match flip {
+                true => r.rgba.chunks_exact(row).rev().flatten().copied().collect(),
+                false => r.rgba.clone(),
+            })
+        }
+        _ => None,
+    };
     let Some(held) = copy_of(vm, src, s, size, flip) else {
         let msg = "The ImageBitmap could not be allocated.";
         return Err(dom_err(vm, "InvalidStateError", msg));
     };
-    let b = Bitmap { held, tainted };
+    let b = Bitmap {
+        held,
+        tainted,
+        plain,
+        straight,
+    };
     Ok(host_object(
         vm,
         &c.arg(0),
@@ -479,7 +502,12 @@ pub(super) fn n_bitmap_take(vm: &mut Vm, c: &Call) -> JsResult {
         let mut cv = cv.borrow_mut();
         cv.dirty = true;
         let tainted = cv.tainted;
-        cv.held.take().map(|held| Bitmap { held, tainted })
+        cv.held.take().map(|held| Bitmap {
+            held,
+            tainted,
+            plain: false,
+            straight: None,
+        })
     };
     let b = BitmapRef(taken.map(Rc::new));
     Ok(host_object(vm, &c.arg(0), Box::new(b)))
@@ -562,7 +590,16 @@ pub(super) fn picture_of(vm: &mut Vm, v: &Value, name: &str) -> Result<Arg, Valu
         Arg::Image(pix.width, pix.height, out, bitmap)
     };
     match &src.pixels {
-        Pixels::Bitmap(b) => return Ok(copy(&b.held.pix)),
+        Pixels::Bitmap(b) => {
+            let pix = &b.held.pix;
+            let as_is = match (&b.straight, b.plain) {
+                (Some(s), _) => s,
+                (None, false) => &pix.data,
+                (None, true) => return Ok(copy(pix)),
+            };
+            cs_mem::check_grow(as_is.len());
+            return Ok(Arg::Image(pix.width, pix.height, as_is.clone(), true));
+        }
         Pixels::Canvas(c) => {
             if let Some(h) = &c.borrow().held {
                 return Ok(copy(&h.pix));

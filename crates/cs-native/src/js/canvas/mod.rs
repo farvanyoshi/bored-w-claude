@@ -149,6 +149,11 @@ fn fits(w: u32, h: u32) -> bool {
 struct Bitmap {
     held: Held,
     tainted: bool,
+    /// Made with `premultiplyAlpha: "none"`.
+    plain: bool,
+    /// The pixels before alpha was multiplied in, if that loses anything
+    /// a plain one has to keep.
+    straight: Option<Vec<u8>>,
 }
 
 /// An image that repeats (`createPattern`).
