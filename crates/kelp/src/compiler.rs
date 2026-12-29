@@ -842,7 +842,7 @@ impl Resolver {
         for m in &c.members {
             self.function_at(&m.func, cs, Some(after));
         }
-        if let Some(si) = &c.static_init {
+        for si in &c.static_init {
             self.function_at(si, cs, Some(after));
         }
         self.strict_stack.pop();
@@ -2678,6 +2678,16 @@ impl<'a> Gen<'a> {
                         Pattern::Member(e) if !is_call_target(e) => Some((e, self.member_ref(e)?)),
                         _ => None,
                     };
+                    let with_ref = match &pp.target {
+                        Pattern::Ident(n, _) if !init => {
+                            let ws = self.with_scopes(n);
+                            (!ws.is_empty()).then(|| {
+                                let t = self.with_ref_temp(n, &ws);
+                                (n, ws, t)
+                            })
+                        }
+                        _ => None,
+                    };
                     match &pp.key {
                         PropName::Computed(_) => {
                             self.emit(Op::GetElem);
@@ -2695,12 +2705,23 @@ impl<'a> Gen<'a> {
                         }
                         self.patch(j);
                     }
-                    match member {
-                        Some((e, r)) => self.member_put(e, r)?,
-                        None => self.destructure(&pp.target, init)?,
+                    match (member, with_ref) {
+                        (Some((e, r)), _) => self.member_put(e, r)?,
+                        (_, Some((n, ws, t))) => self.with_store(n, &ws, Some(t)),
+                        _ => self.destructure(&pp.target, init)?,
                     }
                 }
                 if let Some(r) = rest {
+                    let with_ref = match &**r {
+                        Pattern::Ident(n, _) if !init => {
+                            let ws = self.with_scopes(n);
+                            (!ws.is_empty()).then(|| {
+                                let t = self.with_ref_temp(n, &ws);
+                                (n, ws, t)
+                            })
+                        }
+                        _ => None,
+                    };
                     let mut n = 0;
                     let mut ti = 0;
                     for pp in props {
@@ -2717,7 +2738,10 @@ impl<'a> Gen<'a> {
                         n += 1;
                     }
                     self.emit(Op::ObjectRest(n));
-                    self.destructure(r, init)?;
+                    match with_ref {
+                        Some((name, ws, t)) => self.with_store(name, &ws, Some(t)),
+                        None => self.destructure(r, init)?,
+                    }
                 } else {
                     self.emit(Op::Pop);
                 }
@@ -2764,6 +2788,16 @@ impl<'a> Gen<'a> {
             Pattern::Member(e) => Some((e, self.member_ref(e)?)),
             _ => None,
         };
+        let with_ref = match target {
+            Pattern::Ident(n, _) if !init => {
+                let ws = self.with_scopes(n);
+                (!ws.is_empty()).then(|| {
+                    let t = self.with_ref_temp(n, &ws);
+                    (n, ws, t)
+                })
+            }
+            _ => None,
+        };
         self.emit(if rest { Op::IterRest } else { Op::IterValue });
         if let Some(d) = default {
             let j = self.emit(Op::JumpIfNotUndefKeep(0));
@@ -2773,9 +2807,13 @@ impl<'a> Gen<'a> {
             }
             self.patch(j);
         }
-        match member {
-            Some((e, r)) => self.member_put(e, r),
-            None => self.destructure(target, init),
+        match (member, with_ref) {
+            (Some((e, r)), _) => self.member_put(e, r),
+            (_, Some((n, ws, t))) => {
+                self.with_store(n, &ws, Some(t));
+                Ok(())
+            }
+            _ => self.destructure(target, init),
         }
     }
 
@@ -4169,7 +4207,7 @@ impl<'a> Gen<'a> {
             self.emit(Op::Over);
             self.store_var(n, true);
         }
-        if let Some(si) = &c.static_init {
+        for si in &c.static_init {
             let idx = self.class_fn(cs, c, si, Some("<static>"))?;
             self.emit(Op::Closure(idx));
             self.emit(Op::RunStaticInit);

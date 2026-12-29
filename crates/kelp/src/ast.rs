@@ -389,7 +389,7 @@ pub struct Class {
     pub ctor: Rc<Function>,
     pub members: Vec<ClassMember>,
     /// Static fields and static blocks, in order (runs with this = class).
-    pub static_init: Option<Rc<Function>>,
+    pub static_init: Vec<Rc<Function>>,
     /// Private names declared by the class body.
     pub privates: Vec<Name>,
     /// Computed field keys, evaluated once at class definition time (in

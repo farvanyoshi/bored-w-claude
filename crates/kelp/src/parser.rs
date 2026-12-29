@@ -1493,7 +1493,8 @@ impl Parser {
         let mut ctor: Option<Function> = None;
         let mut members = Vec::new();
         let mut inst_fields = Vec::new();
-        let mut static_stmts = Vec::new();
+        let mut static_groups: Vec<Vec<Stmt>> = Vec::new();
+        let mut last_was_field = false;
         let mut privates: Vec<Name> = Vec::new();
         let mut field_keys: Vec<FieldKey> = Vec::new();
         while !self.eat("}")? {
@@ -1521,7 +1522,8 @@ impl Parser {
                         };
                         let b = self.block()?;
                         self.ctx = save_ctx;
-                        static_stmts.push(Stmt::Block(b));
+                        static_groups.push(vec![Stmt::Block(b)]);
+                        last_was_field = false;
                         continue;
                     }
                 }
@@ -1643,7 +1645,12 @@ impl Parser {
                 };
                 let st = Stmt::Field(key, value, mline);
                 if is_static {
-                    static_stmts.push(st);
+                    if last_was_field {
+                        static_groups.last_mut().unwrap().push(st);
+                    } else {
+                        static_groups.push(vec![st]);
+                        last_was_field = true;
+                    }
                 } else {
                     inst_fields.push(st);
                 }
@@ -1701,11 +1708,10 @@ impl Parser {
         {
             ctor.fields = Some(Rc::new(synth(inst_fields, FnKind::FieldInit)));
         }
-        let static_init = if static_stmts.is_empty() {
-            None
-        } else {
-            Some(Rc::new(synth(static_stmts, FnKind::FieldInit)))
-        };
+        let static_init = static_groups
+            .into_iter()
+            .map(|g| Rc::new(synth(g, FnKind::FieldInit)))
+            .collect();
         self.strict = save_strict;
         Ok(Rc::new(Class {
             name,

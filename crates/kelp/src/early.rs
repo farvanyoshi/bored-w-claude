@@ -685,11 +685,14 @@ impl Checker {
             self.function(&m.func)?;
         }
         self.function(&c.ctor)?;
-        for (init, is_static) in [
-            (c.ctor.fields.as_ref(), false),
-            (c.static_init.as_ref(), true),
-        ] {
-            let Some(f) = init else { continue };
+        for (f, is_static) in c
+            .ctor
+            .fields
+            .as_deref()
+            .into_iter()
+            .map(|f| (f, false))
+            .chain(c.static_init.iter().map(|f| (&**f, true)))
+        {
             for s in &f.body {
                 let Stmt::Field(key, _, line) = s else {
                     continue;
@@ -707,10 +710,10 @@ impl Checker {
                 }
             }
         }
-        match &c.static_init {
-            Some(f) => self.function(f),
-            None => Ok(()),
+        for f in &c.static_init {
+            self.function(f)?;
         }
+        Ok(())
     }
 
     /// A private name may be declared once; a getter and a setter of the
@@ -747,11 +750,14 @@ impl Checker {
                 }
             }
         }
-        for (init, is_static) in [
-            (c.ctor.fields.as_ref(), false),
-            (c.static_init.as_ref(), true),
-        ] {
-            let Some(f) = init else { continue };
+        for (f, is_static) in c
+            .ctor
+            .fields
+            .as_deref()
+            .into_iter()
+            .map(|f| (f, false))
+            .chain(c.static_init.iter().map(|f| (&**f, true)))
+        {
             for s in &f.body {
                 if let Stmt::Field(PropName::Private(n), _, line) = s {
                     if !add(n, false, false, is_static) {

@@ -351,3 +351,27 @@ test("#x in respects relational precedence and no_in", () => {
     eq(ok, true, bad);
   }
 });
+
+test("class static blocks have isolated var scopes", () => {
+  let seen;
+  class C {
+    static a = 1;
+    static { var x = 10; }
+    static b = (() => { seen = typeof x; return 2; })();
+    static { let x = 20; if (x !== 20) throw new Error("static block let"); }
+  }
+  eq(C.a, 1);
+  eq(C.b, 2);
+  eq(seen, "undefined");
+});
+
+test("class static block still rejects duplicate let/var declarations", () => {
+  for (const bad of [
+    "class C { static { let x = 1; var x = 2; } }",
+    "class C { static { let x = 1; let x = 2; } }",
+  ]) {
+    let ok = false;
+    try { eval(bad); } catch (e) { ok = e instanceof SyntaxError; }
+    eq(ok, true, bad);
+  }
+});
