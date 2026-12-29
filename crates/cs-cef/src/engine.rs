@@ -185,20 +185,18 @@ impl CefEngine {
             ..Default::default()
         };
         let url = if url.is_empty() { "about:blank" } else { url };
-        // without a display the first page waits (see `cdp::Call::Ready`)
-        let now = if self.env.headless {
+        // The first page waits, behind an empty one, until the scripts that
+        // run before a page's own are in place (see `cdp::Call::Ready`).
+        {
             let mut sh = shared.borrow_mut();
             sh.stage = Stage::Blank;
             sh.pending_url = Some(url.to_string());
-            "about:blank"
-        } else {
-            url
-        };
+        }
         let context = if private { self.private.as_mut() } else { None };
         let ok = cef::browser_host_create_browser(
             Some(&window_info),
             Some(&mut client),
-            Some(&CefString::from(now)),
+            Some(&CefString::from("about:blank")),
             Some(&settings),
             None,
             context,
