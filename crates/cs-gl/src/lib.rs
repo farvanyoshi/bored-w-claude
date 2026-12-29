@@ -1,6 +1,7 @@
 //! WebGL in software. See the crate README for the design and what is
 //! still missing.
 
+mod check;
 pub mod exec;
 pub mod gl;
 pub mod glsl;

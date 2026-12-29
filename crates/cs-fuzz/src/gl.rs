@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use cs_gl::gl::{Arg, Budget, Gl, Object, Ret, METHODS};
+use cs_gl::gl::{Arg, Budget, Gl, Object, Ret, Wants, METHODS};
 
 use crate::mutate::mutate;
 use crate::rng::Rng;
@@ -189,7 +189,13 @@ impl Page {
             used: used.clone(),
             max: ROOM,
         };
-        let gl = Gl::new(version, 40, 24, true, false, budget).expect("there is room");
+        let wants = Wants {
+            alpha: true,
+            depth: true,
+            stencil: true,
+            preserve: false,
+        };
+        let gl = Gl::new(version, 40, 24, wants, budget).expect("there is room");
         Page { gl, used }
     }
 

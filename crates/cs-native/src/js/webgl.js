@@ -171,7 +171,7 @@ function installWebGL(N, G, D) {
     WEBGL_depth_texture: () => ({ UNSIGNED_INT_24_8_WEBGL: 0x84fa }),
     WEBGL_draw_buffers(gl) {
       const o = { MAX_COLOR_ATTACHMENTS_WEBGL: 0x8cdf, MAX_DRAW_BUFFERS_WEBGL: 0x8824, ...as(gl, "WEBGL", ["drawBuffers"]) };
-      for (let i = 0; i < 4; i++) [o["COLOR_ATTACHMENT" + i + "_WEBGL"], o["DRAW_BUFFER" + i + "_WEBGL"]] = [0x8ce0 + i, 0x8825 + i];
+      for (let i = 0; i < 16; i++) [o["COLOR_ATTACHMENT" + i + "_WEBGL"], o["DRAW_BUFFER" + i + "_WEBGL"]] = [0x8ce0 + i, 0x8825 + i];
       return o;
     },
   };
@@ -227,7 +227,7 @@ function installWebGL(N, G, D) {
         stencil: flag("stencil", false), xrCompatible: false,
       };
       const C = version === 2 ? WebGL2RenderingContext : WebGLRenderingContext;
-      const gl = N.glContext(C.prototype, canvas, version, attributes.alpha, attributes.preserveDrawingBuffer, attributes.premultipliedAlpha, protos, lost);
+      const gl = N.glContext(C.prototype, canvas, version, attributes.alpha, attributes.preserveDrawingBuffer, attributes.premultipliedAlpha, protos, lost, attributes.depth, attributes.stencil);
       if (gl) hidden(gl, I, { canvas, attributes, known: version === 2 ? newer : older, extensions: {} });
       return gl;
     },

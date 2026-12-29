@@ -270,6 +270,10 @@ impl Canvas {
     /// Setting the width or height, even to the same value: everything
     /// starts over.
     fn resize(&mut self, w: u32, h: u32) {
+        // (only a 2D picture starts over at the same size)
+        if self.gl.is_some() && (self.width, self.height) == (w, h) {
+            return;
+        }
         match &mut self.held {
             Some(held) if (held.pix.width, held.pix.height) == (w, h) => {
                 held.pix.data.fill(0);

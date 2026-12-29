@@ -157,6 +157,8 @@ pub(super) struct Comp {
     uniform_slots: u32,
     pub used: HashSet<u32>,
     writes_depth: bool,
+    /// Pictures it can draw on.
+    buffers: u32,
 }
 
 /// Compile a shader. `extensions` are the macros to define.
@@ -186,6 +188,10 @@ pub fn compile(stage: Stage, src: &str, extensions: &[&str]) -> Res<Shader> {
         uniform_slots: 0,
         used: HashSet::new(),
         writes_depth: false,
+        buffers: match src.version {
+            100 if !extensions.contains(&"GL_EXT_draw_buffers") => 1,
+            _ => 4,
+        },
     };
     c.shader(&items).map_err(|mut e| {
         if e.line == 0 {
@@ -233,7 +239,7 @@ impl Comp {
             self.blank(name, ty.clone(), true)?;
         }
         if !vertex && self.version == 100 {
-            let ty = Ty::Array(Rc::new(Ty::vec(Base::Float, 4)), 4);
+            let ty = Ty::Array(Rc::new(Ty::vec(Base::Float, 4)), self.buffers);
             self.blank("gl_FragData", ty, true)?;
         }
         for (name, v) in [
@@ -246,7 +252,7 @@ impl Comp {
             ("gl_MaxVertexTextureImageUnits", 16),
             ("gl_MaxCombinedTextureImageUnits", 32),
             ("gl_MaxTextureImageUnits", 16),
-            ("gl_MaxDrawBuffers", 4),
+            ("gl_MaxDrawBuffers", self.buffers),
         ] {
             let v = self.ir.constant(v);
             let at = self.slots(&[v])?;
@@ -303,7 +309,7 @@ impl Comp {
                 // whichever was written; `gl_FragColor` goes everywhere
                 let zero = self.ir.constant(0);
                 let uses_data = data.iter().any(|v| *v != zero);
-                for i in 0..4 {
+                for i in 0..self.buffers as usize {
                     let values = match uses_data {
                         true => data[i * 4..][..4].to_vec(),
                         false => color.clone(),

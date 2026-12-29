@@ -83,6 +83,7 @@ fn source_of(vm: &mut Vm, v: &Value, what: &str) -> Result<Option<Source>, Value
             webgl::pull(&mut c);
             (c.width, c.height, c.tainted)
         };
+        let c = webgl::kept(&c).unwrap_or(c);
         Source {
             pixels: Pixels::Canvas(c),
             width: w as f64,
@@ -389,7 +390,7 @@ fn copy_of(vm: &mut Vm, src: Source, s: [f64; 4], size: (u32, u32), flip: bool) 
 }
 
 /// `bitmapOf(proto, source, kind, width, height, rect | null, dw, dh, flip,
-/// plain)/// -> ImageBitmap | null`. `kind` 0: an image, canvas or bitmap; 1: RGBA
+/// plain) -> ImageBitmap | null`. `kind` 0: an image, canvas or bitmap; 1: RGBA
 /// bytes, `width` by `height`; 2: the bytes of an image file. `dw` and `dh`
 /// are 0 when not given. `null`: the source has nothing to draw.
 pub(super) fn n_bitmap(vm: &mut Vm, c: &Call) -> JsResult {
@@ -455,7 +456,19 @@ pub(super) fn n_bitmap(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let size = (w.round() as u32, h.round() as u32);
     let tainted = src.tainted;
-    let straight = match &src.pixels {
+    // (what a bitmap has is as good as an image)
+    let own = match &src.pixels {
+        Pixels::Bitmap(b) => b.straight.as_ref().map(|s| Raster {
+            width: b.held.pix.width,
+            height: b.held.pix.height,
+            rgba: s.clone(),
+            svg: None,
+            id: Default::default(),
+        }),
+        _ => None,
+    };
+    let own = own.map(|r| Pixels::Raster(Arc::new(r)));
+    let straight = match own.as_ref().unwrap_or(&src.pixels) {
         Pixels::Raster(r)
             if plain
                 && r.svg.is_none()
@@ -501,6 +514,9 @@ pub(super) fn n_bitmap_take(vm: &mut Vm, c: &Call) -> JsResult {
     let taken = {
         let mut cv = cv.borrow_mut();
         cv.dirty = true;
+        if let Some(part) = &cv.gl {
+            part.gl.borrow_mut().handed();
+        }
         let tainted = cv.tainted;
         cv.held.take().map(|held| Bitmap {
             held,
@@ -734,6 +750,7 @@ pub(super) fn n_png(vm: &mut Vm, c: &Call) -> JsResult {
     let (w, h, held) = match canvas_arg(vm, &c.arg(0)) {
         Some(cv) => {
             check_clean(vm, &cv, &what)?;
+            let cv = webgl::kept(&cv).unwrap_or(cv);
             let cv = cv.borrow();
             (
                 cv.width,

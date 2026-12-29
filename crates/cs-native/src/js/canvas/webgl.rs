@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use cs_gl::gl::{is_new, Arg, Budget, Gl, Ret, KINDS, METHODS};
+use cs_gl::gl::{is_new, Arg, Budget, Gl, Object, Ret, Wants, KINDS, METHODS};
 use kelp::binary::TaKind;
 use kelp::{Call, JsResult, NativeFn, PropKey};
 
@@ -32,8 +32,7 @@ struct GlCtx {
     gl: GlRc,
     canvas: CanvasRc,
     version: u32,
-    alpha: bool,
-    preserve: bool,
+    wants: Wants,
     /// Prototypes, in the order of [`KINDS`].
     protos: Vec<ObjRef>,
     /// Called when a drawing takes too long.
@@ -41,7 +40,7 @@ struct GlCtx {
 }
 
 /// `WebGLBuffer` and so on.
-struct GlObject(cs_gl::gl::Object);
+struct GlObject(Object);
 
 impl Drop for GlObject {
     fn drop(&mut self) {
@@ -92,6 +91,19 @@ pub(super) fn pull(c: &mut Canvas) {
     }
 }
 
+/// A blank canvas instead of `c`, if its picture was shown and wasn't to
+/// be kept. (On the screen it stays.)
+pub(super) fn kept(c: &CanvasRc) -> Option<CanvasRc> {
+    let c = c.borrow();
+    if !c.gl.as_ref()?.gl.borrow().is_gone() {
+        return None;
+    }
+    let mut blank = Canvas::new(None, c.width, c.height, c.used.clone());
+    blank.alpha = c.alpha;
+    blank.allocate();
+    Some(Rc::new(RefCell::new(blank)))
+}
+
 fn budget(used: &Rc<Cell<usize>>) -> Budget {
     Budget {
         used: used.clone(),
@@ -100,11 +112,17 @@ fn budget(used: &Rc<Cell<usize>>) -> Budget {
 }
 
 /// `glContext(proto, canvas, version, alpha, preserve, premultiplied,
-/// prototypes, lost) -> context | null`.
+/// prototypes, lost, depth, stencil) -> context | null`.
 pub(super) fn n_context(vm: &mut Vm, c: &Call) -> JsResult {
     let version = arg_num(vm, c, 2)? as u32;
     let flag = |i| kelp::vm::truthy(&c.arg(i));
-    let (alpha, preserve, premultiplied) = (flag(3), flag(4), flag(5));
+    let premultiplied = flag(5);
+    let wants = Wants {
+        alpha: flag(3),
+        depth: flag(8),
+        stencil: flag(9),
+        preserve: flag(4),
+    };
     let protos: Vec<ObjRef> = vm
         .array_items(&c.arg(6))
         .iter()
@@ -131,7 +149,7 @@ pub(super) fn n_context(vm: &mut Vm, c: &Call) -> JsResult {
         let c = cv.borrow();
         (c.width, c.height, c.used.clone())
     };
-    let make = || Gl::new(version, w, h, alpha, preserve, budget(&used));
+    let make = || Gl::new(version, w, h, wants, budget(&used));
     let gl = match make() {
         Some(gl) => gl,
         None => {
@@ -149,15 +167,14 @@ pub(super) fn n_context(vm: &mut Vm, c: &Call) -> JsResult {
             gl: gl.clone(),
             premultiplied,
         });
-        c.alpha = alpha;
+        c.alpha = wants.alpha;
     }
     touched(vm, &cv);
     let ctx = GlCtx {
         gl,
         canvas: cv,
         version,
-        alpha,
-        preserve,
+        wants,
         protos,
         lost,
     };
@@ -189,7 +206,7 @@ pub(super) fn n_state(vm: &mut Vm, c: &Call) -> JsResult {
             };
             gl.resize(0, 0);
             let b = budget(&used);
-            match Gl::new(ctx.version, w, h, ctx.alpha, ctx.preserve, b) {
+            match Gl::new(ctx.version, w, h, ctx.wants, b) {
                 Some(new) => {
                     *gl = new;
                     Value::Bool(true)
@@ -253,9 +270,17 @@ fn method(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let (gl, canvas) = (ctx.gl.clone(), ctx.canvas.clone());
     let name = METHODS[which];
+    if c.args.len() < least(name) {
+        let msg = format!("Failed to execute '{name}': too few arguments");
+        return vm.type_error(&msg);
+    }
     let mut args = Vec::with_capacity(c.args.len());
     for (i, v) in c.args.iter().enumerate() {
         args.push(argument(vm, name, i, v)?);
+    }
+    if !suits(name, &args) {
+        let msg = format!("Failed to execute '{name}': an argument has another type");
+        return vm.type_error(&msg);
     }
     let was = {
         let mut gl = gl.borrow_mut();
@@ -324,11 +349,118 @@ fn weight(a: &Arg) -> usize {
     }
 }
 
+/// How many arguments a method needs, of those whose number says what is
+/// meant.
+fn least(name: &str) -> usize {
+    match name {
+        "texImage2D" | "copyBufferSubData" => 5 + (name == "texImage2D") as usize,
+        "texSubImage2D" | "readPixels" | "compressedTexImage2D" => 7,
+        "compressedTexSubImage2D" | "copyTexImage2D" | "copyTexSubImage2D" => 8,
+        "texImage3D" | "blitFramebuffer" => 10,
+        "texSubImage3D" => 11,
+        _ => 0,
+    }
+}
+
+/// Are the objects among the arguments those the method is for?
+fn suits(name: &str, args: &[Arg]) -> bool {
+    let is = |i: usize, kind: usize| match args.get(i) {
+        Some(Arg::Object(o)) => o.kind() == kind,
+        _ => false,
+    };
+    let maybe =
+        |i: usize, kind: usize| matches!(args.get(i), None | Some(Arg::Null)) || is(i, kind);
+    match name {
+        "attachShader" | "detachShader" => is(0, 3) && is(1, 2),
+        "getUniform" => is(0, 3) && is(1, 11),
+        "compileShader" | "shaderSource" | "getShaderParameter" | "getShaderInfoLog"
+        | "getShaderSource" => is(0, 2),
+        "linkProgram"
+        | "validateProgram"
+        | "bindAttribLocation"
+        | "getProgramParameter"
+        | "getProgramInfoLog"
+        | "getAttachedShaders"
+        | "getActiveAttrib"
+        | "getActiveUniform"
+        | "getAttribLocation"
+        | "getUniformLocation"
+        | "getUniformBlockIndex"
+        | "uniformBlockBinding"
+        | "getFragDataLocation"
+        | "transformFeedbackVaryings"
+        | "getTransformFeedbackVarying"
+        | "getActiveUniforms"
+        | "getUniformIndices"
+        | "getActiveUniformBlockName"
+        | "getActiveUniformBlockParameter" => is(0, 3),
+        "useProgram" | "deleteProgram" => maybe(0, 3),
+        "deleteBuffer" => maybe(0, 0),
+        "deleteTexture" => maybe(0, 1),
+        "deleteShader" => maybe(0, 2),
+        "deleteFramebuffer" => maybe(0, 4),
+        "deleteRenderbuffer" => maybe(0, 5),
+        "deleteVertexArray" | "bindVertexArray" => maybe(0, 6),
+        "deleteSampler" => maybe(0, 7),
+        "deleteQuery" => maybe(0, 8),
+        "deleteSync" => maybe(0, 9),
+        "deleteTransformFeedback" => maybe(0, 10),
+        "bindBuffer" => maybe(1, 0),
+        "bindTexture" => maybe(1, 1),
+        "bindFramebuffer" => maybe(1, 4),
+        "bindRenderbuffer" => maybe(1, 5),
+        "bindSampler" => maybe(1, 7),
+        "bindTransformFeedback" => maybe(1, 10),
+        "beginQuery" => is(1, 8),
+        "getQueryParameter" => is(0, 8),
+        "clientWaitSync" | "waitSync" | "getSyncParameter" => is(0, 9),
+        "samplerParameteri" | "samplerParameterf" | "getSamplerParameter" => is(0, 7),
+        "bindBufferBase" | "bindBufferRange" => maybe(2, 0),
+        "framebufferTexture2D" => maybe(3, 1),
+        "framebufferRenderbuffer" => maybe(3, 5),
+        "framebufferTextureLayer" => maybe(2, 1),
+        // (the short ways to give a picture need one)
+        "texImage2D" if args.len() < 9 => matches!(args.get(5), Some(Arg::Image(..))),
+        "texSubImage2D" if args.len() < 9 => matches!(args.get(6), Some(Arg::Image(..))),
+        "texImage2D" | "texSubImage2D" => !matches!(args.get(8), Some(Arg::Str(_) | Arg::Nums(_))),
+        "bufferSubData" => !matches!(
+            args.get(2),
+            Some(Arg::Num(_) | Arg::Str(_) | Arg::Nums(_) | Arg::Null)
+        ),
+        "drawBuffers" => matches!(args.first(), Some(Arg::Nums(_))),
+        _ if name.starts_with("uniform") => {
+            let list = match name.ends_with('v') {
+                true if name.starts_with("uniformMatrix") => args.get(2),
+                true => args.get(1),
+                false => Some(&Arg::Nums(Vec::new())),
+            };
+            maybe(0, 11) && matches!(list, Some(Arg::Nums(_) | Arg::Bytes(..)))
+        }
+        _ => true,
+    }
+}
+
 /// What a script passed, as cs-gl takes it.
 fn argument(vm: &mut Vm, name: &str, i: usize, v: &Value) -> Result<Arg, Value> {
     let o = match v {
         Value::Num(n) => return Ok(Arg::Num(*n)),
+        Value::Undefined | Value::Null
+            if matches!(
+                name,
+                "getAttribLocation"
+                    | "getUniformLocation"
+                    | "bindAttribLocation"
+                    | "shaderSource"
+                    | "getFragDataLocation"
+            ) && i + 1 == if name == "bindAttribLocation" { 3 } else { 2 } =>
+        {
+            return Ok(Arg::Str(vm.to_string(v)?.to_rust()))
+        }
         Value::Undefined | Value::Null => return Ok(Arg::Null),
+        Value::Str(_) if name == "bufferData" && i == 1 => {
+            let n = vm.to_number(v)?;
+            return Ok(Arg::Num(if n.is_finite() { n.trunc() } else { 0.0 }));
+        }
         Value::Bool(b) => return Ok(Arg::Num(*b as u32 as f64)),
         Value::Str(s) => return Ok(Arg::Str(s.to_rust())),
         Value::Obj(o) => *o,
@@ -345,8 +477,25 @@ fn argument(vm: &mut Vm, name: &str, i: usize, v: &Value) -> Result<Arg, Value> 
     };
     if elem > 0 {
         // (where pixels go isn't read)
-        if name == "readPixels" {
-            return Ok(Arg::Null);
+        if matches!(name, "readPixels" | "getBufferSubData") {
+            let len = match vm.ta_info(o) {
+                Some(t) => vm.ta_len(&t).unwrap_or(0) * elem,
+                None => vm.buffer_source_bytes(v).map_or(0, |b| b.len()),
+            };
+            let of = match &vm.heap.get(o).kind {
+                Kind::TypedArray(t) => match t.kind {
+                    TaKind::Int8 => 0x1400,
+                    TaKind::Uint8 | TaKind::Uint8Clamped => 0x1401,
+                    TaKind::Int16 => 0x1402,
+                    TaKind::Uint16 => 0x1403,
+                    TaKind::Int32 => 0x1404,
+                    TaKind::Uint32 => 0x1405,
+                    TaKind::Float32 => 0x1406,
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            return Ok(Arg::Room(len, elem, of));
         }
         if name.starts_with("uniform") && vm.ta_info(o).is_some_and(|t| t.kind == TaKind::Float64) {
             return numbers(vm, v);
@@ -359,7 +508,7 @@ fn argument(vm: &mut Vm, name: &str, i: usize, v: &Value) -> Result<Arg, Value> 
     if name.starts_with("tex") && i > 4 {
         return picture_of(vm, v, name);
     }
-    if matches!(&vm.heap.get(o).kind, Kind::Array(_)) {
+    if name != "bufferData" && matches!(&vm.heap.get(o).kind, Kind::Array(_)) {
         let names = matches!(name, "getUniformIndices" | "transformFeedbackVaryings");
         if names {
             let mut out = Vec::new();
@@ -371,7 +520,13 @@ fn argument(vm: &mut Vm, name: &str, i: usize, v: &Value) -> Result<Arg, Value> 
         return numbers(vm, v);
     }
     match name {
-        "shaderSource" => Ok(Arg::Str(vm.to_string(v)?.to_rust())),
+        "shaderSource" | "getAttribLocation" | "getUniformLocation" | "bindAttribLocation" => {
+            Ok(Arg::Str(vm.to_string(v)?.to_rust()))
+        }
+        "bufferData" if i == 1 => {
+            let n = vm.to_number(v)?;
+            Ok(Arg::Num(if n.is_finite() { n.trunc() } else { 0.0 }))
+        }
         _ => Ok(Arg::Null),
     }
 }
@@ -395,7 +550,7 @@ fn numbers(vm: &mut Vm, v: &Value) -> Result<Arg, Value> {
 }
 
 /// The wrapper of an object: the one it has, or a new one.
-fn wrap(vm: &mut Vm, this: &Value, o: cs_gl::gl::Object) -> Value {
+fn wrap(vm: &mut Vm, this: &Value, o: Object) -> Value {
     if let Some(i) = o.tag().get() {
         return Value::Obj(ObjRef(i));
     }
@@ -460,15 +615,14 @@ fn give(vm: &mut Vm, c: &Call, r: Ret) -> JsResult {
             let proto = vm.ta_proto(kind);
             Value::Obj(vm.new_typed_array(kind, proto, buf, 0, Some(n)))
         }
-        Ret::Into(i, at, bytes) => {
+        Ret::Into(i, at, bytes, row, stride) => {
             let Some(o) = c.arg(i).as_obj() else {
                 return Ok(Value::Undefined);
             };
             let place = match &vm.heap.get(o).kind {
                 Kind::TypedArray(t) => vm.ta_len(t).map(|n| {
-                    let size = t.kind.size();
-                    let from = t.byte_offset + at.min(n) * size;
-                    (t.buffer, from, t.byte_offset + n * size)
+                    let n = n * t.kind.size();
+                    (t.buffer, t.byte_offset + at.min(n), t.byte_offset + n)
                 }),
                 Kind::DataView(d) => vm
                     .dv_len(d)
@@ -478,8 +632,11 @@ fn give(vm: &mut Vm, c: &Call, r: Ret) -> JsResult {
             };
             if let Some((b, from, end)) = place {
                 if let Some(to) = vm.buf_mut(b).data.get_mut(from..end) {
-                    let n = to.len().min(bytes.len());
-                    to[..n].copy_from_slice(&bytes[..n]);
+                    for (i, r) in bytes.chunks_exact(row.max(1)).enumerate() {
+                        if let Some(to) = to.get_mut(i * stride..i * stride + row) {
+                            to.copy_from_slice(r);
+                        }
+                    }
                 }
             }
             Value::Undefined

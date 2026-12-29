@@ -260,7 +260,8 @@ pub fn draw(
         }
         if c.prims.len() >= CHUNK || p.is_none() {
             if !c.prims.is_empty() {
-                let v = vertices(d, &c.keys, &mut regs, &env)?;
+                let nv = d.program.varyings.len();
+                let v = vertices(d, &c.keys, &mut regs, &env, 5, nv)?;
                 let set = setup(d, &c.prims, v);
                 passed += fill(d, t, &set, &mut pool)?;
                 c.keys.clear();
@@ -273,9 +274,53 @@ pub fn draw(
     }
 }
 
-fn vertices(d: &Drawing, keys: &[(u32, u32)], r: &mut Regs, env: &Env) -> Option<Verts> {
+/// Run the vertices of the primitives `next` gives, each for itself, and
+/// give what is captured to `out`. `None` when the time ran out.
+pub fn capture(
+    d: &Drawing,
+    next: &mut dyn FnMut() -> Option<([u32; 3], u32)>,
+    out: &mut dyn FnMut(&[f32]),
+) -> Option<()> {
+    let mut regs = Regs::default();
+    regs.fit(d.program.vs.regs);
+    let env = Env {
+        uniforms: d.uniforms[0],
+        textures: d.views[0],
+        stop: d.stop,
+    };
+    run(&d.program.vs.before, &d.program.vs.tex, &mut regs, &env);
+    let from = 5 + d.program.varyings.len();
+    let n: usize = d.program.taken.iter().map(|t| t.size).sum();
+    let corners = match d.shape {
+        Shape::Points => 1,
+        Shape::Lines => 2,
+        Shape::Triangles => 3,
+    };
+    let mut keys = Vec::new();
+    loop {
+        let p = next();
+        if let Some((v, inst)) = p {
+            keys.extend(v[..corners].iter().map(|v| (*v, inst)));
+        }
+        if keys.len() >= CHUNK || p.is_none() {
+            let v = vertices(d, &keys, &mut regs, &env, from, n)?;
+            v.vary.chunks_exact(n.max(1)).for_each(&mut *out);
+            keys.clear();
+        }
+        p?;
+    }
+}
+
+/// `nv` of the outputs from `from` on are kept beside the place and size.
+fn vertices(
+    d: &Drawing,
+    keys: &[(u32, u32)],
+    r: &mut Regs,
+    env: &Env,
+    from: usize,
+    nv: usize,
+) -> Option<Verts> {
     let p = d.program;
-    let nv = p.varyings.len();
     let mut v = Verts::default();
     for keys in keys.chunks(N) {
         for a in &p.attribs {
@@ -302,7 +347,7 @@ fn vertices(d: &Drawing, keys: &[(u32, u32)], r: &mut Regs, env: &Env) -> Option
         for i in 0..keys.len() {
             v.pos.push([0, 1, 2, 3].map(|k| r.get(p.outs[k])[i]));
             v.size.push(r.get(p.outs[4])[i]);
-            v.vary.extend((0..nv).map(|k| r.get(p.outs[5 + k])[i]));
+            v.vary.extend((0..nv).map(|k| r.get(p.outs[from + k])[i]));
         }
     }
     Some(v)
@@ -403,7 +448,8 @@ fn setup(d: &Drawing, prims: &[[u32; 3]], mut v: Verts) -> Set {
             Shape::Points => {
                 let i = p[0] as usize;
                 let [x, y, z, w] = v.pos[i];
-                if !(w > 0.0 && x.abs() <= w && y.abs() <= w && z.abs() <= w) {
+                // (what is left of a wide one shows, though its middle doesn't)
+                if !(w > 0.0 && z.abs() <= w && x.abs() < 1e6 * w && y.abs() < 1e6 * w) {
                     continue;
                 }
                 let c = corner(&v, i);
@@ -979,6 +1025,11 @@ impl Batch<'_> {
             None => [if k == 3 { 1.0 } else { 0.0 }; N],
         });
         let all = mask == [true; 4];
+        // (where numbers end at 1, so does the constant colour)
+        let low = f.blend.map(|b| Blend {
+            color: b.color.map(|v| v.clamp(0.0, 1.0)),
+            ..b
+        });
         for (q, (_, x, y)) in self.quads.iter().enumerate() {
             for l in 0..4 {
                 let i = q * 4 + l;
@@ -991,7 +1042,7 @@ impl Batch<'_> {
                     Pixels::U8(p) => {
                         let old = p[at];
                         let mut c = s.map(|v| v.clamp(0.0, 1.0));
-                        if let Some(b) = &f.blend {
+                        if let Some(b) = &low {
                             let mut d = old.map(|v| v as f32 * (1.0 / 255.0));
                             if *srgb {
                                 let t = light();
