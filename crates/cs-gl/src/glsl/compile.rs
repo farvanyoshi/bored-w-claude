@@ -1006,6 +1006,18 @@ impl Comp {
                 },
                 None,
             )?;
+            // the next case knows them, even if this one never got there
+            for s in body {
+                let St::Vars(constant, vars) = &s.st else {
+                    continue;
+                };
+                for v in vars {
+                    if let Some(at) = self.early.get(&(v as *const Var)).copied() {
+                        let ty = self.ty(&v.ty, None)?;
+                        self.name(v.name.clone(), Symbol::Var(ty, at, !constant));
+                    }
+                }
+            }
         }
         self.loops.pop();
         self.revive();
