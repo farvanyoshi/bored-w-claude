@@ -888,7 +888,7 @@ impl Vm {
                 if !Self::finds_by_list(obj) {
                     return self.get(o, &Self::const_key(code, c));
                 }
-                let site = &code.sites[c as usize];
+                let site = &code.ic().sites[c as usize];
                 let at = match obj.props.seen(site.get()) {
                     Some(at) => at,
                     None => {
@@ -917,14 +917,14 @@ impl Vm {
             _ => return self.get(o, &Self::const_key(code, c)),
         };
         // the borrow ends here: a getter may run this read again
-        let found = Self::follow(&self.heap, up, &code.paths[c as usize].borrow());
+        let found = Self::follow(&self.heap, up, &code.ic().paths[c as usize].borrow());
         if let Some((r, i)) = found {
             return self.read_slot(r, i, o);
         }
         let k = Self::const_key(code, c);
         if Self::is_listed_name(&k) {
             if let Some(path) = self.path_to(up, &k) {
-                *code.paths[c as usize].borrow_mut() = path;
+                *code.ic().paths[c as usize].borrow_mut() = path;
             }
         }
         match (o, up) {
@@ -944,13 +944,14 @@ impl Vm {
         code: &Code,
         c: u32,
     ) -> Option<&'a Value> {
+        let ic = code.ic();
         let up = match o {
             Value::Obj(r) => {
                 let obj = heap.get(*r);
                 if !Self::finds_by_list(obj) {
                     return None;
                 }
-                match obj.props.seen(code.sites[c as usize].get())? {
+                match obj.props.seen(ic.sites[c as usize].get())? {
                     Some(i) => return obj.props.at(i).slot.data(),
                     None => obj.proto,
                 }
@@ -958,7 +959,7 @@ impl Vm {
             Value::Str(_) => Some(string_proto),
             _ => return None,
         };
-        let (r, i) = Self::follow(heap, up, &code.paths[c as usize].borrow())?;
+        let (r, i) = Self::follow(heap, up, &ic.paths[c as usize].borrow())?;
         heap.get(r).props.at(i).slot.data()
     }
 
@@ -1058,7 +1059,7 @@ impl Vm {
         if !matches!(obj.kind, Kind::Ordinary) || obj.lazy {
             return false;
         }
-        let site = &code.sites[c as usize];
+        let site = &code.ic().sites[c as usize];
         let at = match obj.props.seen(site.get()) {
             Some(at) => at,
             None => {
@@ -1123,7 +1124,7 @@ impl Vm {
     /// by the step an object with the same keys took here.
     #[inline]
     fn add_at(&mut self, o: ObjRef, code: &Code, c: u32, v: &Value, own: bool) -> bool {
-        let step = code.steps[c as usize].borrow();
+        let step = code.ic().steps[c as usize].borrow();
         let Some(step) = &*step else { return false };
         if !self.is_plain(o) || !self.heap.get(o).extensible {
             return false;
@@ -1142,7 +1143,7 @@ impl Vm {
         self.put(o, k, v.clone(), code.strict)?;
         if let Some((r, from, protos)) = before {
             if let Some(step) = self.heap.get(r).props.step_from(from, protos) {
-                *code.steps[c as usize].borrow_mut() = Some(Box::new(step));
+                *code.ic().steps[c as usize].borrow_mut() = Some(Box::new(step));
             }
         }
         Ok(())
@@ -2562,7 +2563,7 @@ impl Vm {
                             self.define_own(o, Self::const_key(&code, c), Prop::data(v, WEC));
                             let props = &self.heap.get(o).props;
                             if let Some(step) = props.step_from(from, Protos::default()) {
-                                *code.steps[c as usize].borrow_mut() = Some(Box::new(step));
+                                *code.ic().steps[c as usize].borrow_mut() = Some(Box::new(step));
                             }
                         }
                     }
@@ -4126,7 +4127,7 @@ impl Vm {
     /// The cached slot for global `c` of `code`: (is lexical, index).
     #[inline]
     fn ic_lookup(&self, code: &Code, c: u32) -> Option<(bool, usize)> {
-        let e = code.gcache[c as usize].get();
+        let e = code.ic().gcache[c as usize].get();
         if (e >> 48) as u16 != self.vm_id || ((e >> 32) & 0xffff) as u16 != self.global_epoch {
             return None;
         }
@@ -4198,7 +4199,7 @@ impl Vm {
                 _ => return,
             }
         };
-        code.gcache[c as usize].set(e);
+        code.ic().gcache[c as usize].set(e);
     }
 
     pub fn get_global(&mut self, name: &JsStr, throw: bool) -> JsResult {

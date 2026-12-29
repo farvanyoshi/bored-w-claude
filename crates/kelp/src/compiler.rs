@@ -4254,7 +4254,6 @@ impl<'a> Gen<'a> {
             ),
             None => (FnKind::Normal, false, false, None),
         };
-        let nconsts = self.consts.len();
         let mut lines = self.lines;
         Ok(Rc::new(Code {
             name,
@@ -4274,10 +4273,7 @@ impl<'a> Gen<'a> {
             is_script,
             source,
             file: self.file,
-            gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
-            sites: vec![Default::default(); nconsts],
-            paths: (0..nconsts).map(|_| Default::default()).collect(),
-            steps: (0..nconsts).map(|_| Default::default()).collect(),
+            caches: std::cell::OnceCell::new(),
             module: self.r.module,
             evals: self.evals,
             is_eval: self.is_eval,
