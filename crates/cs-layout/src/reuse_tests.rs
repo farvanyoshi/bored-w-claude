@@ -24,6 +24,7 @@ const CSS: &str = "
 .min{width:min-content} .max{max-width:max-content} .fit{width:fit-content;min-width:min-content} .str{width:stretch}
 .in{display:list-item;list-style:inside} .num{display:list-item;list-style:inside decimal} .full{height:100%}
 .mid{text-align:-webkit-center} .end{text-align:-webkit-right}
+.wrev{flex-wrap:wrap-reverse} .ctr{max-height:25px;align-content:center;place-items:center;justify-content:flex-end}
 .q::before{content:'<<'} .qb::after{content:'end';display:block} .qa::before{content:'';position:absolute;top:0}
 ";
 
@@ -32,6 +33,8 @@ const CLASSES: &[&str] = &[
     "flex col",
     "iflex",
     "flex wrap",
+    "flex wrev",
+    "ctr",
     "grid",
     "sub",
     "ib",

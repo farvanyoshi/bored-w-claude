@@ -687,6 +687,9 @@ mod tests;
 mod grid_tests;
 
 #[cfg(test)]
+mod flex_tests;
+
+#[cfg(test)]
 mod flow_tests;
 
 #[cfg(test)]
