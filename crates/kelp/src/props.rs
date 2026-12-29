@@ -868,6 +868,7 @@ impl Vm {
             Some(p) if !p.configurable() => false,
             Some(_) => {
                 obj.props.remove(key);
+                obj.args_dense = 0;
                 true
             }
             None => true,

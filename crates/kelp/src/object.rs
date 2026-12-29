@@ -441,6 +441,9 @@ pub struct Object {
     pub len_ro: bool,
     /// Functions: `name`/`length`/`prototype` not yet materialized.
     pub lazy: bool,
+    /// Unmapped `arguments`: leading `0..n` slots in `props` that are intact
+    /// own data properties for O(1) indexed reads (fills 4-byte struct padding).
+    pub args_dense: u32,
 }
 
 impl Object {
@@ -453,6 +456,7 @@ impl Object {
             elem_flags: WEC,
             len_ro: false,
             lazy: false,
+            args_dense: 0,
         }
     }
 

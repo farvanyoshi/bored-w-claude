@@ -59,6 +59,10 @@ x86-64). It comes from the CEF project's server and is used only if its SHA-256
 is the one built into cellsurf. It goes to `~/.cellsurf/chromium`, or the
 directory `CELLSURF_CHROMIUM` names. An interrupted download continues the next
 time. With it, plain `cellsurf` uses Chromium; without it, the native engine.
+
+Passkeys don't work yet. In Chromium a request is refused at once, so that a
+site can offer a password instead.
+
 When Chromium can't be loaded and you didn't ask for it with `--engine cef`,
 cellsurf starts with the native engine. On Linux, Chromium
 needs some system libraries (NSS, ATK, libgbm, ALSA, CUPS…): if any is

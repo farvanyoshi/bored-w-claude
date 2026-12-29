@@ -1164,7 +1164,7 @@ const PROPERTIES: [(&str, NativeFn, NativeFn); 21] = [
 ];
 
 /// Primitives only `canvas.js` calls.
-const PRIMITIVES: [(&str, u32, NativeFn); 14] = [
+const PRIMITIVES: [(&str, u32, NativeFn); 18] = [
     ("ctxOf", 3, n_ctx_of),
     ("ctxTransform", 0, n_transform),
     ("ctxMeasure", 1, n_measure),
@@ -1179,6 +1179,10 @@ const PRIMITIVES: [(&str, u32, NativeFn); 14] = [
     ("bitmapTake", 2, image::n_bitmap_take),
     ("isPath2D", 1, n_is_path2d),
     ("canvasSize", 1, n_canvas_size),
+    ("glContext", 8, webgl::n_context),
+    ("glState", 3, webgl::n_state),
+    ("glKinds", 0, webgl::n_kinds),
+    ("glMethods", 2, webgl::n_methods),
 ];
 
 fn n_is_path2d(vm: &mut Vm, c: &Call) -> JsResult {

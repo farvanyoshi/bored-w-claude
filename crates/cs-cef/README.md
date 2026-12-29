@@ -17,6 +17,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | `src/tab.rs` | `CefTab`: the `cs_api::Tab` implementation (navigation, input, zoom, find, hints, `eval_js`) |
 | `src/keys.rs` | terminal keys → Windows virtual-key codes (what CEF expects everywhere) |
 | `src/dialogs.rs` | questions to the user: JavaScript dialogs, permissions, HTTP sign-in (asked for on Chromium's IO thread, shown from the main one), files to upload or save |
+| `src/passkeys.js` | refuses passkey requests at once (Chromium's window for them is never shown here) and tells pages there is no authenticator |
 | `src/permissions.js` | has the user asked where Chromium won't: without a display it refuses every permission by itself |
 | `src/hints.rs` | hint targets in a page and all its frames, of other sites too |
 | `src/cdp.rs` | runs scripts through the DevTools protocol: cellsurf's own in an *isolated world*, which the page's JavaScript can neither see nor change; console input in the page's world |

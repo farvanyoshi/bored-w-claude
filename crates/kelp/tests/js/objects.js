@@ -212,3 +212,25 @@ test("property keys are converted", () => {
   eq(arr[1.0], "b");
   eq(arr["01"], undefined);
 });
+
+test("Object.assign handles non-empty, multi-source, overwrite, self, and fallback", () => {
+  eq(Object.assign({ z: 0 }, { a: 1, b: 2 }, { b: 3, c: 4 }), { z: 0, a: 1, b: 3, c: 4 });
+  const self = { a: 1, b: 2 };
+  eq(Object.assign(self, self), { a: 1, b: 2 });
+
+  const ne = {};
+  Object.defineProperty(ne, "a", { value: 1, writable: true, enumerable: false, configurable: true });
+  Object.assign(ne, { a: 99, b: 2 });
+  eq(ne.a, 99);
+  eq(ne.b, 2);
+  eq(Object.getOwnPropertyDescriptor(ne, "a").enumerable, false);
+
+  let setVal = 0;
+  const withSet = { set a(v) { setVal = v; } };
+  Object.assign(withSet, { a: 7 });
+  eq(setVal, 7);
+
+  const ro = {};
+  Object.defineProperty(ro, "a", { value: 1, writable: false, enumerable: true, configurable: true });
+  throws(TypeError, () => Object.assign(ro, { a: 2 }));
+});

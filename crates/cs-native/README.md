@@ -45,6 +45,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/requests.rs` | a page's requests under way: one thread each, which follows the `FetchPlan` and reads the body ahead of the script by at most 1 MiB |
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
 | `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
+| `src/js/canvas/webgl.rs`, `src/js/webgl.js` | WebGL: between scripts and the crate `cs-gl`; the interfaces, constants and extensions |
 | `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
 | `src/media/` | `<video>` and `<audio>`: `mod.rs` (the elements' state, events, limits), `load.rs` (requests with byte ranges, local files), `controls.rs` (mouse and keys on the controls cs-paint draws), `captions.rs` (subtitles), `record.rs` (recordings, encoded on a thread each), `source.rs` (Media Source Extensions: which element plays which `MediaSource`); cs-player plays |
@@ -262,11 +263,16 @@ compositing modes, pixel access and PNG export. A canvas gets its pixels on
 the first drawing, and the page repaints only when a canvas in the document
 was drawn on. An image makes a canvas unreadable (`SecurityError`) unless it
 is the page's own, a `data:` URL, or passed a CORS check; a redirect or a
-`file:` URL never counts as the page's own. Missing: WebGL, `filter`,
+`file:` URL never counts as the page's own. Missing: `filter`,
 `captureStream`, `direction: inherit`, and JPEG or WebP export (a PNG comes
 instead, as the standard asks). A canvas element is kept as long as its page,
 like every node, so scripts that make many should reuse them or use
 `OffscreenCanvas`, which is collected.
+
+**WebGL.** `getContext("webgl")` and `"webgl2"` draw in software (crate
+`cs-gl`), on several cores. A drawing that lasts past its script's time loses
+the context. `failIfMajorPerformanceCaveat` gets `null`, `antialias` is always
+false. Missing: transform feedback, compressed textures, pixel buffers.
 
 ## Rules for changes here
 
@@ -300,7 +306,7 @@ like every node, so scripts that make many should reuse them or use
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
 | IndexedDB per origin | 50 MiB, 64 databases | `idb.rs` `QUOTA`, `MAX_DATABASES` |
 | a canvas | 32767 pixels a side, 32 Mpx; past them it stays blank | `js/canvas/mod.rs` `MAX_SIDE`, `MAX_PIXELS` |
-| all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
+| all bitmaps of a page (canvases, `ImageBitmap`s, patterns, WebGL's textures and buffers) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
 | a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |
 | a canvas string | 65,536 characters | `js/canvas/text.rs` `MAX_CHARS` |
 | media files open at once | 16; the ones paused longest close, and open again when they play | `media/mod.rs` `MAX_PLAYERS` |

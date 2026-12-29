@@ -477,15 +477,24 @@ impl PropKey {
         }
     }
     pub fn index(i: u32) -> PropKey {
-        let (mut digits, mut at, mut n) = ([0u16; 10], 10, i);
-        loop {
-            at -= 1;
-            digits[at] = b'0' as u16 + (n % 10) as u16;
-            n /= 10;
-            if n == 0 {
-                return PropKey::Str(JsStr(Repr::Flat(digits[at..].into())));
+        fn make(mut n: u32) -> JsStr {
+            let (mut digits, mut at) = ([0u16; 10], 10);
+            loop {
+                at -= 1;
+                digits[at] = b'0' as u16 + (n % 10) as u16;
+                n /= 10;
+                if n == 0 {
+                    return JsStr(Repr::Flat(digits[at..].into()));
+                }
             }
         }
+        if i < 128 {
+            thread_local! {
+                static SMALL: Vec<JsStr> = (0..128).map(make).collect();
+            }
+            return SMALL.with(|t| PropKey::Str(t[i as usize].clone()));
+        }
+        PropKey::Str(make(i))
     }
 }
 
