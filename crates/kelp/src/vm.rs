@@ -951,7 +951,7 @@ impl Vm {
                     return None;
                 }
                 match obj.props.seen(code.sites[c as usize].get())? {
-                    Some(i) => return obj.props.at(i).slot.data(),
+                    Some(i) => return obj.props.at(i).data(),
                     None => obj.proto,
                 }
             }
@@ -959,7 +959,7 @@ impl Vm {
             _ => return None,
         };
         let (r, i) = Self::follow(heap, up, &code.paths[c as usize].borrow())?;
-        heap.get(r).props.at(i).slot.data()
+        heap.get(r).props.at(i).data()
     }
 
     /// `o.name` when that is the length of an array or a string.
@@ -995,7 +995,7 @@ impl Vm {
 
     fn arg_item<'a>(heap: &'a Heap, obj: &'a Object, i: usize) -> Option<&'a Value> {
         match &obj.kind {
-            Kind::Arguments(None) if i < obj.args_dense as usize => obj.props.at(i).slot.data(),
+            Kind::Arguments(None) if i < obj.args_dense as usize => obj.props.at(i).data(),
             Kind::Arguments(Some(m)) => {
                 let slot = (*m.slots.get(i)?)? as usize;
                 let Kind::Env(e) = &heap.get(m.env).kind else {
@@ -1009,7 +1009,7 @@ impl Vm {
 
     #[inline]
     fn read_slot(&mut self, holder: ObjRef, i: usize, receiver: &Value) -> JsResult {
-        match &self.heap.get(holder).props.at(i).slot {
+        match self.heap.get(holder).props.at(i) {
             Slot::Data(v) => Ok(v.clone()),
             Slot::Accessor(Some(g), _) => self.call(&Value::Obj(*g), receiver.clone(), &[]),
             Slot::Accessor(None, _) => Ok(Value::Undefined),
@@ -1076,10 +1076,11 @@ impl Vm {
             }
         };
         let Some(i) = at else { return false };
-        let p = obj.props.at_mut(i);
-        let plain = p.writable() && matches!(p.slot, Slot::Data(_));
+        let writable = obj.props.flags_at(i) & WRITABLE != 0;
+        let slot = obj.props.at_mut(i);
+        let plain = writable && matches!(slot, Slot::Data(_));
         if plain {
-            p.slot = Slot::Data(v.clone());
+            *slot = Slot::Data(v.clone());
         }
         plain
     }
@@ -3974,7 +3975,7 @@ impl Vm {
         };
         if let (Some(t), Value::Obj(o)) = (methods, &this) {
             for k in self.heap.get(t).props.keys().to_vec() {
-                let p = self.heap.get(t).props.get(&k).cloned();
+                let p = self.heap.get(t).props.get(&k).map(|p| p.cloned());
                 let target = self.heap.get(*o);
                 if target.props.contains(&k) || !target.extensible {
                     return self.type_error("Cannot add private methods to this object");
@@ -4143,7 +4144,7 @@ impl Vm {
                 v => Some(v.clone()),
             }
         } else {
-            match &self.heap.get(self.global).props.at(i).slot {
+            match self.heap.get(self.global).props.at(i) {
                 Slot::Data(v) => Some(v.clone()),
                 Slot::Accessor(..) => None,
             }
@@ -4165,11 +4166,13 @@ impl Vm {
             s.0 = v;
         } else {
             let g = self.global;
-            let p = self.heap.get_mut(g).props.at_mut(i);
-            if !matches!(p.slot, Slot::Data(_)) || !p.writable() {
+            let props = &mut self.heap.get_mut(g).props;
+            let writable = props.flags_at(i) & WRITABLE != 0;
+            let slot = props.at_mut(i);
+            if !matches!(slot, Slot::Data(_)) || !writable {
                 return Some(v);
             }
-            p.slot = Slot::Data(v);
+            *slot = Slot::Data(v);
         }
         None
     }

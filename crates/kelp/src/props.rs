@@ -89,7 +89,7 @@ impl Vm {
             }
             _ => {}
         }
-        obj.props.get(key).cloned()
+        obj.props.get(key).map(|p| p.cloned())
     }
 
     /// `[[GetOwnProperty]]` as the specification has it: a module
@@ -128,12 +128,12 @@ impl Vm {
         val: Value,
         receiver: &Value,
     ) -> Result<bool, Value> {
-        match self.heap.get(o).props.get(&key).cloned() {
+        match self.heap.get(o).props.get(&key).map(|p| p.cloned()) {
             Some(p) => match p.slot {
                 Slot::Data(_) if !p.writable() => self.type_error("Private method is not writable"),
                 Slot::Data(_) => {
-                    if let Some(q) = self.heap.get_mut(o).props.get_mut(&key) {
-                        q.slot = Slot::Data(val);
+                    if let Some(q) = self.heap.get_mut(o).props.get_slot_mut(&key) {
+                        *q = Slot::Data(val);
                     }
                     Ok(true)
                 }
@@ -613,8 +613,8 @@ impl Vm {
                     if let Slot::Data(v) = &p.slot {
                         e.slots[slot] = v.clone();
                     }
-                    if let Some(old) = self.heap.get_mut(o).props.get_mut(&key) {
-                        old.slot = Slot::Data(current);
+                    if let Some(old) = self.heap.get_mut(o).props.get_slot_mut(&key) {
+                        *old = Slot::Data(current);
                     }
                 }
                 if !matches!(p.slot, Slot::Data(_)) || !p.writable() {
@@ -745,23 +745,31 @@ impl Vm {
                 return false;
             }
         }
-        if let Some(existing) = obj.props.get_mut(&key) {
-            if !existing.configurable() {
+        if let Some(i) = obj.props.position(&key) {
+            let ex_flags = obj.props.flags_at(i);
+            let ex_slot = obj.props.at(i);
+            if ex_flags & CONFIGURABLE == 0 {
                 // a complete descriptor may not flip configurable or enumerable
-                if p.configurable() || p.enumerable() != existing.enumerable() {
+                if p.configurable() || p.enumerable() != (ex_flags & ENUMERABLE != 0) {
                     return false;
                 }
-                return match (&existing.slot, &p.slot) {
-                    (Slot::Data(_), Slot::Data(_)) if existing.writable() => {
-                        existing.slot = p.slot;
-                        existing.flags = (existing.flags & !WRITABLE) | (p.flags & WRITABLE);
+                return match (ex_slot, &p.slot) {
+                    (Slot::Data(_), Slot::Data(_)) if ex_flags & WRITABLE != 0 => {
+                        let nf = (ex_flags & !WRITABLE) | (p.flags & WRITABLE);
+                        obj.props.set_at(
+                            i,
+                            Prop {
+                                slot: p.slot,
+                                flags: nf,
+                            },
+                        );
                         true
                     }
                     (Slot::Data(a), Slot::Data(b)) => a.same_value(b) && p.flags & WRITABLE == 0,
                     _ => false,
                 };
             }
-            *existing = p;
+            obj.props.set_at(i, p);
             return true;
         }
         if !ext {
@@ -795,11 +803,15 @@ impl Vm {
             s = f;
         }
         let flags = CONFIGURABLE | if enumerable { ENUMERABLE } else { 0 };
-        if let Some(p) = self.heap.get_mut(o).props.get_mut(&key) {
-            *p = Prop {
-                slot: Slot::Accessor(g, s),
-                flags,
-            };
+        let props = &mut self.heap.get_mut(o).props;
+        if let Some(i) = props.position(&key) {
+            props.set_at(
+                i,
+                Prop {
+                    slot: Slot::Accessor(g, s),
+                    flags,
+                },
+            );
             return;
         }
         self.define_own(

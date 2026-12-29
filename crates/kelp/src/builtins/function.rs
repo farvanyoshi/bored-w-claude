@@ -216,9 +216,10 @@ pub fn install(vm: &mut Vm) {
     vm.method(fp, "toString", 0, to_string);
     let hi = vm.sym.has_instance.clone();
     let m = vm.method_sym(fp, hi.clone(), "[Symbol.hasInstance]", 1, has_instance);
-    if let Some(p) = vm.heap.get_mut(fp).props.get_mut(&PropKey::Sym(hi)) {
-        p.flags = 0;
-    }
+    vm.heap
+        .get_mut(fp)
+        .props
+        .update_flags(&PropKey::Sym(hi), |_, _| 0);
     let _ = m;
     // %ThrowTypeError% (§10.2.4.1): one shared, frozen function.
     let tte = vm.native("", 0, throw_type_error);
@@ -228,9 +229,7 @@ pub fn install(vm: &mut Vm) {
             .filter_map(|i| o.props.key_at(i).cloned())
             .collect();
         for k in keys {
-            if let Some(p) = o.props.get_mut(&k) {
-                p.flags = 0;
-            }
+            o.props.update_flags(&k, |_, _| 0);
         }
         o.extensible = false;
     }

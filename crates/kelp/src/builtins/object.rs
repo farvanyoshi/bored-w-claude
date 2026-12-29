@@ -391,9 +391,9 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
             } else {
                 for (k, p) in ps.iter() {
                     if let Some(i) = tp.position(k) {
-                        tp.at_mut(i).slot = p.slot.clone();
+                        *tp.at_mut(i) = p.slot.clone();
                     } else {
-                        tp.insert(k.clone(), p.clone());
+                        tp.insert(k.clone(), p.cloned());
                     }
                 }
             }
@@ -593,12 +593,13 @@ fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
         if is_array && (k.as_index().is_some() || k == vm.names.length) {
             continue;
         }
-        if let Some(p) = vm.heap.get_mut(o).props.get_mut(&k) {
-            p.flags &= !CONFIGURABLE;
-            if frozen && matches!(p.slot, Slot::Data(_)) {
-                p.flags &= !WRITABLE;
+        vm.heap.get_mut(o).props.update_flags(&k, |f, slot| {
+            let mut nf = f & !CONFIGURABLE;
+            if frozen && matches!(slot, Slot::Data(_)) {
+                nf &= !WRITABLE;
             }
-        }
+            nf
+        });
     }
     let ob = vm.heap.get_mut(o);
     ob.extensible = false;
