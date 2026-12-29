@@ -31,8 +31,26 @@ disagrees with this one (for example about branch names), this one wins.
 - Keep pull requests small.
 - Merge only when every GitHub check is green, macOS ones included.
 - Never skip, disable or weaken a test to get a pass.
+- For a bug fix, watch the new test fail before the fix makes it pass.
 - The test262 and web standards scores must not drop.
 - Claim a speed change only after measuring real pages, several runs each.
+  Time the built program, not `cargo run`, and decide how many runs before
+  you look at any.
+- Before shrinking memory use, find out what grows and what holds on to it.
+
+## Tools
+
+Use one when it helps; none is required, and CI needs none of them.
+
+| For | Use |
+|---|---|
+| Faster local tests (about half the time) | `cargo nextest run`; it skips doc tests |
+| Every use of a common name | rust-analyzer ([setup](HANDOFF.md#13-rust)) |
+| Timing a command | `hyperfine` |
+| Where the CPU time goes | `perf`, built with `-C force-frame-pointers=yes` |
+| Coverage-guided fuzzing | [`fuzz/`](fuzz/README.md) |
+| What other browsers pass and we don't | `crates/cs-wpt/compare.py` |
+| After changing `Cargo.lock` | `cargo audit` |
 
 ## Security
 
