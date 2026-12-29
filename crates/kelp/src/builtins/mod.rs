@@ -22,6 +22,7 @@ pub mod reflect;
 pub mod string;
 pub mod symbol;
 pub mod typedarray;
+pub mod wasm;
 
 use crate::object::*;
 use crate::value::*;
@@ -223,5 +224,6 @@ pub fn install(vm: &mut Vm) {
     base64::install(vm);
     global::install(vm);
     intl::install(vm);
+    wasm::install(vm);
     crate::prelude::install(vm);
 }

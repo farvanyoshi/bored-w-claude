@@ -124,6 +124,7 @@ js_tests!(
     arguments_binding,
     function_ctors,
     global_decls,
+    wasm,
 );
 
 /// Every native that builds a string keeps to the VM's length limit
