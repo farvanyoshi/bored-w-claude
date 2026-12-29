@@ -143,6 +143,9 @@ pub(super) struct Comp {
     ret: (u32, u32),
     ret_ty: Ty,
     loops: Vec<Scope>,
+    /// Slots of variables that are declared under a `case`: the next ones
+    /// see them too.
+    early: HashMap<*const Var, u32>,
     /// Slot: this statement runs.
     alive: u32,
     kept: u32,
@@ -172,6 +175,7 @@ pub fn compile(stage: Stage, src: &str, extensions: &[&str]) -> Res<Shader> {
         ret: (0, 0),
         ret_ty: Ty::Void,
         loops: Vec::new(),
+        early: HashMap::new(),
         alive: 0,
         kept: 0,
         discards: false,
@@ -582,6 +586,15 @@ impl Comp {
                 self.slots(&vec![zero; ty.size()])?
             }
         };
+        let at = match self.early.get(&(v as *const Var)).copied() {
+            Some(early) => {
+                for i in 0..ty.size() as u32 {
+                    self.set(early + i, self.env[(at + i) as usize]);
+                }
+                early
+            }
+            None => at,
+        };
         self.name(v.name.clone(), Symbol::Var(ty, at, !constant));
         Ok(())
     }
@@ -725,6 +738,9 @@ impl Comp {
             }
         }
         self.drop_slots(top);
+        // what was declared here isn't there any more
+        let names = self.scopes.last_mut().expect("a scope");
+        names.retain(|_, s| !matches!(s, Symbol::Var(_, at, _) if *at as usize >= top));
         changed.sort_unstable();
         Ok(changed)
     }
@@ -955,6 +971,16 @@ impl Comp {
             });
         }
         let other = self.ir.not(any);
+        for s in cases.iter().flat_map(|c| &c.1) {
+            let St::Vars(_, vars) = &s.st else { continue };
+            for v in vars {
+                if let Ok(ty) = self.ty(&v.ty, None) {
+                    let zero = self.ir.constant(0);
+                    let at = self.slots(&vec![zero; ty.size()])?;
+                    self.early.insert(v, at);
+                }
+            }
+        }
         let stay = self.slots(&[yes])?;
         let call = self.calls.len();
         self.loops.push(Scope {
