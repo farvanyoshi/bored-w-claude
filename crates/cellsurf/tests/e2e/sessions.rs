@@ -79,8 +79,9 @@ fn tabs_come_back(engine: &str) {
         t.pump(Duration::from_millis(500));
         assert_eq!(gets(&log, "/one"), before, "loaded before shown ({mode})");
         t.send(b"K");
+        // (the status line knows the title before the page has been asked for)
         t.wait_for(&format!("the first ({mode})"), S20, |s| {
-            tab_position(s, 1, 2) && status_shows(s, "page one")
+            tab_position(s, 1, 2) && status_shows(s, "page one") && gets(&log, "/one") > before
         });
         assert_eq!(gets(&log, "/one"), before + 1, "{mode}");
         // and a click reaches it
