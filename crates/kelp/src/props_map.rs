@@ -221,6 +221,9 @@ impl PropMap {
     pub fn is_empty(&self) -> bool {
         self.vals.is_empty()
     }
+    pub fn reserve(&mut self, n: usize) {
+        self.vals.reserve(n);
+    }
     pub fn position(&self, k: &PropKey) -> Option<usize> {
         match &self.keys {
             Keys::None => None,

@@ -224,7 +224,11 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
     if exotic {
         return Ok(vm.define_own(o, key, new));
     }
-    vm.heap.get_mut(o).props.insert(key, new);
+    let obj = vm.heap.get_mut(o);
+    if key.as_index().is_some() {
+        obj.args_dense = 0;
+    }
+    obj.props.insert(key, new);
     Ok(true)
 }
 
