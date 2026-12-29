@@ -26,6 +26,7 @@ use cs_css::grid::{Breadth, GridLine, GridStyle, TrackSize, MAX_TRACKS};
 use cs_css::style::{Align, ContainerType, Justify, Overflow};
 use cs_css::{ComputedStyle, LpAuto};
 
+use crate::align::{align_box, is_safe, never_stretches, side, space_content};
 use crate::block::{
     self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, vsum,
     Constraints, ContentOut, Laid, WidthMode,
@@ -1343,23 +1344,12 @@ fn col_contrib<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Contrib {
 
 /// Positions of the tracks along an axis: the start of each, with the
 /// content-distribution offset and gutters.
-fn positions(tracks: &[Track], gap: f32, avail: Option<f32>, j: Justify) -> Vec<f32> {
+fn positions(tracks: &[Track], gap: f32, avail: Option<f32>, j: Justify, right: bool) -> Vec<f32> {
     let live = tracks.iter().filter(|t| !t.collapsed).count();
     let total: f32 =
         tracks.iter().map(|t| t.base).sum::<f32>() + gap * live.saturating_sub(1) as f32;
     let free = avail.map_or(0.0, |a| a - total);
-    let (start, between) = match j {
-        Justify::End => (free, 0.0),
-        Justify::Center => (free / 2.0, 0.0),
-        Justify::SpaceBetween if live > 1 && free > 0.0 => (0.0, free / (live - 1) as f32),
-        Justify::SpaceAround if free > 0.0 && live > 0 => {
-            (free / live as f32 / 2.0, free / live as f32)
-        }
-        Justify::SpaceAround => (free / 2.0, 0.0),
-        Justify::SpaceEvenly if free > 0.0 => (free / (live + 1) as f32, free / (live + 1) as f32),
-        Justify::SpaceEvenly => (free / 2.0, 0.0),
-        _ => (0.0, 0.0),
-    };
+    let (start, between) = space_content(j, free, live, false, right);
     let mut out = Vec::with_capacity(tracks.len());
     let mut pos = start;
     let mut seen = 0;
@@ -1481,15 +1471,17 @@ fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
         Align::Normal | Align::Auto if replaced || keeps => Align::Start,
         Align::Normal | Align::Auto => Align::Stretch,
         Align::LastBaseline => Align::Baseline,
+        Align::Stretch if never_stretches(b) => Align::Start,
         a => a,
     };
+    let across = used(
+        s.justify_items,
+        cs.justify_self,
+        ratio && !cs.height.is_auto(),
+    );
     (
-        used(
-            s.justify_items,
-            cs.justify_self,
-            ratio && !cs.height.is_auto(),
-        ),
-        used(s.align_items, cs.align_self, ratio),
+        side(across, cs.rtl != s.rtl, s.rtl),
+        side(used(s.align_items, cs.align_self, ratio), false, false),
     )
 }
 
@@ -1507,16 +1499,7 @@ fn place_across(
     let (x, aw) = extent(cols, xs, it.c.0, it.c.1);
     let m = margins(cs, aw);
     let (js, al) = item_align(s, it.b);
-    let x_in = match (m[s.start()], m[s.end()]) {
-        (None, None) => ((aw - w) / 2.0).max(0.0),
-        (None, Some(me)) => aw - w - me,
-        (Some(ms), None) => ms,
-        (Some(ms), Some(me)) => match js {
-            Align::End => aw - w - me,
-            Align::Center => ms + (aw - w - ms - me) / 2.0,
-            _ => ms,
-        },
-    };
+    let x_in = align_box(js, aw, w, (m[s.start()], m[s.end()]), false);
     let stretch_h = al == Align::Stretch && cs.height.is_auto() && m[0].is_some() && m[2].is_some();
     Placed {
         x: x + x_in,
@@ -1634,15 +1617,21 @@ fn final_constraints(
 /// definite). The steps are functions of their own to keep small what stays
 /// on the stack while the items are laid out.
 #[inline(never)]
-pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
+pub(crate) fn layout<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    cw: f32,
+    ch: Option<f32>,
+    limits: (f32, f32),
+) -> ContentOut {
     let (mut g, xs) = size_columns(ctx, b, cw, ch);
     let (mut laid, mut placed) = measure_items(ctx, &b.style, &g, &xs);
-    let Some(ys) = size_rows(ctx, b, &mut g, &laid, &placed, ch) else {
+    let Some(ys) = size_rows(ctx, b, &mut g, &laid, &placed, ch, limits) else {
         // the parent sizes the rows, then lays this subgrid out again
         return ContentOut::default();
     };
     finish_items(ctx, &b.style, &g, (&xs, &ys), &mut placed, &mut laid);
-    place_down(ctx, b, &g, &ys, laid, &placed, (cw, ch))
+    place_down(ctx, b, &g, &ys, laid, &placed, (cw, ch), limits)
 }
 
 /// The tracks a subgrid was given: sets their sizes, returns their starts.
@@ -1675,7 +1664,7 @@ fn size_columns<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> (Gr
                 Mode::Layout,
                 stretchy(s.justify_content),
             );
-            positions(&g.cols, gap, Some(cw), s.justify_content)
+            positions(&g.cols, gap, Some(cw), s.justify_content, s.rtl)
         }
     };
     (g, xs)
@@ -1691,6 +1680,7 @@ fn size_rows(
     laid: &[Laid],
     placed: &[Placed],
     ch: Option<f32>,
+    limits: (f32, f32),
 ) -> Option<Vec<f32>> {
     let s = &b.style;
     let gap = s.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
@@ -1704,23 +1694,30 @@ fn size_rows(
         }
         return None;
     }
-    size_tracks(
-        &mut g.rows,
-        &spans,
-        ch,
-        gap,
-        Mode::Layout,
-        stretchy(s.align_content),
-    );
-    let total = g.rows.iter().map(|t| t.base).sum::<f32>()
-        + gap
-            * g.rows
-                .iter()
-                .filter(|t| !t.collapsed)
-                .count()
-                .saturating_sub(1) as f32;
-    let ch = ch.map(|_| crate::block::height_for(s, ch, total));
-    Some(positions(&g.rows, gap, ch, s.align_content))
+    let live = g.rows.iter().filter(|t| !t.collapsed).count();
+    let gaps = gap * live.saturating_sub(1) as f32;
+    let stretch = stretchy(s.align_content);
+    let size = |rows: &mut [Track], ch: Option<f32>| {
+        size_tracks(rows, &spans, ch, gap, Mode::Layout, stretch);
+        rows.iter().map(|t| t.base).sum::<f32>() + gaps
+    };
+    let limited = ch.is_none() && (limits.0 > 0.0 || limits.1 < f32::MAX);
+    let unsized_rows = limited.then(|| g.rows.clone());
+    let total = size(&mut g.rows, ch);
+    let ch = match (ch, unsized_rows) {
+        (Some(_), _) => Some(block::height_for(s, ch, total)),
+        // the rows share out what `min-height` adds or `max-height` leaves
+        (None, Some(mut rows)) => {
+            let h = total.min(limits.1).max(limits.0);
+            if h != total {
+                size(&mut rows, Some(h));
+                g.rows = rows;
+            }
+            Some(h)
+        }
+        (None, None) => None,
+    };
+    Some(positions(&g.rows, gap, ch, s.align_content, false))
 }
 
 /// The final positions, with the block-axis alignment.
@@ -1733,6 +1730,7 @@ fn place_down<'a>(
     laid: Vec<Laid>,
     placed: &[Placed],
     (cw, ch): (f32, Option<f32>),
+    limits: (f32, f32),
 ) -> ContentOut {
     let mut out = ContentOut {
         empty: true,
@@ -1745,13 +1743,17 @@ fn place_down<'a>(
                 abs.item(c.style.order);
             }
         } else {
-            // Missing: aligning them, but for a last baseline that nothing
-            // shares, which is at the end.
-            let own = self_align(b.style.justify_items, c.style.justify_self);
-            let right = b.style.rtl && own != Align::LastBaseline;
-            let x = if right { cw } else { 0.0 };
-            let cb = ctx.nearest_positioned();
-            abs.positioned(ctx.defer_abs(c, cb, (x, 0.0), right));
+            let (js, al) = item_align(&b.style, c);
+            // a last baseline that nothing shares is at the end
+            let last = self_align(b.style.justify_items, c.style.justify_self);
+            let js = match last {
+                Align::LastBaseline => Align::End,
+                _ => js,
+            };
+            let at = |al| align_box(al, 1.0, 0.0, (Some(0.0), Some(0.0)), false);
+            let x = if b.style.rtl { 1.0 - at(js) } else { at(js) };
+            let at = [(x, is_safe(js)), (at(al), is_safe(al))];
+            abs.positioned(ctx, c, at, b.style.rtl);
         }
     }
     let gap = b.style.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
@@ -1763,16 +1765,7 @@ fn place_down<'a>(
         let cs = &it.b.style;
         let (y, ah) = extent(&g.rows, ys, it.r.0, it.r.1);
         let h = laid.frag.rect.h;
-        let y_in = match (p.m[0], p.m[2]) {
-            (None, None) => ((ah - h) / 2.0).max(0.0),
-            (None, Some(mb)) => ah - h - mb,
-            (Some(mt), None) => mt,
-            (Some(mt), Some(mb)) => match p.al {
-                Align::End => ah - h - mb,
-                Align::Center => mt + (ah - h - mt - mb) / 2.0,
-                _ => mt,
-            },
-        };
+        let y_in = align_box(p.al, ah, h, (p.m[0], p.m[2]), false);
         let mut f = laid.frag;
         let (dx, dy) = rel_offset(cs, p.aw, Some(ah));
         let x = if b.style.rtl {
@@ -1791,8 +1784,12 @@ fn place_down<'a>(
         out.children.push(f);
         out.empty = false;
     }
-    abs.merge_into(&mut out.children);
-    out.height = crate::block::height_for(&b.style, ch, rows_total);
+    let h = match ch {
+        Some(_) => block::height_for(&b.style, ch, rows_total),
+        None => rows_total.min(limits.1).max(limits.0),
+    };
+    abs.merge_into(&mut out.children, (cw, h));
+    out.height = rows_total;
     out.first_baseline = first_baseline.map(|v| v.2);
     out.last_baseline = out.first_baseline;
     out

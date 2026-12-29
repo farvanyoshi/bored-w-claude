@@ -23,6 +23,7 @@ cs-cef = { path = "crates/cs-cef" }
 cs-net = { path = "crates/cs-net" }
 cs-font = { path = "crates/cs-font" }
 cs-gfx = { path = "crates/cs-gfx" }
+cs-gl = { path = "crates/cs-gl" }
 cs-dom = { path = "crates/cs-dom" }
 cs-html = { path = "crates/cs-html" }
 cs-css = { path = "crates/cs-css" }

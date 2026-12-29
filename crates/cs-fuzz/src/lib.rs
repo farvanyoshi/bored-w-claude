@@ -9,6 +9,7 @@ pub mod campaign;
 pub mod corpus;
 pub mod exec;
 pub mod gen;
+mod gl;
 pub mod minimize;
 pub mod mutate;
 pub mod net;

@@ -360,6 +360,7 @@ dependencies = [
  "cs-css",
  "cs-dom",
  "cs-font",
+ "cs-gl",
  "cs-html",
  "cs-layout",
  "cs-media",
@@ -380,6 +381,10 @@ dependencies = [
  "cs-api",
  "cs-font",
 ]
+
+[[package]]
+name = "cs-gl"
+version = "0.3.0"
 
 [[package]]
 name = "cs-html"
@@ -427,6 +432,7 @@ dependencies = [
  "cs-dom",
  "cs-font",
  "cs-gfx",
+ "cs-gl",
  "cs-html",
  "cs-layout",
  "cs-media",

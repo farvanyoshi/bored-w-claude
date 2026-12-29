@@ -893,12 +893,19 @@ impl Vm {
                     Some(at) => at,
                     None => {
                         let k = Self::const_key(code, c);
-                        if !Self::is_listed_name(&k) {
+                        let is_len = k == self.names.length;
+                        if !is_len && !Self::is_listed_name(&k) {
+                            return self.get(o, &k);
+                        }
+                        if is_len && matches!(obj.kind, Kind::Array(_) | Kind::String(_)) {
                             return self.get(o, &k);
                         }
                         let found = obj.props.site(&k);
-                        site.set(found);
-                        obj.props.seen(found).flatten()
+                        let at = obj.props.seen(found).flatten();
+                        if !is_len || at.is_some() {
+                            site.set(found);
+                        }
+                        at
                     }
                 };
                 if let Some(i) = at {
@@ -972,15 +979,32 @@ impl Vm {
         (name.len() == 6 && name.eq_str("length")).then_some(n as f64)
     }
 
-    /// Element `k` of an array, if it is there.
+    /// Element `k` of an array or `arguments` object, if it is there.
     #[inline]
     fn item(heap: &Heap, o: ObjRef, k: f64) -> Option<&Value> {
-        let Kind::Array(el) = &heap.get(o).kind else {
-            return None;
-        };
         let i = k as usize;
-        let v = el.get(i).filter(|_| i as f64 == k)?;
-        (!matches!(v, Value::Empty)).then_some(v)
+        if i as f64 != k {
+            return None;
+        }
+        let obj = heap.get(o);
+        if let Kind::Array(el) = &obj.kind {
+            return el.get(i).filter(|v| !matches!(v, Value::Empty));
+        }
+        Self::arg_item(heap, obj, i)
+    }
+
+    fn arg_item<'a>(heap: &'a Heap, obj: &'a Object, i: usize) -> Option<&'a Value> {
+        match &obj.kind {
+            Kind::Arguments(None) if i < obj.args_dense as usize => obj.props.at(i).slot.data(),
+            Kind::Arguments(Some(m)) => {
+                let slot = (*m.slots.get(i)?)? as usize;
+                let Kind::Env(e) = &heap.get(m.env).kind else {
+                    return None;
+                };
+                e.slots.get(slot)
+            }
+            _ => None,
+        }
     }
 
     #[inline]
@@ -1039,12 +1063,16 @@ impl Vm {
             Some(at) => at,
             None => {
                 let k = Self::const_key(code, c);
-                if !Self::is_listed_name(&k) {
+                let is_len = matches!(&k, PropKey::Str(s) if s.len() == 6 && s.eq_str("length"));
+                if !is_len && !Self::is_listed_name(&k) {
                     return false;
                 }
                 let found = obj.props.site(&k);
-                site.set(found);
-                obj.props.seen(found).flatten()
+                let at = obj.props.seen(found).flatten();
+                if at.is_some() {
+                    site.set(found);
+                }
+                at
             }
         };
         let Some(i) = at else { return false };
@@ -2326,16 +2354,17 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::CreateArguments(unmapped) => {
-                        let args = self.frames[fi].args.clone().unwrap_or_default();
+                        let args = self.frames[fi].args.take();
                         let callee = self.frames[fi].func;
                         let a = self.make_arguments(
-                            args,
+                            args.as_deref().unwrap_or(&[]),
                             if unmapped || code.strict {
                                 None
                             } else {
                                 callee
                             },
                         );
+                        self.frames[fi].args = args;
                         self.stack.push(Value::Obj(a));
                     }
                     Op::MapArgument(i, slot) => {
@@ -3424,6 +3453,11 @@ impl Vm {
                         let r = tri!(self.get_iterator(&v));
                         self.stack.push(Value::Obj(r));
                     }
+                    Op::JumpIfNotArrayIter(t) => {
+                        if !self.array_proto_iter_unmodified() {
+                            pc = t as usize;
+                        }
+                    }
                     Op::IterNext(t) => {
                         self.frames[fi].pc = pc;
                         let rec = top!().as_obj().unwrap();
@@ -4015,40 +4049,31 @@ impl Vm {
         arr
     }
 
-    fn make_arguments(&mut self, args: Vec<Value>, callee: Option<ObjRef>) -> ObjRef {
+    fn make_arguments(&mut self, args: &[Value], callee: Option<ObjRef>) -> ObjRef {
         let p = self.realm.object_proto;
-        let o = self.heap.alloc(Object::new(Some(p), Kind::Arguments(None)));
         let n = args.len();
-        for (i, v) in args.into_iter().enumerate() {
-            self.heap
-                .get_mut(o)
-                .props
-                .insert(PropKey::index(i as u32), Prop::data(v, WEC));
-        }
+        let mut obj = Object::new(Some(p), Kind::Arguments(None));
+        obj.args_dense = n as u32;
+        let o = self.heap.alloc(obj);
         let lk = self.names.length.clone();
-        self.heap
-            .get_mut(o)
-            .props
-            .insert(lk, Prop::data(Value::Num(n as f64), WC));
         let it = self.realm.array_values;
         let ik = PropKey::Sym(self.sym.iterator.clone());
-        self.heap
-            .get_mut(o)
-            .props
-            .insert(ik, Prop::data(Value::Obj(it), WC));
+        let ck = self.names.callee.clone();
+        let throw_te = self.realm.throw_type_error;
+        let props = &mut self.heap.get_mut(o).props;
+        props.reserve(n + 3);
+        for (i, v) in args.iter().enumerate() {
+            props.insert(PropKey::index(i as u32), Prop::data(v.clone(), WEC));
+        }
+        props.insert(lk, Prop::data(Value::Num(n as f64), WC));
+        props.insert(ik, Prop::data(Value::Obj(it), WC));
         if let Some(c) = callee {
-            let ck = self.names.callee.clone();
-            self.heap
-                .get_mut(o)
-                .props
-                .insert(ck, Prop::data(Value::Obj(c), WC));
+            props.insert(ck, Prop::data(Value::Obj(c), WC));
         } else {
-            let ck = self.names.callee.clone();
-            let t = self.realm.throw_type_error;
-            self.heap.get_mut(o).props.insert(
+            props.insert(
                 ck,
                 Prop {
-                    slot: crate::object::Slot::Accessor(Some(t), Some(t)),
+                    slot: crate::object::Slot::Accessor(Some(throw_te), Some(throw_te)),
                     flags: 0,
                 },
             );

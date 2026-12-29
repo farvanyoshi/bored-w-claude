@@ -224,7 +224,11 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
     if exotic {
         return Ok(vm.define_own(o, key, new));
     }
-    vm.heap.get_mut(o).props.insert(key, new);
+    let obj = vm.heap.get_mut(o);
+    if key.as_index().is_some() {
+        obj.args_dense = 0;
+    }
+    obj.props.insert(key, new);
     Ok(true)
 }
 
@@ -348,33 +352,51 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
             continue;
         }
         let s = vm.to_object(src)?;
-        let cloned = {
+        let fast = {
             let to = vm.heap.get(t);
-            let t_empty_plain = matches!(to.kind, Kind::Ordinary)
+            let t_plain = matches!(to.kind, Kind::Ordinary)
                 && !to.lazy
                 && to.extensible
-                && to.proto == Some(obj_proto)
-                && to.props.is_empty();
-            if t_empty_plain {
+                && to.proto == Some(obj_proto);
+            if t_plain {
                 let op = vm.heap.get(obj_proto);
+                let t_empty = to.props.is_empty();
                 vm.plain_props(s)
                     .filter(|ps| {
                         ps.iter().all(|(k, p)| {
                             p.flags == WEC
                                 && matches!(p.slot, Slot::Data(_))
                                 && !op.props.contains(k)
+                                && (t_empty
+                                    || to.props.get(k).is_none_or(|tp| {
+                                        tp.writable() && matches!(tp.slot, Slot::Data(_))
+                                    }))
                         })
                     })
-                    .cloned()
+                    .map(|ps| (t_empty, ps.clone()))
             } else {
                 None
             }
         };
-        if let Some(ps) = cloned {
+        if let Some((t_empty, ps)) = fast {
             for _ in 0..ps.len() {
                 vm.tick()?;
             }
-            vm.heap.get_mut(t).props = ps;
+            if t == s {
+                continue;
+            }
+            let tp = &mut vm.heap.get_mut(t).props;
+            if t_empty {
+                *tp = ps;
+            } else {
+                for (k, p) in ps.iter() {
+                    if let Some(i) = tp.position(k) {
+                        tp.at_mut(i).slot = p.slot.clone();
+                    } else {
+                        tp.insert(k.clone(), p.clone());
+                    }
+                }
+            }
             continue;
         }
         for k in vm.own_keys(s)? {

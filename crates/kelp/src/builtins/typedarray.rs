@@ -527,6 +527,11 @@ fn set(vm: &mut Vm, c: &Call) -> JsResult {
                 let bytes = bytes_of(vm, &st, slen);
                 let at = tt.byte_offset + off * tt.kind.size();
                 vm.buf_mut(tt.buffer).data[at..at + bytes.len()].copy_from_slice(&bytes);
+            } else if st.buffer != tt.buffer {
+                for i in 0..slen {
+                    let v = vm.ta_read(*so, i).unwrap_or(Value::Num(0.0));
+                    vm.ta_write(target, off + i, &v);
+                }
             } else {
                 let vals: Vec<Value> = (0..slen)
                     .map(|i| vm.ta_read(*so, i).unwrap_or(Value::Num(0.0)))

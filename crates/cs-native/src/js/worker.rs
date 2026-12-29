@@ -458,6 +458,7 @@ impl Start {
             sandbox: Sandbox::default(),
             base: None,
             standards: true,
+            xhtml: false,
         };
         if !self.module {
             let client = self.env.client.clone();

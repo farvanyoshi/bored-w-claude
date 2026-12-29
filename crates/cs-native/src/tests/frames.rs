@@ -983,6 +983,26 @@ fn standards_mode_without_a_doctype() {
     }
 }
 
+/// XHTML is read as XML: CDATA sections, `<x/>`, and scripts that see what
+/// is before them.
+#[test]
+fn xhtml_pages_are_xml() {
+    let page = r#"<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><script src="a.js"/>
+        <style><![CDATA[ div { height: 30px } ]]></style></head>
+        <body><div id="a"/><script><![CDATA[ seen = 1 < 2 && !document.getElementById("b"); ]]></script>
+        <div id="b"/></body></html>"#;
+    let mut h = H::open(&[
+        ("index.html", "<!doctype html><iframe src=p.xhtml></iframe>"),
+        ("p.xhtml", page),
+        ("a.js", "first = document.body === null"),
+    ]);
+    h.wait_frame(
+        &[0],
+        "[seen, first, a.offsetHeight, a.childNodes.length, b.previousElementSibling.localName].join()",
+        "true,true,30,0,script",
+    );
+}
+
 /// A script of a frame that replaces its document asks for something of the
 /// old one in the same turn: that must not reach the new one.
 #[test]

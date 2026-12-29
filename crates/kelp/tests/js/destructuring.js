@@ -169,3 +169,61 @@ test("generator return() inside a pattern closes, keeping return()'s error", () 
   throws(RangeError, () => gen.return());
   eq(log, ["return"]);
 });
+
+test("array-literal swap fast path preserves order and falls back if Symbol.iterator changes", () => {
+  function run() {
+    let a = [1, 2, 3];
+    [a[0], a[2]] = [a[2], a[0]];
+    eq(a, [3, 2, 1]);
+    let x = 10, y = 20;
+    [x, y] = [y, x];
+    eq([x, y], [20, 10]);
+    const o = { p: 1, q: 2 };
+    [o.p, o.q] = [o.q, o.p];
+    eq([o.p, o.q], [2, 1]);
+  }
+  run();
+
+  const log = [];
+  const lhs = (name) => {
+    log.push("obj-" + name);
+    return { set v(val) { log.push("set-" + name + "=" + val); } };
+  };
+  const rhs = (val) => { log.push("rhs-" + val); return val; };
+  function order() {
+    [lhs("a").v, lhs("b").v] = [rhs(1), rhs(2)];
+  }
+  order();
+  eq(log, ["rhs-1", "rhs-2", "obj-a", "set-a=1", "obj-b", "set-b=2"]);
+
+  const orig = Array.prototype[Symbol.iterator];
+  try {
+    let used = 0;
+    Array.prototype[Symbol.iterator] = function* () { used++; yield 99; yield 88; };
+    function fallback() {
+      let p = 0, q = 0;
+      [p, q] = [1, 2];
+      return [p, q];
+    }
+    eq(fallback(), [99, 88]);
+    eq(used, 1);
+  } finally {
+    Array.prototype[Symbol.iterator] = orig;
+  }
+
+  // mutating Array.prototype[Symbol.iterator] while evaluating RHS triggers fallback
+  try {
+    function mutateRhs() {
+      let p = 0, q = 0;
+      const flip = () => {
+        Array.prototype[Symbol.iterator] = function* () { yield 7; yield 8; };
+        return 1;
+      };
+      [p, q] = [flip(), 2];
+      return [p, q];
+    }
+    eq(mutateRhs(), [7, 8]);
+  } finally {
+    Array.prototype[Symbol.iterator] = orig;
+  }
+});

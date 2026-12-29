@@ -213,3 +213,15 @@ test("a proxy's has and deleteProperty traps run, and their errors propagate", (
   eq(log.indexOf("has a") >= 0, true);
   eq(log.indexOf("delete a") >= 0, true);
 });
+
+test("destructuring resolves with binding before property read and default", () => {
+  const scope = { x: 0 };
+  const log = [];
+  const p = new Proxy(scope, {
+    has(t, k) { if (k === "x") log.push("has:x"); return k in t; },
+  });
+  const src = { get a() { log.push("get:a"); return 5; } };
+  with (p) { ({ a: x } = src); }
+  eq(scope.x, 5);
+  eq(log.slice(0, 2).join(","), "has:x,get:a");
+});

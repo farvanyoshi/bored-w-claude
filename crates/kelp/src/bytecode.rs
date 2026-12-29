@@ -286,6 +286,8 @@ pub enum Op {
     // iteration
     /// obj → iteratorRecord
     GetIter,
+    /// jump to target if Array.prototype[Symbol.iterator] was replaced
+    JumpIfNotArrayIter(u32),
     /// rec → rec value, or jump (keeping rec) when done
     IterNext(u32),
     /// rec → rec value (undefined once done)
@@ -373,6 +375,7 @@ impl Op {
             | Op::JumpIfNotNullishKeep(t)
             | Op::JumpIfNullishPop(t, _)
             | Op::JumpIfNotUndefKeep(t)
+            | Op::JumpIfNotArrayIter(t)
             | Op::WithBase(_, t)
             | Op::WithGetBase(_, t)
             | Op::WithGetBaseThis(_, t)
@@ -402,6 +405,7 @@ impl Op {
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
             Op::JumpIfNullishPop(_, n) => Op::JumpIfNullishPop(t, n),
             Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
+            Op::JumpIfNotArrayIter(_) => Op::JumpIfNotArrayIter(t),
             Op::WithBase(c, _) => Op::WithBase(c, t),
             Op::WithGetBase(c, _) => Op::WithGetBase(c, t),
             Op::WithGetBaseThis(c, _) => Op::WithGetBaseThis(c, t),
