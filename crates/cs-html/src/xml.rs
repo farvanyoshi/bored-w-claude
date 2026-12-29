@@ -412,7 +412,9 @@ mod tests {
             "{out}"
         );
         let first = doc.node(ROOT).first_child.unwrap();
-        assert!(matches!(&doc.node(first).data, cs_dom::NodeData::Doctype { name } if name == "html"));
+        assert!(
+            matches!(&doc.node(first).data, cs_dom::NodeData::Doctype { name } if name == "html")
+        );
     }
 
     #[test]

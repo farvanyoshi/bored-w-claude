@@ -10,7 +10,7 @@ use cs_css::ComputedStyle;
 use crate::boxes::{drawn_marker, marker_size, BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
 use crate::{
-    absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, reuse, table, Basis, Ctx,
+    absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, reuse, table, AbsAt, Basis, Ctx,
 };
 
 /// A set of adjoining margins being collapsed: the largest positive and the
@@ -418,6 +418,8 @@ pub(crate) struct Constraints {
     pub width: WidthMode,
     /// Forced border-box height (flex stretch, table rows).
     pub height: Option<f32>,
+    /// Percentages in the box don't resolve against `height`.
+    pub soft: bool,
     /// Establish a new BFC regardless of style (flex items, cells).
     pub bfc_root: bool,
     /// `text-align` of the parent, which can align blocks too.
@@ -433,6 +435,7 @@ impl Constraints {
             cb_h,
             width,
             height: None,
+            soft: false,
             bfc_root: false,
             align: TextAlign::Left,
             rtl: false,
@@ -471,6 +474,8 @@ pub(crate) struct Laid {
     /// Baselines relative to the border-box top.
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// Border-box height that the content alone would give it.
+    pub content_h: f32,
     /// Set by `measure_item` when `frag` has only a size: the constraints to
     /// lay the box out with (see `finish_item`).
     pub again: Option<Constraints>,
@@ -479,7 +484,7 @@ pub(crate) struct Laid {
 /// What `measure_item` keeps: the constraints and the box's identity, and
 /// what came out, without fragments.
 pub(crate) type MeasureKey = (*const LBox, u64, [u32; 6]);
-pub(crate) type Measured = (f32, f32, [f32; 4], Option<f32>, Option<f32>);
+pub(crate) type Measured = ([f32; 3], [f32; 4], Option<f32>, Option<f32>);
 
 /// Lay out a flex or grid item to learn its size. Containers do this before
 /// they lay the item out again at its final size, so nested ones would
@@ -500,7 +505,8 @@ pub(crate) fn measure_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, c: Constraints, stamp
         l.again = Some(c);
     }
     let r = l.frag.rect;
-    let v = (r.w, r.h, l.margin, l.first_baseline, l.last_baseline);
+    let size = [r.w, r.h, l.content_h];
+    let v = (size, l.margin, l.first_baseline, l.last_baseline);
     ctx.measured.borrow_mut().insert(key, v);
     l
 }
@@ -518,14 +524,14 @@ fn measure_key(b: &LBox, c: &Constraints, stamp: u64) -> MeasureKey {
         mode,
         w.to_bits(),
         opt(c.height),
-        c.bfc_root as u32,
+        c.bfc_root as u32 | (c.soft as u32) << 1,
     ];
     (b, stamp, size)
 }
 
 #[inline(never)]
 fn measured(b: &LBox, c: &Constraints, v: Measured) -> Laid {
-    let (w, h, margin, first_baseline, last_baseline) = v;
+    let ([w, h, content_h], margin, first_baseline, last_baseline) = v;
     let r = Rect::new(0.0, 0.0, w, h);
     Laid {
         frag: Fragment::new(b.node, b.style.clone(), FragKind::Box, r),
@@ -534,6 +540,7 @@ fn measured(b: &LBox, c: &Constraints, v: Measured) -> Laid {
         collapsed_through: false,
         first_baseline,
         last_baseline,
+        content_h,
         again: Some(*c),
     }
 }
@@ -810,12 +817,28 @@ fn lay_out_box<'a>(
 
     // ---- heights ----
     let forced_h = c.height.map(|bh| (bh - pbv).max(0.0));
+    let soft_h = forced_h.filter(|_| c.soft && !is_table && !replaced);
+    // what a flex or grid container goes by without a definite height
+    let limits = match soft_h {
+        Some(h) => (h, h),
+        // (the limits of a fieldset are not those of the box in it)
+        None if b.legend.is_some() || b.node.is_some_and(|n| ctx.doc.is(n, "fieldset")) => {
+            (0.0, f32::MAX)
+        }
+        None => (
+            clamp_height(s, 0.0, c.cb_h, pbv),
+            clamp_height(s, f32::MAX, c.cb_h, pbv),
+        ),
+    };
     let spec_h = spec_height(s, c.cb_h, pbv).map(|h| clamp_height(s, h, c.cb_h, pbv));
     // `aspect-ratio`: the width decides an automatic height
     let ratio_h = ratio_height(b, cw, pbh, pbv)
         .filter(|_| forced_h.is_none() && spec_h.is_none())
         .map(|h| clamp_height(s, h, c.cb_h, pbv));
-    let definite_h = forced_h.or(spec_h).or(ratio_h);
+    let definite_h = match soft_h {
+        Some(_) => None,
+        None => forced_h.or(spec_h).or(ratio_h),
+    };
     // quirks mode: percentages see through boxes of automatic height, and
     // `html` and `body` fill the window
     let is = |tag| b.node.is_some_and(|n| ctx.doc.is(n, tag));
@@ -875,8 +898,8 @@ fn lay_out_box<'a>(
         }
     } else {
         match b.kind {
-            BoxKind::Block(BlockKind::Flex) => flex::layout(ctx, b, cw, definite_h),
-            BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h),
+            BoxKind::Block(BlockKind::Flex) => flex::layout(ctx, b, cw, definite_h, limits),
+            BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h, limits),
             BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
                 let span_w = ctx.span_w.get();
@@ -942,23 +965,24 @@ fn lay_out_box<'a>(
     // (content that doesn't fit makes the box taller than its ratio, unless
     // it is clipped or `min-height` says otherwise)
     let grows = ratio_h.is_some() && ratio_grows(s);
+    let mut natural_h = out.height;
+    if !collapse_bottom {
+        natural_h += out.mb_pending.resolve();
+    }
     let mut ch = match definite_h.filter(|_| !grows) {
         Some(h) => h,
         None => {
-            let mut h = out.height;
-            if !collapse_bottom {
-                h += out.mb_pending.resolve();
-            }
+            let mut h = natural_h;
             h = h.max(fills.unwrap_or(0.0)).max(ratio_h.unwrap_or(0.0));
             // size containment: as if empty
             if is_size_contained(b) && s.container_type == ContainerType::Size {
                 h = 0.0;
             }
-            clamp_height(s, h.max(0.0), c.cb_h, pbv)
+            soft_h.unwrap_or_else(|| clamp_height(s, h.max(0.0), c.cb_h, pbv))
         }
     };
     if let Some((rw, rh)) = rsize {
-        ch = rh;
+        ch = forced_h.unwrap_or(rh);
         // made wider or narrower than its own width: the ratio decides
         if (rw - cw).abs() > 0.01 && spec_h.is_none() && c.height.is_none() && !block_math {
             if let Some(r) = replaced_ratio(ctx, b).filter(|r| *r > 0.0) {
@@ -1004,7 +1028,12 @@ fn lay_out_box<'a>(
     if positioned {
         ctx.positioned.borrow_mut().pop();
     }
+    let content_h = match replaced {
+        true => frag.rect.h,
+        false => natural_h.max(0.0) + pbv + legend_extra,
+    };
     Laid {
+        content_h,
         frag,
         margin: [mt, mr, mb, ml],
         mb_out,
@@ -1423,6 +1452,22 @@ fn replaced_ratio(ctx: &Ctx, b: &LBox) -> Option<f32> {
         .or_else(|| natural_size(ctx, b, None, 0.0).1)
 }
 
+/// The border-box width that a replaced box `h` tall gets from its ratio.
+pub(crate) fn width_for(ctx: &Ctx, b: &LBox, h: f32, cb_w: f32) -> Option<f32> {
+    let s = &b.style;
+    let pad = padding(s, cb_w);
+    let pbh = hsum(&pad) + hsum(&s.border_width);
+    let pbv = vsum(&pad) + vsum(&s.border_width);
+    let ratio = replaced_ratio(ctx, b).filter(|_| s.width_is_auto())?;
+    let w = (h - pbv).max(0.0) * ratio;
+    Some(clamp_width(s, w, Some(cb_w), pbh) + pbh)
+}
+
+/// The height a replaced box has without its own limits, if it has one.
+pub(crate) fn natural_height(ctx: &Ctx, b: &LBox, pbh: f32) -> Option<f32> {
+    Some(natural_size(ctx, b, None, pbh).0?.1)
+}
+
 /// The natural size and ratio of a replaced box; `pbh` is its horizontal
 /// padding and border.
 fn natural_size(
@@ -1648,14 +1693,14 @@ pub(crate) fn layout_root<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Fragment {
 }
 
 /// Lay out an absolutely positioned box against its containing block
-/// (padding box `cb`, document coordinates); `stat` is its static
-/// position, of its right edge if `rtl`. Returns the fragment in document
-/// coordinates.
+/// (padding box `cb`, document coordinates); `at` is where in `stat` its
+/// static position is. Returns the fragment in document coordinates.
 pub(crate) fn layout_abs<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
     cb: Rect,
-    stat: (f32, f32),
+    stat: Rect,
+    at: AbsAt,
     rtl: bool,
 ) -> Fragment {
     let s = &b.style;
@@ -1674,10 +1719,10 @@ pub(crate) fn layout_abs<'a>(
     let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
     let room = cb.w - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml0 - mr0 - pbh;
     let room = if left.is_none() && right.is_none() {
-        let beside = if rtl {
-            stat.0 - cb.x
-        } else {
-            cb.x + cb.w - stat.0
+        let beside = match at[0].0 {
+            0.0 => cb.x + cb.w - stat.x,
+            1.0 => stat.x + stat.w - cb.x,
+            _ => 0.0,
         };
         (beside - ml0 - mr0 - pbh).max(room.min(cb.w))
     } else {
@@ -1775,16 +1820,29 @@ pub(crate) fn layout_abs<'a>(
         }
         _ => (mt0, mb0),
     };
+    // where the margin box starts in its static position; a safe one moves
+    // only if it doesn't fit in the containing block either
+    let place = |i: usize, (pos, room): (f32, f32), size: f32, (lo, len): (f32, f32), start| {
+        let (at, safe) = at[i];
+        let free = room - size;
+        let p = pos + free * at;
+        match safe && free < 0.0 && (p < lo || p + size > lo + len) {
+            true => pos + free * start,
+            false => p,
+        }
+    };
     let x = match (left, right) {
         (Some(l), r) if r.is_none() || !rtl => cb.x + l + ml,
         (_, Some(r)) => cb.x + cb.w - r - mr - bw,
-        _ if rtl => stat.0 - mr - bw,
-        _ => stat.0 + ml,
+        _ => {
+            let start = if rtl { 1.0 } else { 0.0 };
+            place(0, (stat.x, stat.w), ml + bw + mr, (cb.x, cb.w), start) + ml
+        }
     };
     let y = match (top, bottom) {
         (Some(t), _) => cb.y + t + mt,
         (None, Some(bo)) => cb.y + cb.h - bo - mb - bh,
-        (None, None) => stat.1 + mt,
+        (None, None) => place(1, (stat.y, stat.h), mt + bh + mb, (cb.y, cb.h), 0.0) + mt,
     };
     f.positioned = true;
     absolutize(&mut f, x, y);
