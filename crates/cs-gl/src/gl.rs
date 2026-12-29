@@ -2152,11 +2152,15 @@ impl Gl {
         let mut row = self.option(0x0cf2, 0).max(0) as usize;
         let align = self.option(0x0cf5, 4).clamp(1, 8) as usize;
         let (data, size, stride, from, fmt, ty, skip);
+        // a picture's height: it is turned as a whole, data piece by piece
+        let mut whole = None;
         let held;
         match (image.map(|i| &a.0[i]), a.0.get(k + 2)) {
             (Some(Arg::Image(iw, ih, px, _)), _) => {
-                if *iw < w || *ih < h {
-                    return self.fail(VALUE);
+                // (rows of a picture are as long as it is)
+                skip = [0x0cf4, 0x0cf3, 0x806d].map(|s| self.option(s, 0).max(0) as usize);
+                if skip[0] + w as usize > *iw as usize {
+                    return self.fail(OPERATION);
                 }
                 held = match multiply {
                     true => px
@@ -2169,7 +2173,8 @@ impl Gl {
                     false => px.clone(),
                 };
                 (data, size, stride) = (&held[..], 4, *iw as usize * 4);
-                (from, fmt, ty, skip) = (0, 0x1908, 0x1401, [0; 3]);
+                (from, fmt, ty) = (0, 0x1908, 0x1401);
+                whole = Some(*ih as usize);
             }
             (_, Some(Arg::Bytes(b, each))) => {
                 (fmt, ty) = (a.u(k), a.u(k + 1));
@@ -2194,10 +2199,16 @@ impl Gl {
         let n = w as usize;
         for z in 0..d as usize {
             for y in 0..h as usize {
-                let line = if flip { h as usize - 1 - y } else { y };
-                let start =
-                    from + ((z + skip[2]) * tall + line + skip[1]) * stride + skip[0] * size;
-                let Some(src) = data.get(start..start + n * size) else {
+                let line = match whole {
+                    None if flip => h as usize - 1 - y,
+                    _ => y,
+                };
+                let mut rows = (z + skip[2]).saturating_mul(tall) + line + skip[1];
+                if let Some(all) = whole.filter(|_| flip) {
+                    rows = all.checked_sub(rows + 1).unwrap_or(usize::MAX);
+                }
+                let start = rows.saturating_mul(stride).saturating_add(from) + skip[0] * size;
+                let Some(src) = data.get(start..start.saturating_add(n * size)) else {
                     return self.fail(OPERATION);
                 };
                 let to = ((at[2] as usize + z) * l.h as usize + at[1] as usize + y) * l.w as usize
