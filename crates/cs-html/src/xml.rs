@@ -1,13 +1,14 @@
-//! A small XML parser for SVG documents (an SVG file used as an image) and
-//! for `DOMParser`.
+//! A small XML parser for XHTML pages, SVG documents (an SVG file used as an
+//! image) and `DOMParser`.
 //!
 //! It reads elements, attributes (quoted with `"` or `'`), text, CDATA
 //! sections and character and entity references (the HTML named
-//! references, a superset of XML's five), and skips the XML declaration,
-//! processing instructions, comments and the doctype (with its internal
-//! subset; entities declared there are not expanded, so entity expansion
-//! attacks do nothing). Elements go in the SVG namespace, except where a
-//! default namespace declaration says XHTML (`foreignObject` content). A
+//! references, a superset of XML's five), comments and the doctype's name
+//! (entities declared in its internal subset are not expanded, so entity
+//! expansion attacks do nothing), and skips the XML declaration and
+//! processing instructions. Elements go in the SVG namespace (in XHTML
+//! pages: the HTML one), except where a default namespace declaration says
+//! otherwise (`foreignObject` content). A
 //! `svg:` prefix is dropped; other prefixed names (`xlink:href`) are kept
 //! as written.
 //!
@@ -114,135 +115,199 @@ fn element_name(raw: &str, parent_ns: Namespace, attrs: &[Attr]) -> (String, Nam
 /// Parse the XML document `src` into a new document.
 pub fn parse(src: &str) -> Document {
     let mut doc = Document::new();
-    let mut p = P {
-        s: src,
-        b: src.as_bytes(),
-        i: 0,
-    };
-    // the open elements and their namespaces
-    let mut open: Vec<(NodeId, Namespace)> = vec![(ROOT, Namespace::Svg)];
-    let mut nodes = 0usize;
-    // a byte order mark
-    if p.starts("\u{feff}") {
-        p.i += 3;
-    }
-    while p.i < p.b.len() && nodes < MAX_NODES {
-        let parent = open.last().map(|o| o.0).unwrap_or(ROOT);
-        if p.b[p.i] != b'<' {
-            let start = p.i;
-            while p.i < p.b.len() && p.b[p.i] != b'<' {
-                p.i += 1;
-            }
-            // text outside the root element is not content
-            if parent != ROOT {
-                let t = decode_entities(&p.s[start..p.i], false);
-                append_text(&mut doc, parent, &t);
-                nodes += 1;
-            }
-            continue;
+    let mut p = Parser::new(src, Namespace::Svg);
+    while p.run(&mut doc).is_some() {}
+    doc
+}
+
+/// The parser, which stops after each script so that it can run.
+pub(crate) struct Parser {
+    src: String,
+    at: usize,
+    /// The open elements and their namespaces.
+    open: Vec<(NodeId, Namespace)>,
+    nodes: usize,
+}
+
+impl Parser {
+    /// `ns` is what elements get that no `xmlns` speaks for.
+    pub fn new(src: &str, ns: Namespace) -> Parser {
+        Parser {
+            src: src.to_string(),
+            // a byte order mark
+            at: if src.starts_with('\u{feff}') { 3 } else { 0 },
+            open: vec![(ROOT, ns)],
+            nodes: 0,
         }
-        if p.starts("<!--") {
-            p.i += 4;
-            p.skip_past("-->");
-        } else if p.starts("<![CDATA[") {
-            p.i += 9;
-            let start = p.i;
-            let end = match p.s[start..].find("]]>") {
-                Some(k) => start + k,
-                None => p.b.len(),
-            };
-            if parent != ROOT {
-                append_text(&mut doc, parent, &p.s[start..end]);
-                nodes += 1;
+    }
+
+    /// What is not parsed yet.
+    pub fn rest(&self) -> &str {
+        &self.src[self.at..]
+    }
+
+    /// Parse up to the end of the next XHTML script, or (None) of the input.
+    pub fn run(&mut self, doc: &mut Document) -> Option<NodeId> {
+        let src = std::mem::take(&mut self.src);
+        let mut p = P {
+            s: &src,
+            b: src.as_bytes(),
+            i: self.at,
+        };
+        let script = self.step(&mut p, doc);
+        self.at = p.i;
+        self.src = src;
+        script
+    }
+
+    /// (what is inside a template does not run)
+    fn is_script(&self, doc: &Document, n: NodeId) -> bool {
+        doc.is(n, "script") && !self.open.iter().any(|&(o, _)| doc.is(o, "template"))
+    }
+
+    fn step(&mut self, p: &mut P, doc: &mut Document) -> Option<NodeId> {
+        while p.i < p.b.len() && self.nodes < MAX_NODES {
+            if self.nodes & 0xFFF == 0xFFF {
+                cs_mem::check(); // the memory budget (F9)
             }
-            p.i = (end + 3).min(p.b.len());
-        } else if p.starts("<?") {
-            p.skip_past("?>");
-        } else if p.starts("<!") {
-            p.i += 2;
-            p.doctype();
-        } else if p.starts("</") {
-            p.i += 2;
-            let name = p.name().to_string();
-            p.skip_past(">");
-            let name = name.strip_prefix("svg:").unwrap_or(&name);
-            // close up to the matching open element; ignore a stray end tag
-            if let Some(k) = open
-                .iter()
-                .rposition(|&(n, _)| n != ROOT && doc.tag(n).is_some_and(|t| t == name))
-            {
-                open.truncate(k);
-            }
-        } else {
-            p.i += 1;
-            let raw = p.name().to_string();
-            if raw.is_empty() {
-                break; // `<` that starts nothing: a syntax error
-            }
-            let mut attrs: Vec<Attr> = Vec::new();
-            let mut self_closing = false;
-            loop {
-                p.ws();
-                if p.i >= p.b.len() {
-                    break;
+            let parent = self.open.last().map(|o| o.0).unwrap_or(ROOT);
+            // what is inside a template goes to its contents
+            let parent = doc.ensure_template_content(parent).unwrap_or(parent);
+            if p.b[p.i] != b'<' {
+                let start = p.i;
+                while p.i < p.b.len() && p.b[p.i] != b'<' {
+                    p.i += 1;
                 }
-                match p.b[p.i] {
-                    b'>' => {
-                        p.i += 1;
+                // text outside the root element is not content
+                if parent != ROOT {
+                    let t = decode_entities(&p.s[start..p.i], false);
+                    append_text(doc, parent, &t);
+                    self.nodes += 1;
+                }
+                continue;
+            }
+            if p.starts("<!--") {
+                p.i += 4;
+                let start = p.i;
+                let end = if p.skip_past("-->") { p.i - 3 } else { p.i };
+                let c = doc.create_comment(&p.s[start..end]);
+                doc.append_child(parent, c);
+                self.nodes += 1;
+            } else if p.starts("<![CDATA[") {
+                p.i += 9;
+                let start = p.i;
+                let end = match p.s[start..].find("]]>") {
+                    Some(k) => start + k,
+                    None => p.b.len(),
+                };
+                if parent != ROOT {
+                    append_text(doc, parent, &p.s[start..end]);
+                    self.nodes += 1;
+                }
+                p.i = (end + 3).min(p.b.len());
+            } else if p.starts("<?") {
+                p.skip_past("?>");
+            } else if p.starts("<!") {
+                p.i += 2;
+                p.name(); // `DOCTYPE`
+                p.ws();
+                let name = p.name().to_string();
+                p.doctype();
+                if parent == ROOT && doc.document_element().is_none() {
+                    let d = doc.create_doctype(&name);
+                    doc.append_child(ROOT, d);
+                }
+            } else if p.starts("</") {
+                p.i += 2;
+                let name = p.name().to_string();
+                p.skip_past(">");
+                let name = name.strip_prefix("svg:").unwrap_or(&name);
+                // close up to the matching open element; ignore a stray end tag
+                let same = |n| doc.tag(n).is_some_and(|t| t.eq_ignore_ascii_case(name));
+                if let Some(k) = self.open.iter().rposition(|&(n, _)| n != ROOT && same(n)) {
+                    let closed = self.open[k].0;
+                    self.open.truncate(k);
+                    if self.is_script(doc, closed) {
+                        return Some(closed);
+                    }
+                }
+            } else {
+                p.i += 1;
+                let raw = p.name().to_string();
+                if raw.is_empty() {
+                    break; // `<` that starts nothing: a syntax error
+                }
+                let mut attrs: Vec<Attr> = Vec::new();
+                let mut self_closing = false;
+                loop {
+                    p.ws();
+                    if p.i >= p.b.len() {
                         break;
                     }
-                    b'/' => {
-                        self_closing = true;
-                        p.i += 1;
-                    }
-                    _ => {
-                        let an = p.name().to_string();
-                        if an.is_empty() {
-                            // junk: skip one byte
+                    match p.b[p.i] {
+                        b'>' => {
                             p.i += 1;
-                            continue;
+                            break;
                         }
-                        p.ws();
-                        let mut value = String::new();
-                        if p.b.get(p.i) == Some(&b'=') {
+                        b'/' => {
+                            self_closing = true;
                             p.i += 1;
+                        }
+                        _ => {
+                            let an = p.name().to_string();
+                            if an.is_empty() {
+                                // junk: skip one byte
+                                p.i += 1;
+                                continue;
+                            }
                             p.ws();
-                            match p.b.get(p.i) {
-                                Some(&q @ (b'"' | b'\'')) => {
-                                    p.i += 1;
-                                    let start = p.i;
-                                    while p.i < p.b.len() && p.b[p.i] != q {
+                            let mut value = String::new();
+                            if p.b.get(p.i) == Some(&b'=') {
+                                p.i += 1;
+                                p.ws();
+                                match p.b.get(p.i) {
+                                    Some(&q @ (b'"' | b'\'')) => {
                                         p.i += 1;
+                                        let start = p.i;
+                                        while p.i < p.b.len() && p.b[p.i] != q {
+                                            p.i += 1;
+                                        }
+                                        value = decode_entities(&p.s[start..p.i], true);
+                                        p.i = (p.i + 1).min(p.b.len());
                                     }
-                                    value = decode_entities(&p.s[start..p.i], true);
-                                    p.i = (p.i + 1).min(p.b.len());
-                                }
-                                _ => {
-                                    // unquoted (not XML, but seen)
-                                    let v = p.name().to_string();
-                                    value = decode_entities(&v, true);
+                                    _ => {
+                                        // unquoted (not XML, but seen)
+                                        let v = p.name().to_string();
+                                        value = decode_entities(&v, true);
+                                    }
                                 }
                             }
-                        }
-                        // attribute value whitespace is normalized
-                        let value = value.replace(['\n', '\r', '\t'], " ");
-                        if attrs.len() < MAX_ATTRS && !attrs.iter().any(|a| a.name == an) {
-                            attrs.push(Attr { name: an, value });
+                            // attribute value whitespace is normalized
+                            let value = value.replace(['\n', '\r', '\t'], " ");
+                            if attrs.len() < MAX_ATTRS && !attrs.iter().any(|a| a.name == an) {
+                                attrs.push(Attr { name: an, value });
+                            }
                         }
                     }
                 }
-            }
-            let parent_ns = open.last().map(|o| o.1).unwrap_or(Namespace::Svg);
-            let (name, ns) = element_name(&raw, parent_ns, &attrs);
-            let el = doc.create_element(&name, ns, attrs);
-            doc.append_child(parent, el);
-            nodes += 1;
-            if !self_closing && open.len() < MAX_DEPTH {
-                open.push((el, ns));
+                let parent_ns = self.open.last().map(|o| o.1).unwrap_or(Namespace::Svg);
+                let (name, ns) = element_name(&raw, parent_ns, &attrs);
+                let el = doc.create_element(&name, ns, attrs);
+                doc.append_child(parent, el);
+                self.nodes += 1;
+                if self_closing {
+                    if self.is_script(doc, el) {
+                        return Some(el);
+                    }
+                } else if self.open.len() < MAX_DEPTH {
+                    self.open.push((el, ns));
+                }
             }
         }
+        // the end, a syntax error or too many nodes
+        p.i = p.b.len();
+        None
     }
-    doc
 }
 
 /// Append text to `parent`, merging with a text node it ends with.
@@ -322,6 +387,33 @@ mod tests {
                <svg><style><![CDATA[rect { fill: red } a > b]]></style><text>&b;</text></svg>"
             ),
             "<svg><style>rect { fill: red } a > b</><text>&b;</></>"
+        );
+    }
+
+    #[test]
+    fn xhtml_stops_after_each_script() {
+        let mut doc = Document::new();
+        let mut p = Parser::new(
+            "<!DOCTYPE html><html xmlns='http://www.w3.org/1999/xhtml'><script>a &lt; b</script>\
+             <template><p/><script/></template><script src='x'/><p>end</p></html>",
+            Namespace::Html,
+        );
+        let first = p.run(&mut doc).expect("the first script");
+        assert_eq!(doc.text_content(first), "a < b");
+        assert!(p.rest().starts_with("<template>"));
+        let second = p.run(&mut doc).expect("the second script");
+        assert_eq!(doc.attr(second, "src"), Some("x"));
+        assert_eq!(p.run(&mut doc), None);
+        assert!(p.rest().is_empty());
+        let mut out = String::new();
+        dump(&doc, ROOT, &mut out);
+        assert!(
+            out.ends_with("<template(html)></><script(html) src=\"x\"></><p(html)>end</></>"),
+            "{out}"
+        );
+        let first = doc.node(ROOT).first_child.unwrap();
+        assert!(
+            matches!(&doc.node(first).data, cs_dom::NodeData::Doctype { name } if name == "html")
         );
     }
 

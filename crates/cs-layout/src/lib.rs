@@ -28,6 +28,7 @@ pub mod boxes;
 pub mod fragment;
 pub mod stats;
 
+mod align;
 mod block;
 mod ellipsis;
 mod flex;
@@ -264,9 +265,15 @@ pub(crate) struct AbsBox<'a> {
     pub id: u32,
     /// Containing block element (None: initial containing block / viewport).
     pub cb: Option<NodeId>,
-    /// Its static position is where its right edge goes.
+    /// Its containing block runs right to left.
     pub rtl: bool,
+    pub at: AbsAt,
 }
+
+/// Where an absolutely positioned box goes in the room of its static
+/// position, per axis: the fraction of the free space before it, and whether
+/// it starts at the start when it doesn't fit.
+pub(crate) type AbsAt = [(f32, bool); 2];
 
 /// The height percentages are of, when definite.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -361,8 +368,20 @@ impl<'a> Ctx<'a> {
         &self,
         b: &'a LBox,
         cb: Option<NodeId>,
+        pos: (f32, f32),
+        rtl: bool,
+    ) -> Fragment {
+        let start = if rtl { 1.0 } else { 0.0 };
+        self.defer_abs_at(b, cb, pos, rtl, [(start, false), (0.0, false)])
+    }
+
+    fn defer_abs_at(
+        &self,
+        b: &'a LBox,
+        cb: Option<NodeId>,
         (x, y): (f32, f32),
         rtl: bool,
+        at: AbsAt,
     ) -> Fragment {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
@@ -373,7 +392,7 @@ impl<'a> Ctx<'a> {
         } else {
             cb
         };
-        self.abs.borrow_mut().push(AbsBox { b, id, cb, rtl });
+        self.abs.borrow_mut().push(AbsBox { b, id, cb, rtl, at });
         Fragment::new(
             b.node,
             b.style.clone(),
@@ -405,18 +424,21 @@ impl AbsAmong {
         self.negative += usize::from(order < 0);
     }
 
-    pub(crate) fn positioned(&mut self, placeholder: Fragment) {
-        self.found.push((self.zero, placeholder));
+    pub(crate) fn positioned<'a>(&mut self, ctx: &Ctx<'a>, b: &'a LBox, at: AbsAt, rtl: bool) {
+        let f = ctx.defer_abs_at(b, ctx.nearest_positioned(), (0.0, 0.0), rtl, at);
+        self.found.push((self.zero, f));
     }
 
     /// `items`: the items' fragments, in order-modified document order.
-    pub(crate) fn merge_into(self, items: &mut Vec<Fragment>) {
+    /// `size`: of the container's content box.
+    pub(crate) fn merge_into(self, items: &mut Vec<Fragment>, size: (f32, f32)) {
         if self.found.is_empty() {
             return;
         }
         let mut rest = std::mem::take(items).into_iter();
         let mut taken = 0;
-        for (zero, placeholder) in self.found {
+        for (zero, mut placeholder) in self.found {
+            (placeholder.rect.w, placeholder.rect.h) = size;
             let at = self.negative + zero;
             items.extend(rest.by_ref().take(at - taken));
             taken = at;
@@ -583,16 +605,16 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
         }
         // containing blocks (padding boxes) and static positions
         let mut cbs: HashMap<NodeId, Rect> = HashMap::new();
-        let mut statics: HashMap<u32, (f32, f32, bool)> = HashMap::new();
+        let mut statics: HashMap<u32, (Rect, bool)> = HashMap::new();
         fn scan(
             f: &Fragment,
             fixed: bool,
             cbs: &mut HashMap<NodeId, Rect>,
-            statics: &mut HashMap<u32, (f32, f32, bool)>,
+            statics: &mut HashMap<u32, (Rect, bool)>,
         ) {
             let fixed = fixed || f.fixed;
             if let FragKind::Placeholder(id) = f.kind {
-                statics.insert(id, (f.rect.x, f.rect.y, fixed));
+                statics.insert(id, (f.rect, fixed));
             }
             if f.positioned {
                 if let Some(n) = f.node {
@@ -621,13 +643,13 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
         scan(root, false, &mut cbs, &mut statics);
         let mut done: HashMap<u32, (Fragment, bool)> = HashMap::new();
         for ab in &pending {
-            let (sx, sy, in_fixed) = statics.get(&ab.id).copied().unwrap_or((0.0, 0.0, false));
+            let (stat, in_fixed) = statics.get(&ab.id).copied().unwrap_or_default();
             let fixed = ab.b.style.position == cs_css::style::Position::Fixed && ab.cb.is_none();
             // an inline box without a line has no fragment
             let cb = ab.cb.and_then(|n| cbs.get(&n)).copied();
             let loose = cb.is_none();
             let cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
-            let mut f = block::layout_abs(ctx, ab.b, cb, (sx, sy), ab.rtl);
+            let mut f = block::layout_abs(ctx, ab.b, cb, stat, ab.at, ab.rtl);
             f.fixed = fixed && !in_fixed;
             done.insert(ab.id, (f, loose));
         }
@@ -663,6 +685,9 @@ mod tests;
 
 #[cfg(test)]
 mod grid_tests;
+
+#[cfg(test)]
+mod flex_tests;
 
 #[cfg(test)]
 mod flow_tests;

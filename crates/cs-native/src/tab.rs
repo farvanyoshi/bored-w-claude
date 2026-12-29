@@ -845,7 +845,6 @@ impl TabCore {
                 }
                 let mut init = self.init_for(&r.url, nav.from.as_ref(), Some(&r));
                 let mime = r.mime();
-                init.standards = mime == "application/xhtml+xml";
                 let url = r.url.clone();
                 let shown = mime.is_empty()
                     || mime == "text/html"
@@ -863,6 +862,7 @@ impl TabCore {
                     self.download(&r)
                 } else if mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml"
                 {
+                    init.xhtml = mime == "application/xhtml+xml";
                     r.text()
                 } else if mime.starts_with("image/") {
                     format!("<!doctype html><title>{}</title><body style=\"margin:0;background:#1e1e1e;text-align:center\"><img src=\"{}\" style=\"max-width:100%\">", esc(&url.file_name()), esc(&url.to_string()))

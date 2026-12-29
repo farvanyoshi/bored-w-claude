@@ -38,7 +38,7 @@ pub(crate) struct Memo {
     /// The [`Fragment::memo`] of what came out, or 0 if only the sizes can
     /// be used again.
     id: u32,
-    size: (f32, f32),
+    size: [f32; 3],
     margin: [f32; 4],
     mb_out: Margin,
     collapsed_through: bool,
@@ -168,7 +168,8 @@ pub(crate) fn key(
         | (c.bfc_root as u32) << 5
         | (b.is_adapted() as u32) << 6
         | ((c.align.block_share() * 2.0) as u32) << 7
-        | (c.rtl as u32) << 9;
+        | (c.rtl as u32) << 9
+        | (c.soft as u32) << 10;
     let (cw, ch) = (c.cb_w.to_bits(), opt(c.cb_h));
     Some([flags, cw, ch, w.to_bits(), opt(c.height)])
 }
@@ -183,7 +184,7 @@ pub(crate) fn find(ctx: &Ctx, b: &LBox, c: &Constraints, key: &Key) -> Option<La
     let mut frags = ctx.reuse.frags.borrow_mut();
     let known = memos.iter().find(|m| m.key == *key);
     if let Some(m) = known {
-        let r = Rect::new(0.0, 0.0, m.size.0, m.size.1);
+        let r = Rect::new(0.0, 0.0, m.size[0], m.size[1]);
         let frag = if let Some(mut f) = frags.take(m.id) {
             f.rel = [f.rect.x, f.rect.y, 0.0];
             f.reused = Reused::Taken;
@@ -210,6 +211,7 @@ pub(crate) fn find(ctx: &Ctx, b: &LBox, c: &Constraints, key: &Key) -> Option<La
                 collapsed_through: m.collapsed_through,
                 first_baseline: m.baselines[0],
                 last_baseline: m.baselines[1],
+                content_h: m.size[2],
                 again: None,
             });
         }
@@ -265,7 +267,7 @@ pub(crate) fn record(
     let m = Memo {
         key,
         id,
-        size: (laid.frag.rect.w, laid.frag.rect.h),
+        size: [laid.frag.rect.w, laid.frag.rect.h, laid.content_h],
         margin: laid.margin,
         mb_out: laid.mb_out,
         collapsed_through: laid.collapsed_through,
