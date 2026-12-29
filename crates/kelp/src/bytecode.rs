@@ -133,7 +133,7 @@ pub enum Op {
     InitFields,
 
     // objects and arrays
-    NewObject,
+    NewObject(u32),
     NewArray(u32),
     /// arr v → arr
     ArrayPush,

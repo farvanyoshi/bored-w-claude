@@ -4239,7 +4239,17 @@ impl<'a> Gen<'a> {
     }
 
     fn object(&mut self, props: &'a [ObjProp]) -> R<()> {
-        self.emit(Op::NewObject);
+        let cap = props
+            .iter()
+            .filter(|p| match p.kind {
+                PropKind::Spread => false,
+                PropKind::Init => {
+                    matches!(p.key, PropName::Computed(_)) || static_key(&p.key) != "__proto__"
+                }
+                _ => true,
+            })
+            .count();
+        self.emit(Op::NewObject(cap.min(u32::MAX as usize) as u32));
         for p in props {
             match p.kind {
                 PropKind::Spread => {

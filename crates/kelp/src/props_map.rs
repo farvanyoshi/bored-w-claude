@@ -224,6 +224,9 @@ impl PropMap {
     pub fn reserve(&mut self, n: usize) {
         self.vals.reserve(n);
     }
+    pub fn reserve_exact(&mut self, n: usize) {
+        self.vals.reserve_exact(n);
+    }
     pub fn position(&self, k: &PropKey) -> Option<usize> {
         match &self.keys {
             Keys::None => None,

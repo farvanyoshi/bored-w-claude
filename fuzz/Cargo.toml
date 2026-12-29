@@ -1,0 +1,27 @@
+# Coverage-guided fuzzing (cargo-fuzz, libFuzzer) of cs-fuzz's targets. A
+# workspace of its own: nothing here is built, linted or shipped with cellsurf,
+# and its outside crates stay out of the main Cargo.lock. See README.md.
+[package]
+name = "cs-covfuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cs-fuzz = { path = "../crates/cs-fuzz" }
+cs-mem = { path = "../crates/cs-mem" }
+kelp = { path = "../crates/kelp" }
+
+[[bin]]
+name = "target"
+path = "fuzz_targets/target.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
