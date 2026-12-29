@@ -2406,8 +2406,11 @@ impl Vm {
                             tri!(self.init_instance(ff, this));
                         }
                     }
-                    Op::NewObject => {
+                    Op::NewObject(cap) => {
                         let o = self.new_object();
+                        if cap > 0 {
+                            self.heap.get_mut(o).props.reserve_exact(cap as usize);
+                        }
                         self.stack.push(Value::Obj(o));
                     }
                     Op::NewArray(cap) => {
