@@ -1,6 +1,12 @@
 # CI for cellsurf. Only the `chromium` job builds and runs the Chromium engine
 # (cs-cef): its tests need a 262 MB download, cached between runs. Everything
 # else builds with --no-default-features.
+#
+# The required check names are `fmt, clippy, tests`, `Chromium engine`,
+# `test262 baseline` and `web-platform-tests baseline`. Each of those is a
+# final job that fails unless every job it waits for succeeded: a skipped or
+# cancelled job counts as a failure there, because GitHub counts a skipped
+# required check as passed.
 name: CI
 
 on:
@@ -17,8 +23,8 @@ env:
   NATIVE: --workspace --exclude cs-cef --no-default-features
 
 jobs:
-  check:
-    name: fmt, clippy, tests
+  build:
+    name: fmt, clippy, tests (build)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -34,6 +40,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
       - run: cargo fmt --all -- --check
       - run: cargo clippy $NATIVE --all-targets --release -- -D warnings
       - run: cargo test $NATIVE --release
@@ -41,10 +48,59 @@ jobs:
         run: cargo doc $NATIVE --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - name: Native engine tests under GC stress
-        run: KELP_GC_STRESS=7 cargo test --release -p cs-native
-      - name: Hostile pages under a 4 GiB memory limit (F9)
-        run: cargo build --release -p cellsurf --no-default-features && tools/hostile-memory.sh
+
+  gc-stress:
+    name: Native engine tests under GC stress
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fonts used by the layout and end-to-end tests
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core fonts-liberation
+      - name: Toolchain (pinned in rust-toolchain.toml)
+        run: (rustup show active-toolchain || rustup toolchain install) && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-gc-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-gc-${{ runner.os }}-
+      - run: KELP_GC_STRESS=7 cargo test --release -p cs-native
+
+  hostile-memory:
+    name: Hostile pages under a 4 GiB memory limit (F9)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fonts used by the hostile pages
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core fonts-liberation
+      - name: Toolchain (pinned in rust-toolchain.toml)
+        run: (rustup show active-toolchain || rustup toolchain install) && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-hostile-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-hostile-${{ runner.os }}-
+      - run: cargo build --release -p cellsurf --no-default-features && tools/hostile-memory.sh
+
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-24.04
+    needs: [build, gc-stress, hostile-memory]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Every job above must succeed
+        run: |
+          for r in "${{ needs.build.result }}" "${{ needs.gc-stress.result }}" "${{ needs.hostile-memory.result }}"; do
+            if [ "$r" != success ]; then echo "a job it waits for ended as: $r"; exit 1; fi
+          done
 
   chromium:
     name: Chromium engine
@@ -70,6 +126,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: cargo-cef-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-cef-${{ runner.os }}-
       - run: cargo clippy -p cs-cef -p cellsurf --all-targets --release -- -D warnings
       - run: cargo test -p cs-cef --release
       - run: cargo run --release -- --install-chromium
@@ -107,6 +164,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-test262-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-test262-${{ runner.os }}-
       - name: Fetch test262 at the pinned commit
         run: |
           git init -q "$RUNNER_TEMP/test262"
@@ -119,10 +177,17 @@ jobs:
       - name: Listed Intl tests pass
         run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --list crates/kelp/test262/intl402.txt
 
-  wpt:
-    name: web-platform-tests baseline
+  # The standards suite, split over four machines. Shard i runs every fourth
+  # test of the full list (`--shard i/4`) and fails on any test that loses a
+  # pass, so together the shards check every test the single run did.
+  wpt-shard:
+    name: web-platform-tests shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - name: Fonts the scores were measured with
@@ -136,7 +201,19 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-wpt-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-wpt-${{ runner.os }}-
       - name: Fetch web-platform-tests at the pinned commit
         run: crates/cs-wpt/fetch.sh "$RUNNER_TEMP/wpt"
-      - name: No test may lose passes
-        run: cargo run --release -p cs-wpt -- --root "$RUNNER_TEMP/wpt" --baseline crates/cs-wpt/baseline.tsv
+      - name: No test in this shard may lose passes
+        run: cargo run --release -p cs-wpt -- --root "$RUNNER_TEMP/wpt" --shard ${{ matrix.shard }}/4 --baseline crates/cs-wpt/baseline.tsv
+
+  wpt:
+    name: web-platform-tests baseline
+    runs-on: ubuntu-24.04
+    needs: wpt-shard
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Every shard must succeed
+        run: |
+          if [ "${{ needs.wpt-shard.result }}" != success ]; then echo "a shard ended as: ${{ needs.wpt-shard.result }}"; exit 1; fi

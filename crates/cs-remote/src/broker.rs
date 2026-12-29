@@ -19,6 +19,9 @@ use crate::wire::{send, weigh};
 
 /// Requests under way at once; more are refused.
 const MAX_REQUESTS: usize = 256;
+/// Speakers open at once. A page process plays all its sound through one;
+/// the rest is room for one that is closing as the next opens.
+const MAX_SPEAKERS: usize = 4;
 /// Bytes of a request: room for three long addresses.
 const MAX_REQUEST: usize = 128 << 10;
 /// Bytes of samples taken at a time.
@@ -115,7 +118,30 @@ fn answer(mut s: UnixStream, files: &Files) -> io::Result<()> {
             };
             send(&mut s, &blocked)
         }
-        Request::Sound => play(s),
+        Request::Sound => {
+            static OPEN: AtomicUsize = AtomicUsize::new(0);
+            match Speaker::take(&OPEN) {
+                Some(_held) => play(s),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+/// One of the [`MAX_SPEAKERS`], given back when it is dropped.
+struct Speaker<'a>(&'a AtomicUsize);
+
+impl<'a> Speaker<'a> {
+    fn take(open: &'a AtomicUsize) -> Option<Speaker<'a>> {
+        let more = |n| (n < MAX_SPEAKERS).then_some(n + 1);
+        open.fetch_update(SeqCst, SeqCst, more).ok()?;
+        Some(Speaker(open))
+    }
+}
+
+impl Drop for Speaker<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
     }
 }
 
@@ -145,5 +171,20 @@ fn play(mut s: UnixStream) -> io::Result<()> {
         let pcm: Vec<f32> = bytes.chunks_exact(4).map(sample).collect();
         device.write(&pcm)?;
         s.write_all(&(device.delay() as u32).to_le_bytes())?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_process_cannot_open_speakers_without_end() {
+        let open = AtomicUsize::new(0);
+        let mut held: Vec<_> = (0..MAX_SPEAKERS).map(|_| Speaker::take(&open)).collect();
+        assert!(held.iter().all(Option::is_some));
+        assert!(Speaker::take(&open).is_none());
+        held.pop();
+        assert!(Speaker::take(&open).is_some());
     }
 }

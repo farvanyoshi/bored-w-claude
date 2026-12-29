@@ -1862,7 +1862,21 @@ impl Parser {
         if !crate::stack::ok() {
             return Err(self.err(crate::stack::MESSAGE));
         }
-        let mut left = self.unary()?;
+        let mut left = if min <= 7 && !self.no_in {
+            if let T::Private(n) = self.tok.t.clone() {
+                self.bump()?;
+                if !self.is_kw("in") {
+                    return Err(self.unexpected());
+                }
+                self.bump()?;
+                let rhs = self.binary(8)?;
+                Expr::PrivateIn(n, Box::new(rhs))
+            } else {
+                self.unary()?
+            }
+        } else {
+            self.unary()?
+        };
         loop {
             let Some((op, prec, right_assoc)) = bin_op(&self.tok.t, self.no_in) else {
                 break;
@@ -2291,15 +2305,6 @@ impl Parser {
                 self.check_identifier(&n, t.escaped)?;
                 self.bump()?;
                 Ok(Expr::Ident(n, t.line))
-            }
-            T::Private(n) => {
-                self.bump()?;
-                if !self.is_kw("in") {
-                    return Err(self.unexpected());
-                }
-                self.bump()?;
-                let rhs = self.binary(8)?;
-                Ok(Expr::PrivateIn(n, Box::new(rhs)))
             }
             _ => Err(self.unexpected()),
         }
