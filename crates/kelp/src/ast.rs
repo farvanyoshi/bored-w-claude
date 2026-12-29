@@ -303,6 +303,8 @@ pub enum Expr {
     OptChain(Box<Expr>),
     SuperMember(MemberProp),
     SuperCall(Vec<ArrElem>, u32),
+    /// Default derived constructor `super(...args)` forwarding raw args without `@@iterator`.
+    SuperCallForward(u32),
     Seq(Vec<Expr>),
     Yield {
         arg: Option<Box<Expr>>,

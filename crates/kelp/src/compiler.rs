@@ -933,6 +933,7 @@ impl Resolver {
                 self.member_prop(prop, s);
             }
             Expr::SuperMember(p) => self.member_prop(p, s),
+            Expr::SuperCallForward(_) => {}
             Expr::SuperCall(args, _) => args.iter().for_each(|a| self.expr(&a.expr, s)),
             Expr::Seq(v) => v.iter().for_each(|x| self.expr(x, s)),
             Expr::Yield { arg, .. } => {
@@ -3488,6 +3489,10 @@ impl<'a> Gen<'a> {
                 }
             }
             Expr::SuperMember(p) => self.super_get(p)?,
+            Expr::SuperCallForward(line) => {
+                self.mark_line(*line);
+                self.emit(Op::SuperCallForward);
+            }
             Expr::SuperCall(args, line) => {
                 self.mark_line(*line);
                 match self.args(args)? {
@@ -4325,7 +4330,11 @@ fn compile_function(
     // parameters
     let simple = f.simple_params();
     // The arguments object exists before parameter defaults run.
-    let mut needs_args = f.rest.is_some();
+    let mut needs_args = f.rest.is_some()
+        || matches!(
+            f.body.as_slice(),
+            [Stmt::Expr(Expr::SuperCallForward(_), _)]
+        );
     for key in ["arguments", "%arguments"] {
         if let Some(&vi) = r.scopes[fs].names.get(key) {
             if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {

@@ -2904,16 +2904,17 @@ impl Vm {
                             Some(v) => self.stack.push(v),
                         }
                     }
-                    Op::SuperCall(_) | Op::SuperCallSpread => {
+                    Op::SuperCall(_) | Op::SuperCallSpread | Op::SuperCallForward => {
                         self.frames[fi].pc = pc;
                         let args: Vec<Value> = match op {
                             Op::SuperCall(n) => {
                                 self.stack.drain(self.stack.len() - n as usize..).collect()
                             }
-                            _ => {
+                            Op::SuperCallSpread => {
                                 let arr = pop!();
                                 self.array_items(&arr)
                             }
+                            _ => self.frames[fi].args.clone().unwrap_or_default(),
                         };
                         let func = self.frames[fi].func;
                         let nt = self.frames[fi].new_target;
