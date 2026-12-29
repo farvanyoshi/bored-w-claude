@@ -565,6 +565,7 @@ wrap_load_handler! {
             let Some(frame) = frame else { return };
             let script = CefString::from(crate::bridge::copies(&self.shared.borrow().env.copy_token).as_str());
             frame.execute_java_script(Some(&script), None, 0);
+            frame.execute_java_script(Some(&CefString::from(cdp::PASSKEYS)), None, 0);
             if frame.is_main() == 0 {
                 return;
             }
@@ -703,10 +704,12 @@ wrap_life_span_handler! {
                     h.was_hidden(1);
                 }
             }
+            // (the first page waits for the last of these)
             if headless {
+                cdp::refuse_passkeys(&self.shared, cdp::Call::Ignore);
                 cdp::ask_without_display(&self.shared);
             } else {
-                cdp::load_pending(&self.shared);
+                cdp::refuse_passkeys(&self.shared, cdp::Call::Ready);
             }
         }
 

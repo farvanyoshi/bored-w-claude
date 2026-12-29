@@ -910,6 +910,60 @@ setInterval(()=>document.title=location.hostname[0]+' ratio '+devicePixelRatio,1
     );
 }
 
+/// A passkey request is refused at once, in a frame of another site too, and
+/// no authenticator is claimed (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_refuses_passkeys_at_once() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    // (the page's first script, so that nothing can come before the answers)
+    let page = r#"<!doctype html><title>asking</title><script>
+const key={publicKey:{challenge:new Uint8Array(32),rp:{name:'t'},
+  user:{id:new Uint8Array(8),name:'t',displayName:'t'},pubKeyCredParams:[{type:'public-key',alg:-7}]}};
+const no=p=>p.then(()=>'made',e=>e.name);
+const abort=new AbortController();
+const autofill=no(navigator.credentials.get({...key,mediation:'conditional',signal:abort.signal}));
+const frame=new Promise(r=>onmessage=e=>r(e.data));
+(async()=>{
+  const said=[await no(navigator.credentials.create(key)), await no(navigator.credentials.get(key)),
+    await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+    await PublicKeyCredential.isConditionalMediationAvailable()];
+  abort.abort();
+  said.push(await autofill, await frame);
+  document.title=said.join(' ');
+})();
+const f=document.createElement('iframe');
+f.allow='publickey-credentials-get *';
+f.src='http://localhost:'+location.port+'/frame';
+document.documentElement.append(f);
+</script>"#;
+    let inner = r#"<!doctype html><script>
+// (as a click would: another site's frame is reached only once it loads)
+onload=()=>setTimeout(()=>navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}})
+  .then(()=>'made',e=>e.name).then(n=>parent.postMessage('frame:'+n,'*')),500);
+</script>"#;
+    let port = serve(vec![("/", page.to_string()), ("/frame", inner.to_string())]);
+    let home = temp_home("cef-passkeys");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &["--engine", "cef", "--headless", "--temp-profile", &url],
+        &home,
+    );
+    // (the status line: a tab's title is cut shorter)
+    t.wait_for("the refusals", Duration::from_secs(30), |s| {
+        s.row_text(ROWS as usize - 1).contains(
+            "NotAllowedError NotAllowedError false false AbortError frame:NotAllowedError",
+        )
+    });
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
 /// Downloads never overwrite a file, and links with awkward labels or inside
 /// an SVG get hints that work (needs CEF: `CELLSURF_E2E_CEF=1`).
 #[test]
