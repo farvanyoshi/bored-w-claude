@@ -1420,6 +1420,21 @@ impl Vm {
             unreachable!()
         };
         let (code, env) = (c.code.clone(), c.env);
+        let code = if let Some(lazy) = &code.lazy {
+            let real = match lazy.realize() {
+                Ok(c) => c,
+                Err(e) => {
+                    self.stack.truncate(fpos);
+                    return self.throw(ErrKind::Syntax, e.msg);
+                }
+            };
+            if let Kind::Closure(c) = &mut self.heap.get_mut(fo).kind {
+                c.code = real.clone();
+            }
+            real
+        } else {
+            code
+        };
         if !construct && matches!(code.kind, FnKind::ClassCtor | FnKind::DerivedCtor) {
             self.stack.truncate(fpos);
             let n = code.name.to_rust();
