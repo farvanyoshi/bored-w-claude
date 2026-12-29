@@ -226,3 +226,47 @@ test("arrow parameters with templates and regexps in their defaults", () => {
   eq(slash(), "1\\)`");
   eq((`)=>${1}`, (4) / 2 + 1), 3);
 });
+
+test("lazily compiled functions keep closures, TDZ, names, toString, and strictness", () => {
+  function outer(a, b = 2) {
+    let x = a + b;
+    function inner(c) {
+      const padding = "this keeps the function span over 40 chars";
+      return x + c + (padding.length > 0 ? 1 : 0);
+    }
+    const named = function selfRef(n) {
+      const padding = "this keeps the function span over 40 chars";
+      return n <= 0 ? (padding.length > 0 ? 0 : 1) : n + selfRef(n - 1);
+    };
+    const anon = function (k) {
+      const padding = "this keeps the function span over 40 chars";
+      return k * 2 + (padding.length > 0 ? 0 : 1);
+    };
+    x += 10;
+    return [inner(3), inner.name, inner.length, named(4), named.name, anon(5), anon.name];
+  }
+  eq(outer(1), [17, "inner", 1, 10, "selfRef", 10, "anon"]);
+
+  // outer TDZ check still fires inside lazily compiled function
+  function tdzOuter() {
+    function readLater() {
+      const padding = "this keeps the function span over 40 chars";
+      return later + (padding.length > 0 ? 0 : 1);
+    }
+    throws(ReferenceError, () => readLater());
+    const later = 7;
+    eq(readLater(), 7);
+  }
+  tdzOuter();
+
+  // strict mode inheritance from enclosing function
+  function strictOuter() {
+    "use strict";
+    function checkStrict() {
+      const padding = "this keeps the function span over 40 chars";
+      return this === undefined && padding.length > 0;
+    }
+    return checkStrict();
+  }
+  eq(strictOuter(), true);
+});

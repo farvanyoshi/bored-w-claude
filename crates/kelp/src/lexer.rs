@@ -183,6 +183,10 @@ impl Lexer {
         l
     }
 
+    pub fn set_line(&mut self, line: u32) {
+        self.line = line;
+    }
+
     pub fn source_slice(&self, start: usize, end: usize) -> String {
         self.src[start.min(self.src.len())..end.min(self.src.len())]
             .iter()

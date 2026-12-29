@@ -3001,6 +3001,44 @@ pub fn parse(src: &str) -> Result<Program, SyntaxError> {
     Ok(program)
 }
 
+/// Re-parse a single ordinary `function` that was already validated by
+/// `parse` + `early::check_program` during script load.
+pub fn parse_lazy_function(
+    src: &str,
+    strict: bool,
+    named_expr: bool,
+    line: u32,
+) -> Result<Function, SyntaxError> {
+    let _entry = crate::stack::Entry::new();
+    let mut lex = Lexer::new(src);
+    lex.set_line(line);
+    let tok = lex.next()?;
+    let mut p = Parser {
+        lex,
+        tok,
+        prev_end: 0,
+        strict,
+        ctx: Ctx::default(),
+        no_in: false,
+        sites: 0,
+        source: src.into(),
+        module: false,
+        has_tla: false,
+        imports: Vec::new(),
+        exports: Vec::new(),
+        requests: Vec::new(),
+    };
+    if !p.eat_kw("function")? {
+        return Err(p.err("Expected 'function'"));
+    }
+    let mut f = p.function(false, 0, line, false)?;
+    f.named_expr = named_expr;
+    if p.tok.t != T::Eof {
+        return Err(p.unexpected());
+    }
+    Ok(f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -479,6 +479,8 @@ pub struct Code {
     pub evals: Vec<Rc<crate::compiler::EvalSite>>,
     /// Direct eval code (runs in a frame that shares the caller's `this`).
     pub is_eval: bool,
+    /// Deferred function body, compiled on first call.
+    pub lazy: Option<Box<crate::compiler::LazyFn>>,
 }
 
 impl Code {

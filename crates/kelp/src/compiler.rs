@@ -124,6 +124,73 @@ pub struct CompileError {
     pub line: u32,
 }
 
+/// Deferred ordinary `function`, compiled on its first call from `source`.
+#[derive(Debug)]
+pub struct LazyFn {
+    source: Rc<str>,
+    start: usize,
+    end: usize,
+    line: u32,
+    strict: bool,
+    named_expr: bool,
+    name_hint: Option<JsStr>,
+    file: Rc<str>,
+    outer: Rc<Vec<Scope>>,
+    compiled: std::cell::OnceCell<Rc<Code>>,
+}
+
+impl LazyFn {
+    pub fn realize(&self) -> R<Rc<Code>> {
+        if let Some(c) = self.compiled.get() {
+            return Ok(c.clone());
+        }
+        let _entry = crate::stack::Entry::new();
+        let slice = self
+            .source
+            .get(self.start..self.end)
+            .ok_or_else(|| CompileError {
+                msg: "Invalid lazy function source span".into(),
+                line: self.line,
+            })?;
+        let f = crate::parser::parse_lazy_function(slice, self.strict, self.named_expr, self.line)
+            .map_err(|e| CompileError {
+                msg: e.msg,
+                line: e.line,
+            })?;
+        let frozen = self.outer.len();
+        let mut r = Resolver {
+            scopes: (*self.outer).clone(),
+            refs: Vec::new(),
+            param_ctx: Vec::new(),
+            seq: 0,
+            strict_stack: vec![self.strict],
+            too_deep: false,
+            module: None,
+            annexb: crate::fxhash::map(),
+            has_with: false,
+            evals: Vec::new(),
+            frozen,
+            eval_vars: Vec::new(),
+        };
+        r.function(&f, frozen - 1);
+        if r.too_deep {
+            return Err(CompileError {
+                msg: crate::stack::MESSAGE.into(),
+                line: self.line,
+            });
+        }
+        r.finish();
+        let hint = self.name_hint.as_ref().map(|s| s.to_rust());
+        let mut code =
+            compile_function(&r, &f, Rc::from(slice), self.file.clone(), hint.as_deref())?;
+        if let Some(inner) = Rc::get_mut(&mut code) {
+            inner.source = Some((self.source.clone(), self.start, self.end));
+        }
+        let _ = self.compiled.set(code.clone());
+        Ok(code)
+    }
+}
+
 struct Resolver {
     scopes: Vec<Scope>,
     refs: Vec<(usize, Name, u32, Vec<usize>)>,
@@ -1048,11 +1115,11 @@ impl Resolver {
                         .get(&name)
                         .is_some_and(|&vi| !param_visible(self.scopes[c].vars[vi].kind));
                 if let Some(&vi) = self.scopes[c].names.get(&name).filter(|_| !hidden) {
-                    if self.scopes[c].func != ref_func {
+                    if c >= self.frozen && self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
                     }
                     let v = &mut self.scopes[c].vars[vi];
-                    if v.tdz_able {
+                    if c >= self.frozen && v.tdz_able {
                         let at = closure.unwrap_or(seq);
                         if !matches!(v.init_seq, Some(i) if i < at) {
                             v.tdz = true;
@@ -1217,6 +1284,12 @@ struct Gen<'a> {
     evals: Vec<Rc<EvalSite>>,
     /// Compiling direct eval code.
     is_eval: bool,
+    /// Cached outer scope snapshots keyed by parent scope index (`None` if ineligible).
+    outer_cache: crate::fxhash::FxHashMap<usize, Option<Rc<Vec<Scope>>>>,
+    /// Cached `self.source.is_ascii()` so `can_defer` is O(1).
+    source_ascii: bool,
+    /// Compile immediately-invoked function expressions eagerly.
+    eager_fn: bool,
 }
 
 type R<T> = Result<T, CompileError>;
@@ -1231,6 +1304,7 @@ impl<'a> Gen<'a> {
         _kind: FnKind,
     ) -> Gen<'a> {
         let nlocals = r.scopes[scope].nlocals;
+        let source_ascii = source.is_ascii();
         Gen {
             r,
             ops: Vec::new(),
@@ -1254,6 +1328,9 @@ impl<'a> Gen<'a> {
             errors: Vec::new(),
             evals: Vec::new(),
             is_eval: false,
+            outer_cache: crate::fxhash::map(),
+            source_ascii,
+            eager_fn: false,
         }
     }
 
@@ -1719,8 +1796,121 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn outer_for(&mut self, parent: usize) -> Option<Rc<Vec<Scope>>> {
+        if let Some(cached) = self.outer_cache.get(&parent) {
+            return cached.clone();
+        }
+        let mut ids = Vec::new();
+        let mut cur = Some(parent);
+        let mut ok = true;
+        while let Some(id) = cur {
+            let sc = &self.r.scopes[id];
+            if sc.dyn_obj.is_some()
+                || sc.eval_sloppy
+                || !sc.param_ctx.is_empty()
+                || sc.vars.iter().any(|v| v.kind == DeclKind::Private)
+            {
+                ok = false;
+                break;
+            }
+            ids.push(id);
+            cur = sc.parent;
+        }
+        if !ok {
+            self.outer_cache.insert(parent, None);
+            return None;
+        }
+        ids.reverse();
+        let mut remap = crate::fxhash::map();
+        for (new_i, &old_i) in ids.iter().enumerate() {
+            remap.insert(old_i, new_i);
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for &old_i in &ids {
+            let mut sc = self.r.scopes[old_i].clone();
+            sc.parent = sc.parent.map(|p| remap[&p]);
+            sc.func = remap.get(&sc.func).copied().unwrap_or(0);
+            for v in &mut sc.vars {
+                v.inited.set(false);
+            }
+            out.push(sc);
+        }
+        let rc = Rc::new(out);
+        self.outer_cache.insert(parent, Some(rc.clone()));
+        Some(rc)
+    }
+
+    fn try_defer(&mut self, f: &Function) -> Option<Rc<Vec<Scope>>> {
+        if self.eager_fn || self.is_eval || self.r.module.is_some() {
+            return None;
+        }
+        if f.kind != FnKind::Normal || f.is_async || f.is_gen {
+            return None;
+        }
+        if f.span.1 <= f.span.0 || f.span.1 - f.span.0 < 40 {
+            return None;
+        }
+        if !self.source_ascii
+            || !self
+                .source
+                .get(f.span.0..f.span.1)
+                .is_some_and(|s| s.starts_with("function"))
+        {
+            return None;
+        }
+        self.outer_for(self.scope)
+    }
+
     fn compile_fn(&mut self, f: &Function, name_hint: Option<&str>) -> R<u32> {
-        let code = compile_function(self.r, f, self.source.clone(), self.file.clone(), name_hint)?;
+        let code = if let Some(outer) = self.try_defer(f) {
+            let name = f
+                .name
+                .as_deref()
+                .filter(|n| !n.is_empty())
+                .or(name_hint)
+                .unwrap_or("");
+            let name = if name == "*default*" { "default" } else { name };
+            let nparams = f.params.len() as u32;
+            let length = f.params.iter().take_while(|p| p.default.is_none()).count() as u32;
+            let lazy = Box::new(LazyFn {
+                source: self.source.clone(),
+                start: f.span.0,
+                end: f.span.1,
+                line: f.line,
+                strict: f.strict,
+                named_expr: f.named_expr,
+                name_hint: name_hint.map(JsStr::new),
+                file: self.file.clone(),
+                outer,
+                compiled: std::cell::OnceCell::new(),
+            });
+            Rc::new(Code {
+                name: JsStr::new(name),
+                ops: Vec::new(),
+                consts: Vec::new(),
+                funcs: Vec::new(),
+                templates: Vec::new(),
+                lines: Vec::new(),
+                nparams,
+                length,
+                nlocals: 0,
+                kind: FnKind::Normal,
+                is_async: false,
+                is_gen: false,
+                strict: f.strict,
+                needs_args: true,
+                is_script: false,
+                source: Some((self.source.clone(), f.span.0, f.span.1)),
+                file: self.file.clone(),
+                caches: std::cell::OnceCell::new(),
+                module: None,
+                evals: Vec::new(),
+                is_eval: false,
+                lazy: Some(lazy),
+            })
+        } else {
+            compile_function(self.r, f, self.source.clone(), self.file.clone(), name_hint)?
+        };
         self.funcs.push(code);
         Ok(self.funcs.len() as u32 - 1)
     }
@@ -2982,6 +3172,17 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         match inner_opt.unwrap_or(callee) {
+            Expr::Function(f) => {
+                let prev = self.eager_fn;
+                self.eager_fn = true;
+                let idx = self.compile_fn(f, None);
+                self.eager_fn = prev;
+                self.emit(Op::Closure(idx?));
+                if optional {
+                    self.opt_jump(0);
+                }
+                self.emit(Op::Undef);
+            }
             Expr::Member {
                 obj,
                 prop,
@@ -4267,6 +4468,7 @@ impl<'a> Gen<'a> {
             module: self.r.module,
             evals: self.evals,
             is_eval: self.is_eval,
+            lazy: None,
         }))
     }
 }
