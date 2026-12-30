@@ -59,6 +59,9 @@ wrap_app! {
             // preserve the sandbox (`chromium_pages_run_in_a_sandbox`).
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
+            // The process that draws stops if its sandbox can't be set up,
+            // instead of going on without one.
+            add("gpu-sandbox-failures-fatal", Some("yes"));
             // The terminal can move what it shows by whole rows only.
             add("disable-smooth-scrolling", None);
             // No keyring prompts, and as little traffic the user did not ask
