@@ -54,7 +54,9 @@ wrap_app! {
                 Some(v) => cl.append_switch_with_value(Some(&CefString::from(k)), Some(&CefString::from(v))),
                 None => cl.append_switch(Some(&CefString::from(k))),
             };
-            // Software output: every frame arrives through OnPaint.
+            // Software output: every frame arrives through OnPaint. WebGL
+            // stays off with it: we keep `enable-unsafe-swiftshader` off to
+            // preserve the sandbox (`chromium_pages_run_in_a_sandbox`).
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
             // The terminal can move what it shows by whole rows only.

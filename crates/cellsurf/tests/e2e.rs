@@ -563,6 +563,14 @@ fn chromium_pages_run_in_a_sandbox() {
         let words = line.unwrap_or("").split_whitespace();
         words.map(String::from).collect()
     };
+    // ours, not another test's
+    let is_ours = |mut pid: String| {
+        while pid != us && pid != "0" && !pid.is_empty() {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
+            pid = field(&status.unwrap_or_default(), "PPid:").concat();
+        }
+        pid == us
+    };
     let mut renderers = 0;
     for p in std::fs::read_dir("/proc").unwrap().flatten() {
         let read = |f: &str| std::fs::read_to_string(p.path().join(f)).unwrap_or_default();
@@ -570,13 +578,7 @@ fn chromium_pages_run_in_a_sandbox() {
         if !cmdline.contains("--type=") {
             continue;
         }
-        // ours, not another test's
-        let mut pid = p.file_name().into_string().unwrap();
-        while pid != us && pid != "0" && !pid.is_empty() {
-            let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
-            pid = field(&status.unwrap_or_default(), "PPid:").concat();
-        }
-        if pid != us {
+        if !is_ours(p.file_name().into_string().unwrap()) {
             continue;
         }
         assert!(!cmdline.contains("--no-sandbox"), "{cmdline}");
@@ -589,6 +591,33 @@ fn chromium_pages_run_in_a_sandbox() {
         }
     }
     assert!(renderers > 0, "no confined renderer found");
+
+    // The one that draws for all pages has no namespaces, only the filter.
+    // It is a child of the first zygote, and sets the filter as it starts.
+    let parent_is_zygote = |status: &str| {
+        let parent = field(status, "PPid:").concat();
+        let parent = std::fs::read_to_string(format!("/proc/{parent}/cmdline"));
+        parent.unwrap_or_default().contains("--type=zygote")
+    };
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut filters = Vec::new();
+        for p in std::fs::read_dir("/proc").unwrap().flatten() {
+            let status = std::fs::read_to_string(p.path().join("status")).unwrap_or_default();
+            let pid = p.file_name().into_string().unwrap();
+            if field(&status, "NSpid:").len() == 1 && parent_is_zygote(&status) && is_ours(pid) {
+                filters.extend(field(&status, "Seccomp:"));
+            }
+        }
+        if !filters.is_empty() && filters.iter().all(|f| f == "2") {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the process that draws isn't confined: {filters:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 
