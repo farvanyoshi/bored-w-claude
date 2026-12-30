@@ -54,7 +54,8 @@ terminal emulator, and a hostile certificate authority.
   `nosniff`.
 - **Chromium's processes are confined** by its own sandbox, or it doesn't
   start (`cs-cef/src/sandbox.rs`, on macOS `macos.rs`). `--no-sandbox` is the
-  user's call.
+  user's call. WebGL is off in this engine: the setting for it stays off to
+  preserve the sandbox. The native engine draws WebGL itself.
 - **The native engine runs in a page process that may do next to nothing**
   (`cs-remote`): it can open the fonts, the certificates and its own cookies
   and storage, but not connect, start programs or signal others. On Linux
