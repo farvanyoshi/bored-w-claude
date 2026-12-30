@@ -1476,7 +1476,10 @@ fn col_contrib<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Contrib {
         let border_box = if s.border_box { v.max(pb) } else { v + pb };
         border_box + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0)
     };
-    let set = s.min_width.resolve_opt(None).filter(|_| s.width_kw.min.is_none());
+    let set = s
+        .min_width
+        .resolve_opt(None)
+        .filter(|_| s.width_kw.min.is_none());
     let minimum = if let Some(v) = set.filter(|_| s.width_is_auto()) {
         least(v)
     } else if s.width_is_auto() && s.overflow_x != Overflow::Visible && !b.is_replaced() {
@@ -1964,16 +1967,23 @@ fn place_down<'a>(
         g.rows.iter().map(|t| t.base).sum::<f32>() + gap * live_rows.saturating_sub(1) as f32;
     let first_row = g.items.iter().map(|it| it.r.0).min();
     let last_row = g.items.iter().map(|it| it.r.1).max();
-    // where the items end up, by row and column
-    let mut found: Vec<_> = Vec::with_capacity(placed.len());
+    // an item's final height can move its baseline further down
+    let mut shared = Shared::clone(&g.shared);
+    for ((it, laid), p) in g.items.iter().zip(&laid).zip(placed.iter()) {
+        if let Some((last, v)) = own_baseline(g, it, laid, p) {
+            let r = if last { it.r.1 } else { it.r.0 };
+            shared.entry((r, last)).and_modify(|at| *at = at.max(v));
+        }
+    }
+    let mut baselines = Baselines::default();
     for ((it, laid), p) in g.items.iter().zip(laid).zip(placed) {
         let cs = &it.b.style;
         let (y, ah) = extent(&g.rows, ys, it.r.0, it.r.1);
         let h = laid.frag.rect.h;
         let y_in = align_box(p.al, ah, h, (p.m[0], p.m[2]), false)
             + match own_baseline(g, it, &laid, p) {
-                Some((false, v)) => g.shared.get(&(it.r.0, false)).map_or(0.0, |at| at - v),
-                Some((true, v)) => g.shared.get(&(it.r.1, true)).map_or(0.0, |at| v - at),
+                Some((false, v)) => shared.get(&(it.r.0, false)).map_or(0.0, |at| at - v),
+                Some((true, v)) => shared.get(&(it.r.1, true)).map_or(0.0, |at| v - at),
                 None => 0.0,
             };
         let mut f = laid.frag;
@@ -1987,7 +1997,7 @@ fn place_down<'a>(
         f.rect.y = y + y_in + dy;
         let own = (laid.first_baseline, laid.last_baseline);
         let ends = (Some(it.r.0) == first_row, Some(it.r.1) == last_row);
-        found.push(((it.r.0, it.c.0), p.al, (y + y_in, h), own, ends));
+        baselines.item((it.r.0, it.c.0), p.al, (y + y_in, h), own, ends);
         out.children.push(f);
         out.empty = false;
     }
@@ -2002,11 +2012,6 @@ fn place_down<'a>(
     ]));
     abs.merge_into(&mut out.children, (cw, h));
     out.height = rows_total;
-    let mut baselines = Baselines::default();
-    found.lean_sort_by_key(|v| v.0);
-    for (_, al, at, own, ends) in found {
-        baselines.item(al, at, own, ends);
-    }
     (out.first_baseline, out.last_baseline) = baselines.of_container();
     out
 }

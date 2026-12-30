@@ -90,15 +90,17 @@ pub(crate) fn side(align: Align, own: bool, right: bool) -> Align {
 /// else the bottom of the first or last item.
 #[derive(Default)]
 pub(crate) struct Baselines {
-    first: Option<(u8, f32)>,
-    last: Option<(u8, f32)>,
+    first: Option<(u8, (usize, usize), f32)>,
+    last: Option<(u8, (usize, usize), f32)>,
 }
 
 impl Baselines {
-    /// Note the next item, `h` tall at `y`, with its first and last baseline;
-    /// `ends`: whether it is in the first line, and in the last.
+    /// Note an item, `h` tall at `y`, with its first and last baseline.
+    /// `order`: its line from the top and its place in it from the start;
+    /// `ends`: whether that is the first line, and the last.
     pub(crate) fn item(
         &mut self,
+        order: (usize, usize),
         al: Align,
         (y, h): (f32, f32),
         (first, last): (Option<f32>, Option<f32>),
@@ -106,17 +108,17 @@ impl Baselines {
     ) {
         let rank = |shared: bool, own: bool| if shared { 2 } else { own.into() };
         let r = rank(al == Align::Baseline && ends.0, first.is_some());
-        if self.first.is_none_or(|(s, _)| r > s) {
-            self.first = Some((r, y + first.unwrap_or(h)));
+        if self.first.is_none_or(|(s, o, _)| (r, o) > (s, order)) {
+            self.first = Some((r, order, y + first.unwrap_or(h)));
         }
         let r = rank(al == Align::LastBaseline && ends.1, last.is_some());
-        if self.last.is_none_or(|(s, _)| r >= s) {
-            self.last = Some((r, y + last.unwrap_or(h)));
+        if self.last.is_none_or(|(s, o, _)| (r, order) > (s, o)) {
+            self.last = Some((r, order, y + last.unwrap_or(h)));
         }
     }
 
     pub(crate) fn of_container(self) -> (Option<f32>, Option<f32>) {
-        (self.first.map(|v| v.1), self.last.map(|v| v.1))
+        (self.first.map(|v| v.2), self.last.map(|v| v.2))
     }
 }
 

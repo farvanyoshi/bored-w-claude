@@ -115,6 +115,17 @@ impl Axes {
         }
     }
 
+    /// Line `li` of `lines` as counted from the top, or from the start for
+    /// columns, and a number for the place of item `i` in it, likewise.
+    fn order(&self, li: usize, lines: usize, i: usize) -> (usize, usize) {
+        let li = if self.wrap_reverse {
+            lines - 1 - li
+        } else {
+            li
+        };
+        (li, if self.reverse { usize::MAX - i } else { i })
+    }
+
     /// Where the items of a line start, and the extra space between them.
     fn justify(&self, s: &ComputedStyle, free: f32, n: usize) -> (f32, f32) {
         let j = match s.justify_content {
@@ -601,11 +612,13 @@ fn layout_row<'a>(
             let (dx, dy) = rel_offset(&it.b.style, cw, ch);
             f.rect.x = x + dx;
             f.rect.y = y + dy;
+            let line = ax.order(li, lines.len(), i).0;
             baselines.item(
+                ax.order(li, lines.len(), i),
                 align_of(s, it.b),
                 (y, it.cross),
                 (laid.first_baseline, laid.last_baseline),
-                (li == 0, li + 1 == lines.len()),
+                (line == 0, line + 1 == lines.len()),
             );
             placed.push(f);
         }
@@ -839,7 +852,8 @@ fn layout_column<'a>(
             f.rect.x = x + dx;
             f.rect.y = y + dy;
             let own = (laid.first_baseline, laid.last_baseline);
-            baselines.item(Align::Normal, (y, f.rect.h), own, (true, true));
+            let order = ax.order(li, lines.len(), i);
+            baselines.item(order, Align::Normal, (y, f.rect.h), own, (true, true));
             placed.push(f);
         }
         cross_pos += lc + cross_gap + cross_between;
