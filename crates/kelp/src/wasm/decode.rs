@@ -543,9 +543,11 @@ fn decode_instr(r: &mut Reader) -> Result<Instr, WasmError> {
         0x10 => Instr::Call(r.u32_leb()?),
         0x11 => {
             let ty = r.u32_leb()?;
-            let tbl = r.byte()?;
-            if tbl != 0x00 {
-                return Err(WasmError::compile("zero byte expected after call_indirect"));
+            let tbl = r.u32_leb()?;
+            if tbl != 0 {
+                return Err(WasmError::compile(
+                    "zero table index expected after call_indirect",
+                ));
             }
             Instr::CallIndirect(ty)
         }
@@ -730,6 +732,22 @@ fn decode_instr(r: &mut Reader) -> Result<Instr, WasmError> {
         0xBD => Instr::I64ReinterpretF64,
         0xBE => Instr::F32ReinterpretI32,
         0xBF => Instr::F64ReinterpretI64,
+        0xC0 => Instr::I32Extend8S,
+        0xC1 => Instr::I32Extend16S,
+        0xC2 => Instr::I64Extend8S,
+        0xC3 => Instr::I64Extend16S,
+        0xC4 => Instr::I64Extend32S,
+        0xFC => match r.u32_leb()? {
+            0 => Instr::I32TruncSatF32S,
+            1 => Instr::I32TruncSatF32U,
+            2 => Instr::I32TruncSatF64S,
+            3 => Instr::I32TruncSatF64U,
+            4 => Instr::I64TruncSatF32S,
+            5 => Instr::I64TruncSatF32U,
+            6 => Instr::I64TruncSatF64S,
+            7 => Instr::I64TruncSatF64U,
+            sub => return Err(WasmError::compile(format!("illegal 0xfc sub-opcode {sub}"))),
+        },
 
         _ => return Err(WasmError::compile(format!("illegal opcode 0x{op:02x}"))),
     })

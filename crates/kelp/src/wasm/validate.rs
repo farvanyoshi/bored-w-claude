@@ -686,6 +686,22 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
             Instr::I64ReinterpretF64 => unop(&mut v, ValType::F64, ValType::I64)?,
             Instr::F32ReinterpretI32 => unop(&mut v, ValType::I32, ValType::F32)?,
             Instr::F64ReinterpretI64 => unop(&mut v, ValType::I64, ValType::F64)?,
+            Instr::I32Extend8S | Instr::I32Extend16S => unop(&mut v, ValType::I32, ValType::I32)?,
+            Instr::I64Extend8S | Instr::I64Extend16S | Instr::I64Extend32S => {
+                unop(&mut v, ValType::I64, ValType::I64)?
+            }
+            Instr::I32TruncSatF32S | Instr::I32TruncSatF32U => {
+                unop(&mut v, ValType::F32, ValType::I32)?
+            }
+            Instr::I32TruncSatF64S | Instr::I32TruncSatF64U => {
+                unop(&mut v, ValType::F64, ValType::I32)?
+            }
+            Instr::I64TruncSatF32S | Instr::I64TruncSatF32U => {
+                unop(&mut v, ValType::F32, ValType::I64)?
+            }
+            Instr::I64TruncSatF64S | Instr::I64TruncSatF64U => {
+                unop(&mut v, ValType::F64, ValType::I64)?
+            }
         }
     }
 
