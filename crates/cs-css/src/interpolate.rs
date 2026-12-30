@@ -420,13 +420,21 @@ fn breadth(a: &Breadth, b: &Breadth, t: f32) -> Breadth {
 
 type Tracks = Option<Arc<TrackList>>;
 
+/// Do the lists have the same number of tracks, whatever the grid's size?
+fn same_tracks(a: &Tracks, b: &Tracks) -> bool {
+    let count = |l: &Tracks| {
+        let l = l.as_ref()?;
+        (l.auto.is_none() && l.subgrid.is_none()).then_some(l.tracks.len())
+    };
+    count(a).is_some() && count(a) == count(b)
+}
+
 /// Track by track, where both lists have the same number of them.
 fn tracks(from: &Tracks, to: &Tracks, t: f32) -> Tracks {
     let (Some(a), Some(b)) = (from, to) else {
         return step(from, to, t);
     };
-    let plain = |l: &TrackList| l.auto.is_none() && l.subgrid.is_none();
-    if !plain(a) || !plain(b) || a.tracks.len() != b.tracks.len() {
+    if !same_tracks(from, to) {
         return step(from, to, t);
     }
     // the ends of two `minmax()` mix each on its own; anything else is one
@@ -952,6 +960,13 @@ pub fn smooth(a: &ComputedStyle, b: &ComputedStyle, prop: Prop) -> bool {
     if matches!(prop, P::Transform | P::Visibility) {
         return true;
     }
+    // tracks that don't mix still switch half way, next to those that do
+    let (x, y) = (a.grid_style(), b.grid_style());
+    match prop {
+        P::GridColumns => return same_tracks(&x.template_columns, &y.template_columns),
+        P::GridRows => return same_tracks(&x.template_rows, &y.template_rows),
+        _ => {}
+    }
     // What only switches half way shows an end everywhere else. The mix of
     // two numbers that are close is an end after rounding too, but not well
     // outside of them.
@@ -993,7 +1008,7 @@ mod tests {
             ("z-index: auto", "z-index: 5"),
             ("line-height: normal", "line-height: 2"),
             ("grid-template-rows: 0fr", "grid-template-rows: 0fr 1fr"),
-            ("grid-template-rows: 0fr", "grid-template-rows: auto"),
+            ("grid-template-rows: 0fr", "grid-template-rows: none"),
             ("box-shadow: 0 0 1px red", "box-shadow: inset 0 0 1px red"),
         ] {
             assert!(!is_smooth(a, b), "{a} {b}");
@@ -1010,6 +1025,7 @@ mod tests {
             ("width: 100%", "width: calc(100% - 20px)"),
             ("width: 100%", "width: min(50%, 20px)"),
             ("grid-template-rows: 0fr", "grid-template-rows: 1fr"),
+            ("grid-template-rows: 0fr", "grid-template-rows: auto"),
         ] {
             assert!(is_smooth(a, b), "{a} {b}");
             assert!(is_smooth(b, a), "{b} {a}");

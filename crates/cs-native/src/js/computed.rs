@@ -678,7 +678,7 @@ impl Source<'_> {
         };
         match prop {
             "display" => match cs.display {
-                _ if cs.webkit_box => on(
+                _ if cs.webkit_box && cs.line_clamp.is_none() => on(
                     cs.display.is_inline_level(),
                     "-webkit-inline-box",
                     "-webkit-box",
