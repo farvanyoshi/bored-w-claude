@@ -43,6 +43,7 @@ pub mod tzif;
 pub mod unicode_data;
 pub mod value;
 pub mod vm;
+pub mod wasm;
 
 pub use object::{HostData, Kind, Object};
 pub use value::{JsStr, ObjRef, PropKey, Sym, Value};
