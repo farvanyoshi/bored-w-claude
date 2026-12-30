@@ -6,12 +6,12 @@ use std::any::Any;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use cs_dom::{LiveRange, NodeData, Point, Selection};
+use cs_dom::{LiveIter, LiveRange, NodeData, Point, Selection};
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
 use super::natives::{
-    arg_node, arg_num, arg_str, array_of, doc, flush, nums, observed, page_mut, push_action,
-    record, s, wrap,
+    arg_node, arg_num, arg_str, array_of, doc, flush, node_type, nums, observed, page_mut,
+    push_action, record, s, wrap,
 };
 use super::{host, Action, RawMutation};
 use crate::fields;
@@ -29,6 +29,74 @@ impl HostData for RangeRef {
     fn class_name(&self) -> &'static str {
         "Range"
     }
+}
+
+struct IterRef(Arc<LiveIter>);
+
+impl HostData for IterRef {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn class_name(&self) -> &'static str {
+        "NodeIterator"
+    }
+}
+
+fn arg_iter(vm: &mut Vm, c: &Call) -> Result<Arc<LiveIter>, Value> {
+    if let Value::Obj(o) = c.arg(0) {
+        if let Kind::Host(h) = &vm.heap.get(o).kind {
+            if let Some(r) = h.as_any().downcast_ref::<IterRef>() {
+                return Ok(r.0.clone());
+            }
+        }
+    }
+    vm.type_error("parameter is not of type 'NodeIterator'")
+}
+
+/// `iter(root)`: what is behind a `NodeIterator`.
+fn n_iter(vm: &mut Vm, c: &Call) -> JsResult {
+    let root = arg_node(vm, c, 0)?;
+    let it = doc(vm).new_iter(root);
+    let kind = Kind::Host(Box::new(IterRef(it)));
+    Ok(Value::Obj(vm.alloc(Object::new(None, kind))))
+}
+
+/// `iterStep(iter, whatToShow, forward, start)`: the next node to show, or
+/// null; from the reference with `start`, else from where the last call
+/// ended.
+fn n_iter_step(vm: &mut Vm, c: &Call) -> JsResult {
+    let it = arg_iter(vm, c)?;
+    let what = arg_num(vm, c, 1)? as u32;
+    let forward = kelp::vm::truthy(&c.arg(2));
+    if kelp::vm::truthy(&c.arg(3)) {
+        it.looking.set(it.at.get());
+    }
+    let d = doc(vm);
+    while let Some(n) = d.iter_step(&it, forward) {
+        if what & 1 << (node_type(&d.node(n).data) - 1) != 0 {
+            return Ok(wrap(vm, n));
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// `iterKeep(iter)`: the reference is where the last step ended.
+fn n_iter_keep(vm: &mut Vm, c: &Call) -> JsResult {
+    let it = arg_iter(vm, c)?;
+    it.at.set(it.looking.get());
+    Ok(Value::Undefined)
+}
+
+/// `iterAt(iter, before)`: the reference node, or if the place is before it.
+fn n_iter_at(vm: &mut Vm, c: &Call) -> JsResult {
+    let p = arg_iter(vm, c)?.at.get();
+    Ok(match kelp::vm::truthy(&c.arg(1)) {
+        true => Value::Bool(p.offset == 1),
+        false => wrap(vm, p.node),
+    })
 }
 
 fn arg_range(vm: &mut Vm, c: &Call, i: usize) -> Result<Arc<LiveRange>, Value> {
@@ -399,6 +467,10 @@ pub(super) fn install(vm: &mut Vm, o: ObjRef) {
         ("rangeGet", 2, n_range_get),
         ("rangeSet", 5, n_range_set),
         ("sameRange", 2, n_same_range),
+        ("iter", 1, n_iter),
+        ("iterStep", 4, n_iter_step),
+        ("iterKeep", 1, n_iter_keep),
+        ("iterAt", 2, n_iter_at),
         ("cmpPoints", 4, n_cmp),
         ("length", 1, n_length),
         ("index", 1, n_index),

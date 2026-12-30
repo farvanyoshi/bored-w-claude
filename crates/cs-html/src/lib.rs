@@ -43,15 +43,20 @@ pub fn parse_inert_document(html: &str) -> Document {
 /// Parse `html` in the context of element `context` (for `innerHTML`).
 /// Returns the new (detached) top-level nodes.
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
-    let scripting = doc.scripting;
+    let scripting = scripting(doc, context);
     Parser::parse_fragment(doc, context, html, scripting, false)
 }
 
 /// [`parse_fragment`] for markup that may make shadow roots
 /// (`setHTMLUnsafe`).
 pub fn parse_fragment_unsafe(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
-    let scripting = doc.scripting;
+    let scripting = scripting(doc, context);
     Parser::parse_fragment(doc, context, html, scripting, true)
+}
+
+/// Can scripts run in what `context` holds?
+fn scripting(doc: &Document, context: NodeId) -> bool {
+    doc.scripting && !doc.is(context, "template") && !doc.is_inert(context)
 }
 
 #[cfg(test)]
@@ -559,6 +564,56 @@ mod tests {
             "<svg><foreignObject><p></p></foreignObject></svg>"
         );
         assert_eq!(body_dump("<math><mi></p>"), "<math><mi><p></p></mi></math>");
+    }
+
+    #[test]
+    fn other_documents_have_no_scripting() {
+        use cs_dom::Namespace;
+        let html = "<noscript><p>a&lt;</noscript>";
+        let mut doc = Document::new();
+        doc.scripting = true;
+        let live = doc.create_element("div", Namespace::Html, vec![]);
+        let template = doc.create_element("template", Namespace::Html, vec![]);
+        let inert = doc.create_element("div", Namespace::Html, vec![]);
+        let other = doc.create_document_node();
+        doc.append_child(other, inert);
+        for (context, text, out) in [
+            (live, "<p>a&lt;", html),
+            (template, "a<", "<noscript><p>a&lt;</p></noscript>"),
+            (inert, "a<", "<noscript><p>a&lt;</p></noscript>"),
+        ] {
+            let k = parse_fragment(&mut doc, context, html)[0];
+            doc.append_child(context, k);
+            assert_eq!(doc.text_content(k), text);
+            assert_eq!(serialize::outer_html(&doc, k), out);
+        }
+        // text in it is not markup when it's read again
+        let k = parse_fragment(&mut doc, inert, "<noscript>&lt;b&gt;</noscript>")[0];
+        doc.append_child(inert, k);
+        assert_eq!(
+            serialize::outer_html(&doc, k),
+            "<noscript>&lt;b&gt;</noscript>"
+        );
+    }
+
+    #[test]
+    fn svg_is_not_serialized_like_html() {
+        let mut doc = Document::new();
+        let html = "<svg><style>a&lt;b</style><link>c</link></svg><style>a<b</style>";
+        let nodes = parse_fragment(&mut doc, ROOT, html);
+        let out: String = nodes
+            .iter()
+            .map(|&k| serialize::outer_html(&doc, k))
+            .collect();
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn attribute_values_are_escaped() {
+        let mut doc = Document::new();
+        let html = "<a title=\"&lt;b&gt; &amp;&nbsp;&quot;'\">x</a>";
+        let k = parse_fragment(&mut doc, ROOT, html)[0];
+        assert_eq!(serialize::outer_html(&doc, k), html);
     }
 
     #[test]

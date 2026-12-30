@@ -39,7 +39,7 @@
 
   const CODES = {
     IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5,
-    NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11,
+    NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11,
     SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15,
     TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21,
     QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25,
@@ -1504,51 +1504,149 @@
     return d;
   }
 
-  // attributes as objects (a snapshot NamedNodeMap)
-  class Attr {
-    constructor() { illegal(); }
+  // Attributes as objects. The engine only has names and values: `el[ATTRS]`
+  // is made when a script asks for the first of these, and keeps
+  // the one object of each attribute.
+  const ATTRS = Symbol("attributes");
+  const alone = () => {
+    throw domError("HierarchyRequestError", "This node type does not support this method.");
+  };
+  class Attr extends Node {
     get name() { return this[I].name; }
     get localName() { return this[I].name; }
     get nodeName() { return this[I].name; }
-    get value() { return N.attr(this[I].el, this[I].name) ?? this[I].value; }
-    set value(v) { N.setAttr(this[I].el, this[I].name, String(v)); }
+    get value() {
+      const s = this[I];
+      if (attrOwner(this)) s.value = N.attr(s.el, s.name);
+      return s.value;
+    }
+    set value(v) {
+      const s = this[I];
+      v = String(v);
+      if (attrOwner(this)) N.setAttr(s.el, s.name, v);
+      s.value = v;
+    }
     get nodeValue() { return this.value; }
+    set nodeValue(v) { this.value = str(v); }
     get textContent() { return this.value; }
-    get ownerElement() { return this[I].el; }
+    set textContent(v) { this.value = str(v); }
+    get ownerElement() { return attrOwner(this); }
+    get ownerDocument() { return (attrOwner(this) || N.document()).ownerDocument || N.document(); }
     get specified() { return true; }
     get namespaceURI() { return null; }
     get prefix() { return null; }
     get nodeType() { return 2; }
+    get isConnected() { return false; }
+    getRootNode() { return this; }
+    get parentNode() { return null; }
+    get parentElement() { return null; }
+    get firstChild() { return null; }
+    get lastChild() { return null; }
+    get previousSibling() { return null; }
+    get nextSibling() { return null; }
+    hasChildNodes() { return false; }
+    get childNodes() { return once(this, KIDS, () => nodeList([])); }
+    appendChild() { alone(); }
+    insertBefore() { alone(); }
+    replaceChild() { alone(); }
+    cloneNode() { return makeAttr(null, this.name, this.value); }
+    contains(o) { return o === this; }
+    isEqualNode(o) { return o instanceof Attr && o.name === this.name && o.value === this.value; }
+    normalize() {}
   }
+  const makeAttr = (el, name, value) => {
+    const a = Object.create(Attr.prototype);
+    hidden(a, I, { el, name, value });
+    return a;
+  };
+  // the element that has it, if it still does
+  const attrOwner = (a) => {
+    const s = a[I];
+    if (s.el && N.attr(s.el, s.name) === null) s.el = null;
+    return s.el;
+  };
   class NamedNodeMap {
     constructor() { illegal(); }
     get length() { return N.listLen(this); }
     item(i) { return this[i >>> 0] || null; }
-    getNamedItem(n) {
-      n = String(n).toLowerCase();
-      for (let i = 0; i < this.length; i++) if (this[i].name === n) return this[i];
-      return null;
-    }
-    getNamedItemNS(ns, n) { return this.getNamedItem(n); }
+    getNamedItem(n) { return attrNode(this[I], n); }
+    getNamedItemNS(ns, n) { return attrNode(this[I], n); }
+    setNamedItem(a) { return setAttrNode(this[I], a); }
+    setNamedItemNS(a) { return setAttrNode(this[I], a); }
     removeNamedItem(n) {
-      const a = this.getNamedItem(n);
+      const a = attrNode(this[I], n);
       if (!a) throw domError("NotFoundError", "No item with name '" + n + "' was found.");
-      N.removeAttr(a[I].el, a.name);
-      return a;
+      return removeAttr(this[I], a.name), a;
     }
-    setNamedItem(a) { N.setAttr(this[I], a.name, a.value); }
+    removeNamedItemNS(ns, n) { return this.removeNamedItem(n); }
   }
   NamedNodeMap.prototype[Symbol.iterator] = Array.prototype.values;
   function attributesOf(el) {
-    const list = N.attrs(el).map(([name, value]) => {
-      const a = Object.create(Attr.prototype);
-      hidden(a, I, { el, name, value });
+    let c = el[ATTRS];
+    if (!c) {
+      hidden(el, ATTRS, (c = { map: null, nodes: new Map() }));
+      c.map = N.list(NamedNodeMap.prototype, () => readAttrs(el));
+      hidden(c.map, I, el);
+    }
+    // (looks if the document has changed, which gives it its names)
+    N.listLen(c.map);
+    return c.map;
+  }
+  // the objects of the attributes `el` has now
+  function readAttrs(el) {
+    const { map, nodes } = el[ATTRS];
+    const now = N.attrs(el);
+    const names = new Set();
+    const list = now.map(([name, value]) => {
+      names.add(name);
+      let a = nodes.get(name);
+      if (a) a[I].value = value;
+      else {
+        nodes.set(name, (a = makeAttr(el, name, value)));
+        if (/^[a-z_][\w-]*$/i.test(name) && !(name in map)) hidden(map, name, a);
+      }
       return a;
     });
-    const m = N.list(NamedNodeMap.prototype, list);
-    hidden(m, I, el);
-    for (const a of list) if (/^[a-z_][\w-]*$/i.test(a.name) && !(a.name in m)) hidden(m, a.name, a);
-    return m;
+    for (const name of nodes.keys()) if (!names.has(name)) forgetAttr(el, name);
+    return list;
+  }
+  // the object for `name` is no longer the element's
+  function forgetAttr(el, name) {
+    const { map, nodes } = el[ATTRS];
+    const a = nodes.get(name);
+    if (!a) return;
+    a[I].el = null;
+    nodes.delete(name);
+    if (hasOwn(map, name)) delete map[name];
+  }
+  function removeAttr(el, name) {
+    if (el[ATTRS]) {
+      attributesOf(el);
+      forgetAttr(el, N.ns(el) === "http://www.w3.org/1999/xhtml" ? name.toLowerCase() : name);
+    }
+    N.removeAttr(el, name);
+  }
+  function attrNode(el, n) {
+    n = String(n);
+    const map = attributesOf(el), { nodes } = el[ATTRS];
+    return nodes.get(N.ns(el) === "http://www.w3.org/1999/xhtml" ? n.toLowerCase() : n) || null;
+  }
+  const needAttr = (a, what) => {
+    if (!(a instanceof Attr)) throw new TypeError("Failed to execute '" + what + "': parameter 1 is not of type 'Attr'.");
+  };
+  function setAttrNode(el, a) {
+    needAttr(a, "setAttributeNode");
+    const owner = attrOwner(a);
+    if (owner === el) return a;
+    if (owner) throw domError("InUseAttributeError", "The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.");
+    const old = attrNode(el, a.name);
+    if (old) forgetAttr(el, old.name);
+    const { map, nodes } = el[ATTRS];
+    nodes.set(a.name, a);
+    N.setAttr(el, a.name, a.value);
+    a[I].el = el;
+    if (!(a.name in map)) hidden(map, a.name, a);
+    return old;
   }
 
   // ---------------------------------------------------------- Element
@@ -1590,11 +1688,19 @@
     get attributes() { return attributesOf(this); }
     getAttribute(n) { return N.attr(this, String(n)); }
     getAttributeNS(ns, n) { return N.attr(this, String(n)); }
-    getAttributeNode(n) { return attributesOf(this).getNamedItem(n); }
+    getAttributeNode(n) { return attrNode(this, n); }
+    getAttributeNodeNS(ns, n) { return attrNode(this, n); }
+    setAttributeNode(a) { return setAttrNode(this, a); }
+    setAttributeNodeNS(a) { return setAttrNode(this, a); }
+    removeAttributeNode(a) {
+      needAttr(a, "removeAttributeNode");
+      if (attrOwner(a) !== this) throw domError("NotFoundError", "The node provided is owned by another element.");
+      return removeAttr(this, a.name), a;
+    }
     setAttribute(n, v) { N.setAttr(this, String(n), String(v)); }
     setAttributeNS(ns, n, v) { N.setAttr(this, String(n), String(v)); }
-    removeAttribute(n) { N.removeAttr(this, String(n)); }
-    removeAttributeNS(ns, n) { N.removeAttr(this, String(n)); }
+    removeAttribute(n) { removeAttr(this, String(n)); }
+    removeAttributeNS(ns, n) { removeAttr(this, String(n)); }
     hasAttribute(n) { return N.attr(this, String(n)) !== null; }
     hasAttributeNS(ns, n) { return N.attr(this, String(n)) !== null; }
     hasAttributes() { return N.attrs(this).length > 0; }
@@ -1603,7 +1709,7 @@
       n = String(n);
       const has = N.attr(this, n) !== null;
       if (has && force !== true) {
-        N.removeAttr(this, n);
+        removeAttr(this, n);
         return false;
       }
       if (!has && force !== false) {
@@ -3129,7 +3235,7 @@
       const a = N.active();
       return a ? N.retarget(a, this) : this.body;
     }
-    get defaultView() { return G; }
+    get defaultView() { return this === N.document() ? G : null; }
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
     get fullscreenElement() { return null; }
@@ -3171,11 +3277,7 @@
     createComment(t) { return N.createComment(String(t)); }
     createCDATASection(t) { return N.createText(String(t)); }
     createDocumentFragment() { return N.createFragment(); }
-    createAttribute(n) {
-      const a = Object.create(Attr.prototype);
-      hidden(a, I, { el: null, name: String(n).toLowerCase(), value: "" });
-      return a;
-    }
+    createAttribute(n) { return makeAttr(null, String(n).toLowerCase(), ""); }
     createEvent(kind) {
       const C = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, mouseevent: MouseEvent, mouseevents: MouseEvent, uievent: UIEvent, uievents: UIEvent, keyboardevent: KeyboardEvent, keyboardevents: KeyboardEvent, focusevent: FocusEvent, messageevent: MessageEvent, popstateevent: PopStateEvent, hashchangeevent: HashChangeEvent }[String(kind).toLowerCase()];
       if (!C) throw domError("NotSupportedError", "The provided event type ('" + kind + "') is invalid.");
@@ -3289,123 +3391,162 @@
 
   // ---------------------------------------------------------- traversal
 
-  const SHOW = { 1: 0x1, 3: 0x4, 8: 0x80, 9: 0x100, 10: 0x200, 11: 0x400 };
+  // what `whatToShow` and the filter say of `n`: 1 take it, 2 leave it out
+  // with all that is in it, 3 only itself
   function acceptNode(w, n) {
-    const bit = SHOW[N.type(n)] || 0;
-    if (!(w[I].what & bit)) return 3;
-    const f = w[I].filter;
-    if (!f) return 1;
-    const r = typeof f === "function" ? f(n) : f.acceptNode(n);
-    return r === undefined ? 1 : r;
+    const s = w[I];
+    if (s.active) throw domError("InvalidStateError", "The filter is already running.");
+    if (!(s.what & (1 << (N.type(n) - 1)))) return 3;
+    return s.filter ? askFilter(s, n) : 1;
   }
-  function nextInTree(n, root) {
-    const f = N.first(n);
-    if (f) return f;
-    for (let c = n; c && c !== root; c = N.parent(c)) {
-      const s = N.next(c);
-      if (s) return s;
+  function askFilter(s, n) {
+    const f = s.filter;
+    s.active = true;
+    try {
+      return (typeof f === "function" ? f(n) : f.acceptNode(n)) & 0xffff;
+    } finally {
+      s.active = false;
+    }
+  }
+  const walkState = (what, root, show, filter) => {
+    if (!isNode(root)) throw new TypeError("Failed to execute '" + what + "': parameter 1 is not of type 'Node'.");
+    if (filter != null && typeof filter !== "object" && typeof filter !== "function") throw new TypeError("Failed to execute '" + what + "': parameter 3 is not of type 'NodeFilter'.");
+    return { root, what: show === undefined ? 0xffffffff : show >>> 0, filter: filter || null, active: false };
+  };
+  // the first child (or last, with `last` and `prev`) to take, looking into
+  // those left out by themselves
+  function walkChild(w, first, next) {
+    const s = w[I];
+    for (let n = first(s.cur); n; ) {
+      const r = acceptNode(w, n);
+      if (r === 1) return (s.cur = n);
+      const c = r === 3 ? first(n) : null;
+      if (c) {
+        n = c;
+        continue;
+      }
+      for (;;) {
+        const b = next(n);
+        if (b) {
+          n = b;
+          break;
+        }
+        n = N.parent(n);
+        if (!n || n === s.root || n === s.cur) return null;
+      }
     }
     return null;
   }
-  function prevInTree(n, root) {
-    if (n === root) return null;
-    let p = N.prev(n);
-    if (!p) return N.parent(n);
-    for (let l = N.last(p); l; l = N.last(p)) p = l;
-    return p;
+  function walkSibling(w, first, next) {
+    const s = w[I];
+    let n = s.cur;
+    if (n === s.root) return null;
+    for (;;) {
+      for (let b = next(n); b; ) {
+        n = b;
+        const r = acceptNode(w, n);
+        if (r === 1) return (s.cur = n);
+        b = r === 2 ? null : first(n);
+        if (!b) b = next(n);
+      }
+      n = N.parent(n);
+      if (!n || n === s.root || acceptNode(w, n) === 1) return null;
+    }
   }
   class TreeWalker {
     constructor(root, what, filter) {
-      if (!isNode(root)) throw new TypeError("Failed to execute 'createTreeWalker': parameter 1 is not of type 'Node'.");
-      hidden(this, I, { root, what: what === undefined ? 0xffffffff : what >>> 0, filter: filter || null, cur: root });
+      const s = walkState("createTreeWalker", root, what, filter);
+      s.cur = root;
+      hidden(this, I, s);
     }
     get root() { return this[I].root; }
     get whatToShow() { return this[I].what; }
     get filter() { return this[I].filter; }
     get currentNode() { return this[I].cur; }
-    set currentNode(n) { this[I].cur = n; }
+    set currentNode(n) {
+      if (!isNode(n)) throw new TypeError("Failed to set the 'currentNode' property on 'TreeWalker': The provided value is not of type 'Node'.");
+      this[I].cur = n;
+    }
     nextNode() {
-      for (let n = nextInTree(this[I].cur, this[I].root); n; n = nextInTree(n, this[I].root)) {
-        if (acceptNode(this, n) === 1) return (this[I].cur = n);
+      const s = this[I];
+      let n = s.cur, r = 1;
+      for (;;) {
+        for (let c; r !== 2 && (c = N.first(n)); ) {
+          n = c;
+          r = acceptNode(this, n);
+          if (r === 1) return (s.cur = n);
+        }
+        let b = null;
+        for (let t = n; t && !b; t = N.parent(t)) {
+          if (t === s.root) return null;
+          b = N.next(t);
+        }
+        if (!b) return null;
+        n = b;
+        r = acceptNode(this, n);
+        if (r === 1) return (s.cur = n);
       }
-      return null;
     }
     previousNode() {
-      for (let n = prevInTree(this[I].cur, this[I].root); n; n = prevInTree(n, this[I].root)) {
-        if (acceptNode(this, n) === 1) return (this[I].cur = n);
-        if (n === this[I].root) break;
+      const s = this[I];
+      let n = s.cur;
+      while (n !== s.root) {
+        for (let b = N.prev(n); b; b = N.prev(n)) {
+          n = b;
+          let r = acceptNode(this, n);
+          for (let c; r !== 2 && (c = N.last(n)); ) {
+            n = c;
+            r = acceptNode(this, n);
+          }
+          if (r === 1) return (s.cur = n);
+        }
+        if (n === s.root) return null;
+        n = N.parent(n);
+        if (!n) return null;
+        if (acceptNode(this, n) === 1) return (s.cur = n);
       }
       return null;
     }
     parentNode() {
-      for (let n = N.parent(this[I].cur); n && n !== N.parent(this[I].root); n = N.parent(n)) {
-        if (acceptNode(this, n) === 1) return (this[I].cur = n);
-        if (n === this[I].root) break;
+      const s = this[I];
+      for (let n = s.cur; n && n !== s.root; ) {
+        n = N.parent(n);
+        if (n && acceptNode(this, n) === 1) return (s.cur = n);
       }
       return null;
     }
-    firstChild() {
-      for (let n = N.first(this[I].cur); n; n = N.next(n)) if (acceptNode(this, n) === 1) return (this[I].cur = n);
-      return null;
+    firstChild() { return walkChild(this, N.first, N.next); }
+    lastChild() { return walkChild(this, N.last, N.prev); }
+    nextSibling() { return walkSibling(this, N.first, N.next); }
+    previousSibling() { return walkSibling(this, N.last, N.prev); }
+  }
+  // Where it is lives in Rust, which moves it when its node is removed.
+  function iterate(it, forward) {
+    const s = it[I];
+    if (s.active) throw domError("InvalidStateError", "The filter is already running.");
+    for (let start = true, n; (n = N.iterStep(s.at, s.what, forward, start)); start = false) {
+      if (s.filter && askFilter(s, n) !== 1) continue;
+      N.iterKeep(s.at);
+      return n;
     }
-    lastChild() {
-      for (let n = N.last(this[I].cur); n; n = N.prev(n)) if (acceptNode(this, n) === 1) return (this[I].cur = n);
-      return null;
-    }
-    nextSibling() {
-      for (let n = N.next(this[I].cur); n; n = N.next(n)) if (acceptNode(this, n) === 1) return (this[I].cur = n);
-      return null;
-    }
-    previousSibling() {
-      for (let n = N.prev(this[I].cur); n; n = N.prev(n)) if (acceptNode(this, n) === 1) return (this[I].cur = n);
-      return null;
-    }
+    return null;
   }
   class NodeIterator {
     constructor(root, what, filter) {
-      hidden(this, I, { root, what: what === undefined ? 0xffffffff : what >>> 0, filter: filter || null, ref: root, before: true });
+      const s = walkState("createNodeIterator", root, what, filter);
+      s.at = N.iter(root);
+      hidden(this, I, s);
     }
     get root() { return this[I].root; }
-    get referenceNode() { return this[I].ref; }
+    get referenceNode() { return N.iterAt(this[I].at, false); }
+    get pointerBeforeReferenceNode() { return N.iterAt(this[I].at, true); }
     get whatToShow() { return this[I].what; }
     get filter() { return this[I].filter; }
-    nextNode() {
-      const s = this[I];
-      let n = s.ref;
-      let first = s.before;
-      for (;;) {
-        if (!first) {
-          n = nextInTree(n, s.root);
-          if (!n) return null;
-        }
-        first = false;
-        if (acceptNode(this, n) === 1) {
-          s.ref = n;
-          s.before = false;
-          return n;
-        }
-      }
-    }
-    previousNode() {
-      const s = this[I];
-      let n = s.ref;
-      let first = !s.before;
-      for (;;) {
-        if (!first) {
-          n = prevInTree(n, s.root);
-          if (!n) return null;
-        }
-        first = false;
-        if (acceptNode(this, n) === 1) {
-          s.ref = n;
-          s.before = true;
-          return n;
-        }
-      }
-    }
+    nextNode() { return iterate(this, true); }
+    previousNode() { return iterate(this, false); }
     detach() {}
   }
-  const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2, SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8, SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400 };
+  const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2, SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8, SHOW_ENTITY_REFERENCE: 0x10, SHOW_ENTITY: 0x20, SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400, SHOW_NOTATION: 0x800 };
 
   // ---------------------------------------------------------- URL
 

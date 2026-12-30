@@ -28,6 +28,7 @@ mod login;
 mod media;
 mod messaging;
 mod motion;
+mod nodes;
 mod policy;
 mod repaint;
 mod selection;
@@ -1469,6 +1470,11 @@ fn detached_documents_and_deep_trees() {
     assert_eq!(
         h.js("document.implementation.createHTMLDocument('x').body.isConnected"),
         "true"
+    );
+    // and that one is in no window
+    assert_eq!(
+        h.js("[document.defaultView === window, document.implementation.createHTMLDocument('x').defaultView].join()"),
+        "true,"
     );
     // a script-built tree deeper than the render limit doesn't crash anything
     let r = h.js("(() => { let root = document.createElement('div'), cur = root; for (let i = 0; i < 5000; i++) { const d = document.createElement('div'); cur.appendChild(d); cur = d; } cur.textContent = 'leaf'; document.body.appendChild(root); return [root.innerHTML.length, root.cloneNode(true).textContent, cur.getBoundingClientRect().width, root.getBoundingClientRect().width > 0].join(); })()");

@@ -53,6 +53,17 @@ pub struct LiveRange {
     pub end: End,
 }
 
+/// Where a script's `NodeIterator` is. It moves on when its node leaves the
+/// document. The offset of a place is 1 before the node, 0 after it.
+#[derive(Debug)]
+pub struct LiveIter {
+    pub root: NodeId,
+    /// The reference: what `nextNode()` starts from.
+    pub at: End,
+    /// How far the call that runs now has looked.
+    pub looking: End,
+}
+
 /// The selection: a range, and which end of it moves.
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -85,6 +96,7 @@ impl Selection {
 pub(crate) struct Ranges {
     list: Vec<Weak<LiveRange>>,
     sweep_at: usize,
+    iters: Vec<Weak<LiveIter>>,
 }
 
 impl Ranges {
@@ -131,6 +143,87 @@ impl Document {
         }
         rs.list.push(Arc::downgrade(&r));
         r
+    }
+
+    /// A place before `root` that follows changes for as long as the result
+    /// is held.
+    pub fn new_iter(&mut self, root: NodeId) -> Arc<LiveIter> {
+        let it = Arc::new(LiveIter {
+            root,
+            at: End::new(Point::new(root, 1)),
+            looking: End::new(Point::new(root, 1)),
+        });
+        let l = &mut self.ranges.iters;
+        if l.len() == l.capacity() {
+            l.retain(|w| w.strong_count() > 0);
+        }
+        l.push(Arc::downgrade(&it));
+        it
+    }
+
+    /// Move `it.looking` one node forward or back; `None` at the end.
+    pub fn iter_step(&self, it: &LiveIter, forward: bool) -> Option<NodeId> {
+        let p = it.looking.get();
+        let node = match (forward, p.offset == 1) {
+            (true, true) | (false, false) => p.node,
+            (true, false) => self.after(p.node, it.root, true)?,
+            (false, true) => self.before(p.node, it.root)?,
+        };
+        it.looking.set(Point::new(node, usize::from(!forward)));
+        Some(node)
+    }
+
+    /// The node after `n` in `root`, or after all that is in `n`.
+    fn after(&self, n: NodeId, root: NodeId, inside: bool) -> Option<NodeId> {
+        if let Some(c) = self.node(n).first_child.filter(|_| inside) {
+            return Some(c);
+        }
+        std::iter::once(n)
+            .chain(self.ancestors(n))
+            .take_while(|&a| a != root)
+            .find_map(|a| self.node(a).next_sibling)
+    }
+
+    /// The node before `n` in `root`.
+    fn before(&self, n: NodeId, root: NodeId) -> Option<NodeId> {
+        if n == root {
+            return None;
+        }
+        match self.node(n).prev_sibling {
+            Some(p) => Some(self.last_inside(p)),
+            None => self.parent(n),
+        }
+    }
+
+    fn last_inside(&self, mut n: NodeId) -> NodeId {
+        while let Some(c) = self.node(n).last_child {
+            n = c;
+        }
+        n
+    }
+
+    /// `n` is about to leave its parent: iterators on it or in it go to the
+    /// node before, or after if they are before theirs.
+    pub(crate) fn iters_removing(&self, n: NodeId) {
+        for it in self.ranges.iters.iter().filter_map(Weak::upgrade) {
+            if n == it.root || self.is_ancestor(n, it.root) {
+                continue;
+            }
+            for end in [&it.at, &it.looking] {
+                let p = end.get();
+                if p.node != n && !self.is_ancestor(n, p.node) {
+                    continue;
+                }
+                let next = match p.offset {
+                    1 => self.after(n, it.root, false),
+                    _ => None,
+                };
+                end.set(match next {
+                    Some(next) => Point::new(next, 1),
+                    None => Point::new(self.before(n, it.root).unwrap_or(it.root), 0),
+                });
+            }
+        }
     }
 
     /// Select from `anchor` to `focus`.
@@ -398,6 +491,41 @@ mod tests {
         assert_eq!(q.start.get(), Point::new(t[2], 1));
         assert_eq!(q.end.get(), Point::new(rest, 2));
         assert_eq!(d.text_content(p), "xonethree");
+    }
+
+    #[test]
+    fn iterators_follow_removals() {
+        let (mut d, p, t, b) = doc();
+        let walk = |d: &Document, it: &LiveIter, forward| {
+            std::iter::from_fn(|| d.iter_step(it, forward)).collect::<Vec<_>>()
+        };
+        let it = d.new_iter(p);
+        assert_eq!(walk(&d, &it, true), [p, t[0], b, t[1], t[2]]);
+        assert_eq!(walk(&d, &it, false), [t[2], t[1], b, t[0], p]);
+        // on the removed node or in it, after and before
+        for (forward, steps, left) in [(true, 4, vec![t[2]]), (false, 2, vec![t[0], p])] {
+            let (mut d, ..) = doc();
+            let it = d.new_iter(p);
+            if !forward {
+                walk(&d, &it, true);
+            }
+            for _ in 0..steps {
+                d.iter_step(&it, forward);
+            }
+            d.detach(b);
+            assert_eq!(walk(&d, &it, forward), left);
+        }
+        // nothing is behind the removed node
+        let it = d.new_iter(p);
+        walk(&d, &it, true);
+        d.iter_step(&it, false);
+        d.detach(t[2]);
+        assert_eq!(it.looking.get(), Point::new(t[1], 0));
+        // its root leaves with it inside
+        let it = d.new_iter(b);
+        d.iter_step(&it, true);
+        d.detach(p);
+        assert_eq!(it.looking.get(), Point::new(b, 0));
     }
 
     #[test]
