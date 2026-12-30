@@ -212,6 +212,7 @@ impl LazyFn {
             frozen,
             eval_vars: Vec::new(),
             outer_cache: std::cell::RefCell::new(seed),
+            ascii: std::cell::OnceCell::from(true),
         };
         r.function(&f, frozen - 1);
         if r.too_deep {
@@ -264,6 +265,8 @@ struct Resolver {
     eval_vars: Vec<(Name, EvalVar)>,
     /// Shared outer scope snapshots keyed by scope index (`None` if ineligible).
     outer_cache: std::cell::RefCell<crate::fxhash::FxHashMap<usize, Option<Rc<LazyScope>>>>,
+    /// Cached `source.is_ascii()` so compiling many functions doesn't re-scan the script.
+    ascii: std::cell::OnceCell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1347,7 +1350,7 @@ impl<'a> Gen<'a> {
         _kind: FnKind,
     ) -> Gen<'a> {
         let nlocals = r.scopes[scope].nlocals;
-        let source_ascii = source.is_ascii();
+        let source_ascii = *r.ascii.get_or_init(|| source.is_ascii());
         Gen {
             r,
             ops: Vec::new(),
@@ -4719,6 +4722,7 @@ pub fn compile_program(
         frozen: 0,
         eval_vars: Vec::new(),
         outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
+        ascii: std::cell::OnceCell::new(),
     };
     r.program(p);
     if r.too_deep {
@@ -4815,6 +4819,7 @@ impl EvalSite {
             frozen: 0,
             eval_vars: Vec::new(),
             outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
+            ascii: std::cell::OnceCell::new(),
         };
         r.new_scope(ScopeKind::Script, None, false);
         EvalSite {
@@ -4846,6 +4851,7 @@ pub fn compile_eval(p: &Program, site: &EvalSite, file: &str) -> Result<Rc<Code>
         frozen: n,
         eval_vars: Vec::new(),
         outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
+        ascii: std::cell::OnceCell::new(),
     };
     // The eval code's own scope: a function scope for its locals, but
     // transparent for `this` and `arguments` (like an arrow function).
@@ -5045,6 +5051,7 @@ pub fn compile_module(m: &Module, file: &str, id: u32) -> Result<ModuleCode, Com
         frozen: 0,
         eval_vars: Vec::new(),
         outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
+        ascii: std::cell::OnceCell::new(),
     };
     r.module(m);
     if r.too_deep {
