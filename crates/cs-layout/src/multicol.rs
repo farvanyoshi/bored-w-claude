@@ -720,6 +720,7 @@ pub(crate) fn cut(
     out.height = y;
     out.mb_pending = Default::default();
     out.last_baseline = out.first_baseline;
+    out.inline_baseline = out.first_baseline;
 }
 
 fn b_is_auto(f: &Fragment) -> bool {

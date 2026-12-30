@@ -187,4 +187,15 @@ fn baseline_source_picks_the_first_line() {
     };
     assert_eq!(top(""), 45.0);
     assert_eq!(top("baseline-source:first"), 15.0);
+    // a flexbox or a grid that comes last gives its first
+    for display in ["flex", "grid"] {
+        let inner = format!(
+            "<div style='display:{display}'>{}</div>",
+            lines("x", "", &[20, 30])
+        );
+        let b = format!("<div style='display:inline-block'>{inner}</div>");
+        let line = lines("a", "display:inline-block", &[5]) + &b;
+        let r = flex("display:block;line-height:0", &line, &["a"]);
+        assert_eq!(r[0][1], 15.0, "{display}");
+    }
 }

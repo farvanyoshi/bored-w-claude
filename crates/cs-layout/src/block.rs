@@ -475,6 +475,9 @@ pub(crate) struct Laid {
     /// Baselines relative to the border-box top.
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// The one of an inline-block: the last, but the first of a grid, a
+    /// flexbox or a table that comes last in it.
+    pub inline_baseline: Option<f32>,
     /// Border-box height that the content alone would give it.
     pub content_h: f32,
     /// Set by `measure_item` when `frag` has only a size: the constraints to
@@ -541,6 +544,7 @@ fn measured(b: &LBox, c: &Constraints, v: Measured) -> Laid {
         collapsed_through: false,
         first_baseline,
         last_baseline,
+        inline_baseline: last_baseline,
         content_h,
         again: Some(*c),
     }
@@ -562,7 +566,11 @@ impl Laid {
     fn keep_baselines_inside(&mut self) {
         if self.frag.style.overflow_y != Overflow::Visible {
             let h = self.frag.rect.h.max(0.0);
-            for v in [&mut self.first_baseline, &mut self.last_baseline] {
+            for v in [
+                &mut self.first_baseline,
+                &mut self.last_baseline,
+                &mut self.inline_baseline,
+            ] {
                 *v = v.map(|v| v.clamp(0.0, h));
             }
         }
@@ -586,6 +594,8 @@ pub(crate) struct ContentOut {
     pub mb_pending: Margin,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// See [`Laid::inline_baseline`] (the first one's, when not set).
+    pub inline_baseline: Option<f32>,
     /// The lines, when `Ctx::lines` asks for them.
     pub lines: Vec<Line>,
     /// No in-flow content.
@@ -1055,6 +1065,8 @@ fn lay_out_box<'a>(
         collapsed_through,
         first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
         last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
+        inline_baseline: (out.inline_baseline.or(out.first_baseline))
+            .map(|v| v + content_y + out.caps_top),
         again: None,
     };
     laid.keep_baselines_inside();
@@ -1417,6 +1429,9 @@ fn layout_blocks<'a>(
             }
             if let Some(v) = laid.last_baseline {
                 out.last_baseline = Some(v + y);
+            }
+            if let Some(v) = laid.inline_baseline {
+                out.inline_baseline = Some(v + y);
             }
             out.empty = false;
         }
