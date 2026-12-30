@@ -338,6 +338,12 @@ pub fn gen_calls(rng: &mut Rng) -> Vec<u8> {
     (0..rng.range(20, 1500)).map(|_| rng.next() as u8).collect()
 }
 
+/// In `CALLS`: an object of that kind, or none.
+const BUFFER: u32 = 0xffff_ff00;
+const TEXTURE: u32 = 0xffff_ff01;
+const FRAME: u32 = 0xffff_ff04;
+const RENDERBUFFER: u32 = 0xffff_ff05;
+
 /// Calls that work, or nearly: one of the arguments may be another.
 const CALLS: &[(&str, &[u32])] = &[
     ("drawArrays", &[4, 0, 3]),
@@ -369,6 +375,31 @@ const CALLS: &[(&str, &[u32])] = &[
         "blitFramebuffer",
         &[0, 0, 9, 9, 3, 3, 30, 20, 0x4000, 0x2601],
     ),
+    ("bindTexture", &[0xde1, TEXTURE]),
+    ("bindTexture", &[0xde1, TEXTURE]),
+    ("bindTexture", &[0x806f, TEXTURE]),
+    ("bindBuffer", &[0x88ec, BUFFER]),
+    ("bindBuffer", &[0x88eb, BUFFER]),
+    ("bindFramebuffer", &[0x8d40, FRAME]),
+    ("bindFramebuffer", &[0x8ca8, FRAME]),
+    ("bindFramebuffer", &[0x8ca9, FRAME]),
+    ("bindRenderbuffer", &[0x8d41, RENDERBUFFER]),
+    ("renderbufferStorage", &[0x8d41, 0x8058, 40, 24]),
+    ("renderbufferStorage", &[0x8d41, 0x88f0, 40, 24]),
+    ("framebufferTexture2D", &[0x8d40, 0x8ce0, 0xde1, TEXTURE, 0]),
+    (
+        "framebufferRenderbuffer",
+        &[0x8d40, 0x8ce0, 0x8d41, RENDERBUFFER],
+    ),
+    (
+        "framebufferRenderbuffer",
+        &[0x8d40, 0x821a, 0x8d41, RENDERBUFFER],
+    ),
+    ("framebufferTextureLayer", &[0x8d40, 0x8ce0, TEXTURE, 0, 1]),
+    ("texParameteri", &[0xde1, 0x2801, 0x2601]),
+    ("disable", &[0xb71]),
+    ("deleteTexture", &[TEXTURE]),
+    ("deleteBuffer", &[BUFFER]),
     ("bufferData", &[0x88ec, 200, 0x88e4]),
     ("bufferData", &[0x88eb, 200, 0x88e4]),
     ("bufferData", &[0x8c8e, 500, 0x88e4]),
@@ -405,7 +436,7 @@ pub fn run_calls(d: &[u8]) -> Result<(), String> {
         b.map(usize::from)
     };
     let Some(first) = next() else { return Ok(()) };
-    let mut page = Page::new(1 + first as u32 % 2);
+    let mut page = Page::new(1 + (first % 4 > 0) as u32);
     let fragment = "precision mediump float; uniform sampler2D s; uniform samplerCube k;
         uniform vec4 c; varying vec2 v; void main() {
         gl_FragColor = c + texture2D(s, v) + textureCube(k, vec3(v, 1.0)); }";
@@ -430,10 +461,44 @@ pub fn run_calls(d: &[u8]) -> Result<(), String> {
             objects.push(o);
         }
     }
+    for (what, kinds) in [
+        ("Texture", &[0xde1, 0x8513, 0x806f, 0x8c1a][..]),
+        ("Buffer", &[0x8893, 0x88ec, 0x88eb]),
+        ("Framebuffer", &[0x8d40]),
+        ("Renderbuffer", &[0x8d41]),
+    ] {
+        for kind in kinds {
+            let o = page.make(&format!("create{what}"), &[]);
+            page.call(&format!("bind{what}"), &[num(*kind), o.clone()]);
+            if what == "Buffer" {
+                page.call("bufferData", &[num(*kind), num(300), num(0x88e4)]);
+            }
+            if let Arg::Object(o) = o {
+                objects.push(o);
+            }
+        }
+        // drawings go to the canvas and pixels to and from the caller, or not
+        for (bit, kind) in [(4, 0x88ec), (8, 0x88eb), (16, 0x8d40)] {
+            if what.ends_with("uffer") && kinds.contains(&kind) && first & bit == 0 {
+                page.call(&format!("bind{what}"), &[num(kind), Arg::Null]);
+            }
+        }
+    }
     while let (Some(m), Some(n)) = (next(), next()) {
         if (150..200).contains(&m) {
             let (name, args) = CALLS[n % CALLS.len()];
-            let mut args: Vec<Arg> = args.iter().map(|v| num(*v)).collect();
+            let object = |kind: u32| {
+                let kind = (kind - BUFFER) as usize;
+                let all: Vec<&Object> = objects.iter().filter(|o| o.kind() == kind).collect();
+                match all.len() {
+                    0 => Arg::Null,
+                    // (the newest most often)
+                    _ if m % 5 == 0 => Arg::Null,
+                    l => Arg::Object(all[l - 1 - m % l.min(3)].clone()),
+                }
+            };
+            let of = |v: &u32| if *v >= BUFFER { object(*v) } else { num(*v) };
+            let mut args: Vec<Arg> = args.iter().map(of).collect();
             if name.starts_with("tex") && !name.contains("Storage") && m % 3 > 0 {
                 args.pop();
                 args.push(Arg::Bytes(vec![m as u8; 100], 1));

@@ -3874,7 +3874,7 @@ mod tests {
                 objects.push(t.make("getUniformLocation", &a));
             }
             // (one unit can't have both kinds of texture)
-            t.go("useProgram", &[p.clone()]);
+            t.go("useProgram", std::slice::from_ref(&p));
             t.go("uniform1i", &[objects[3].clone(), n(1)]);
             for _ in 0..150 {
                 let i = roll(METHODS.len());

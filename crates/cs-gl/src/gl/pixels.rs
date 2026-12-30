@@ -18,6 +18,15 @@ fn part(x: i32, y: i32, w: u32, h: u32, pw: u32, ph: u32) -> Part {
         (from as usize, (from - at) as usize, (to - from) as usize)
     };
     let (a, b) = (one(x, w, pw), one(y, h, ph));
+    if a.2 == 0 || b.2 == 0 {
+        // (nothing: places far outside must not be used)
+        let none = [0, 0];
+        return Part {
+            from: none,
+            skip: none,
+            size: none,
+        };
+    }
     Part {
         from: [a.0, b.0],
         skip: [a.1, b.1],
