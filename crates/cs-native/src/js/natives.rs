@@ -48,6 +48,11 @@ pub(crate) struct Protos {
     /// `(name, message) -> DOMException`
     dom_error: ObjRef,
     shadow: ObjRef,
+    /// XML documents.
+    xml: ObjRef,
+    /// Elements of other namespaces.
+    any: ObjRef,
+    pi: ObjRef,
 }
 
 // ------------------------------------------------------------ helpers
@@ -124,13 +129,16 @@ pub(crate) fn wrap(vm: &mut Vm, id: NodeId) -> Value {
             return Value::Null;
         }
         match &page.doc.node(id).data {
+            NodeData::Document if page.doc.kind(id) != "text/html" => p.xml,
             NodeData::Document => p.document,
             NodeData::Element(e) if e.ns == Namespace::Html => {
                 p.tags.get(&e.name).copied().unwrap_or(p.element)
             }
+            NodeData::Element(e) if e.ns == Namespace::Other => p.any,
             NodeData::Element(_) => p.foreign,
             NodeData::Text(_) => p.text,
             NodeData::Comment(_) => p.comment,
+            NodeData::Pi { .. } => p.pi,
             NodeData::Fragment if page.doc.shadow_info(id).is_some() => p.shadow,
             NodeData::Fragment => p.fragment,
             NodeData::Doctype { .. } => p.doctype,
@@ -347,6 +355,9 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         Some(doctype),
         Some(dom_error),
         Some(shadow),
+        Some(xml),
+        Some(any),
+        Some(pi),
     ) = (
         obj(0),
         obj(1),
@@ -357,6 +368,9 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         obj(6),
         obj(8),
         obj(9),
+        obj(10),
+        obj(11),
+        obj(12),
     )
     else {
         return vm.type_error("registerProtos: bad arguments");
@@ -373,7 +387,8 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         }
     }
     for o in [
-        element, foreign, text, comment, document, fragment, doctype, dom_error, shadow,
+        element, foreign, text, comment, document, fragment, doctype, dom_error, shadow, xml, any,
+        pi,
     ]
     .into_iter()
     .chain(tags.values().copied())
@@ -391,6 +406,9 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         tags,
         dom_error,
         shadow,
+        xml,
+        any,
+        pi,
     });
     Ok(Value::Undefined)
 }
@@ -415,6 +433,7 @@ pub(super) fn node_type(data: &NodeData) -> u8 {
     match data {
         NodeData::Element(_) => 1,
         NodeData::Text(_) => 3,
+        NodeData::Pi { .. } => 7,
         NodeData::Comment(_) => 8,
         NodeData::Document => 9,
         NodeData::Doctype { .. } => 10,
@@ -429,13 +448,17 @@ fn n_type(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_name(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    Ok(s(&match &doc(vm).node(n).data {
-        NodeData::Element(e) if e.ns == Namespace::Html => e.name.to_ascii_uppercase(),
-        NodeData::Element(e) => e.name.clone(),
+    let d = doc(vm);
+    Ok(s(&match &d.node(n).data {
+        NodeData::Element(e) if e.ns == Namespace::Html && !d.in_xml(n) => {
+            e.qualified().to_ascii_uppercase()
+        }
+        NodeData::Element(e) => e.qualified().into_owned(),
+        NodeData::Pi { target, .. } => target.clone(),
         NodeData::Text(_) => "#text".into(),
         NodeData::Comment(_) => "#comment".into(),
         NodeData::Document => "#document".into(),
-        NodeData::Doctype { name } => name.clone(),
+        NodeData::Doctype { name, .. } => name.clone(),
         NodeData::Fragment => "#document-fragment".into(),
     }))
 }
@@ -447,12 +470,45 @@ fn n_local(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_ns(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    Ok(match doc(vm).element(n).map(|e| e.ns) {
-        Some(Namespace::Html) => s("http://www.w3.org/1999/xhtml"),
-        Some(Namespace::Svg) => s("http://www.w3.org/2000/svg"),
-        Some(Namespace::MathMl) => s("http://www.w3.org/1998/Math/MathML"),
-        None => Value::Null,
-    })
+    Ok(opt_s(doc(vm).element(n).and_then(|e| e.uri())))
+}
+
+fn n_prefix(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(opt_s(doc(vm).element(n).and_then(|e| e.prefix())))
+}
+
+/// `N.kind(node)`: the content type of the document it is, or is in.
+fn n_kind(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let d = doc(vm);
+    Ok(s(d.kind(d.owner_document(n))))
+}
+
+/// The document `node` is in, or belongs to.
+fn n_owner(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let o = doc(vm).owner_document(n);
+    Ok(wrap(vm, o))
+}
+
+/// `N.own(node, document)`: the tree of `node`, which has no document, now
+/// belongs to `document`.
+fn n_own(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let owner = arg_node(vm, c, 1)?;
+    doc(vm).set_owner(n, owner);
+    Ok(c.arg(0))
+}
+
+/// `N.doctypeIds(node)`: the public and system identifiers.
+fn n_doctype_ids(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let ids = match &doc(vm).node(n).data {
+        NodeData::Doctype { public, system, .. } => vec![s(public), s(system)],
+        _ => Vec::new(),
+    };
+    Ok(array_of(vm, ids))
 }
 
 fn rel(vm: &mut Vm, c: &Call, f: fn(&cs_dom::Node) -> Option<NodeId>) -> JsResult {
@@ -520,7 +576,7 @@ fn n_text(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let d = doc(vm);
     Ok(match &d.node(n).data {
-        NodeData::Text(t) | NodeData::Comment(t) => s(t),
+        NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } => s(t),
         NodeData::Element(_) | NodeData::Fragment => s(&d.text_content(n)),
         _ => Value::Null,
     })
@@ -551,7 +607,7 @@ fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
     let watch = observed(vm);
     let d = doc(vm);
     let change = match &d.node(n).data {
-        NodeData::Text(old) | NodeData::Comment(old) => {
+        NodeData::Text(old) | NodeData::Comment(old) | NodeData::Pi { data: old, .. } => {
             let old = watch.then(|| old.clone());
             d.set_text(n, &t);
             old.map(|old| RawMutation::CharacterData { target: n, old })
@@ -606,7 +662,9 @@ fn n_order(vm: &mut Vm, c: &Call) -> JsResult {
     let root_a = d.ancestors(a).last().unwrap_or(a);
     let root_b = d.ancestors(b).last().unwrap_or(b);
     if root_a != root_b {
-        return Ok(Value::Num(f64::NAN));
+        // any order will do, if it is always the same
+        let first = root_a.index() < root_b.index();
+        return Ok(Value::Num(if first { -2.0 } else { 2.0 }));
     }
     for x in d.descendants(root_a) {
         if x == a {
@@ -621,10 +679,49 @@ fn n_order(vm: &mut Vm, c: &Call) -> JsResult {
 
 // ------------------------------------------------------------ attributes
 
-fn attr_name(vm: &mut Vm, n: NodeId, name: String) -> String {
-    match doc(vm).element(n) {
-        Some(e) if e.ns == Namespace::Html => name.to_ascii_lowercase(),
+/// The argument `i` as the name of an attribute of `n`. Those of HTML
+/// elements are in lower case, but not where a truthy argument `exact`
+/// says so, nor in XML.
+fn arg_attr(vm: &mut Vm, c: &Call, n: NodeId, i: usize, exact: usize) -> Result<String, Value> {
+    let name = arg_str(vm, c, i)?;
+    let d = doc(vm);
+    Ok(match d.element(n) {
+        Some(e) if e.ns == Namespace::Html && !truthy(&c.arg(exact)) && !d.in_xml(n) => {
+            name.to_ascii_lowercase()
+        }
         _ => name,
+    })
+}
+
+/// `N.attrNS(node, namespace, name)`: the attribute's whole name.
+fn n_attr_ns(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let uri = opt_str(vm, c, 1)?;
+    let name = arg_str(vm, c, 2)?;
+    let e = doc(vm).element(n);
+    let a = e.and_then(|e| e.attr_ns(uri.as_deref(), &name));
+    Ok(opt_s(a.map(|a| a.name.as_str())))
+}
+
+/// `N.setAttrNS(node, name, value, namespace)`
+fn n_set_attr_ns(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let name = arg_str(vm, c, 1)?;
+    let uri = opt_str(vm, c, 3)?;
+    if let Some(e) = doc(vm).element_mut(n) {
+        if uri.is_some() || e.names.is_some() {
+            let names = e.names.get_or_insert_default();
+            names.attrs.retain(|a| a.0 != name);
+            names.attrs.extend(uri.map(|u| (name.clone(), u)));
+        }
+    }
+    set_attr(vm, c, n, name)
+}
+
+fn opt_str(vm: &mut Vm, c: &Call, i: usize) -> Result<Option<String>, Value> {
+    match c.arg(i).is_nullish() {
+        true => Ok(None),
+        false => arg_str(vm, c, i).map(Some),
     }
 }
 
@@ -703,8 +800,7 @@ fn n_parse_style(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let name = arg_str(vm, c, 1)?;
-    let name = attr_name(vm, n, name);
+    let name = arg_attr(vm, c, n, 1, 2)?;
     Ok(opt_s(doc(vm).attr(n, &name)))
 }
 
@@ -726,19 +822,20 @@ fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
 
 fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let name = arg_str(vm, c, 1)?;
+    let name = arg_attr(vm, c, n, 1, 3)?;
+    set_attr(vm, c, n, name)
+}
+
+/// Set the attribute `name` to argument 2.
+fn set_attr(vm: &mut Vm, c: &Call, n: NodeId, name: String) -> JsResult {
     let value = arg_str(vm, c, 2)?;
-    if name.is_empty()
-        || name
-            .contains(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '>' | '/' | '='))
-    {
+    if name.is_empty() || name.contains(|ch| not_in_names(ch) || ch == '=') {
         return Err(dom_err(
             vm,
             "InvalidCharacterError",
             &format!("'{name}' is not a valid attribute name"),
         ));
     }
-    let name = attr_name(vm, n, name);
     if let Some(ev) = name.strip_prefix("on") {
         if doc(vm).attr(n, &name).is_none() {
             *host(vm).wanted.entry(ev.to_string()).or_default() += 1;
@@ -772,8 +869,7 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let name = arg_str(vm, c, 1)?;
-    let name = attr_name(vm, n, name);
+    let name = arg_attr(vm, c, n, 1, 2)?;
     if let Some(old) = doc(vm).attr(n, &name).map(str::to_string) {
         doc(vm).remove_attr(n, &name);
         if name == "type" {
@@ -801,56 +897,83 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_attrs(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let pairs: Vec<(String, String)> = doc(vm)
+    let all: Vec<_> = doc(vm)
         .element(n)
         .map(|e| {
-            e.attrs
-                .iter()
-                .map(|a| (a.name.clone(), a.value.clone()))
-                .collect()
+            let one = |a: &cs_dom::Attr| vec![s(&a.name), s(&a.value), opt_s(e.attr_uri(&a.name))];
+            e.attrs.iter().map(one).collect()
         })
         .unwrap_or_default();
     let mut out = Vec::new();
-    for (k, v) in pairs {
-        let p = array_of(vm, vec![s(&k), s(&v)]);
-        out.push(p);
+    for a in all {
+        out.push(array_of(vm, a));
     }
     Ok(array_of(vm, out))
 }
 
 // ------------------------------------------------------------ creation
 
+/// What can't be in a name.
+fn not_in_names(ch: char) -> bool {
+    ch.is_ascii_whitespace() || matches!(ch, '\0' | '/' | '>')
+}
+
+/// DOM, "valid element local name"
+fn is_element_name(name: &str) -> bool {
+    match name.chars().next() {
+        Some(c) if c.is_ascii_alphabetic() => !name.contains(not_in_names),
+        Some(':' | '_' | '\u{80}'..) => name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '_' | '\u{80}'..)),
+        _ => false,
+    }
+}
+
+/// `N.create(tag)`; `N.create(tag, xhtml)`: for an XML document
 fn n_create(vm: &mut Vm, c: &Call) -> JsResult {
-    let tag = arg_str(vm, c, 0)?;
-    if tag.is_empty()
-        || tag.contains(|ch: char| {
-            ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'' | '/' | '=')
-        })
-    {
+    let mut tag = arg_str(vm, c, 0)?;
+    if !is_element_name(&tag) {
         return Err(dom_err(
             vm,
             "InvalidCharacterError",
             &format!("'{tag}' is not a valid tag name"),
         ));
     }
-    let n = doc(vm).create_element(&tag.to_ascii_lowercase(), Namespace::Html, Vec::new());
+    let mut ns = Namespace::Html;
+    match c.arg(1) {
+        Value::Bool(false) => ns = Namespace::Other,
+        Value::Bool(true) => {}
+        _ => tag.make_ascii_lowercase(),
+    }
+    let n = doc(vm).create_element(&tag, ns, Vec::new());
     Ok(wrap(vm, n))
 }
 
+/// `N.createNS(namespace, prefix, name)`
 fn n_create_ns(vm: &mut Vm, c: &Call) -> JsResult {
-    let ns = if c.arg(0).is_nullish() {
-        String::new()
-    } else {
-        arg_str(vm, c, 0)?
-    };
-    let q = arg_str(vm, c, 1)?;
-    let local = q.rsplit(':').next().unwrap_or(&q).to_string();
-    let (ns, name) = match ns.as_str() {
-        "http://www.w3.org/1999/xhtml" => (Namespace::Html, local.to_ascii_lowercase()),
-        "http://www.w3.org/1998/Math/MathML" => (Namespace::MathMl, local),
-        _ => (Namespace::Svg, local),
-    };
-    let n = doc(vm).create_element(&name, ns, Vec::new());
+    let ns = opt_str(vm, c, 0)?;
+    let prefix = opt_str(vm, c, 1)?;
+    let name = arg_str(vm, c, 2)?;
+    let (ns, prefix) = (ns.as_deref(), prefix.as_deref());
+    let n = doc(vm).create_element_ns(ns, prefix, &name, Vec::new(), Vec::new());
+    Ok(wrap(vm, n))
+}
+
+/// `N.validName(name)`: 1 for an element, 2 for an attribute, 3 for a
+/// prefix or a doctype (when it has any use).
+fn n_valid_name(vm: &mut Vm, c: &Call) -> JsResult {
+    let name = arg_str(vm, c, 0)?;
+    Ok(Value::Bool(match arg_num(vm, c, 1)? as u8 {
+        1 => is_element_name(&name),
+        2 => !name.is_empty() && !name.contains(|c| not_in_names(c) || c == '='),
+        _ => !name.is_empty() && !name.contains(not_in_names),
+    }))
+}
+
+fn n_create_pi(vm: &mut Vm, c: &Call) -> JsResult {
+    let target = arg_str(vm, c, 0)?;
+    let data = arg_str(vm, c, 1)?;
+    let n = doc(vm).create_pi(&target, &data);
     Ok(wrap(vm, n))
 }
 
@@ -872,27 +995,32 @@ fn n_create_fragment(vm: &mut Vm, _c: &Call) -> JsResult {
 }
 
 /// A detached document node (never rendered; its scripts never run).
-fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
-    let n = doc(vm).create_document_node();
+fn n_create_document(vm: &mut Vm, c: &Call) -> JsResult {
+    let kind = arg_str(vm, c, 0)?;
+    let n = doc(vm).create_document_node(&kind);
     Ok(wrap(vm, n))
 }
 
-/// `DOMParser`: parse a whole HTML or XML document into a detached document.
+/// `DOMParser`: parse a whole document of a content type into a detached one.
 fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
     let html = arg_str(vm, c, 0)?;
     markup_fits(vm, &html)?;
-    let parsed = match c.arg(1) {
-        Value::Bool(true) => cs_html::xml::parse(&html),
-        _ => cs_html::parse_inert_document(&html),
+    let kind = arg_str(vm, c, 1)?;
+    let parsed = match kind.as_str() {
+        "text/html" => cs_html::parse_inert_document(&html),
+        _ => cs_html::xml::parse_strict(&html),
     };
     let root = doc(vm).import(&parsed, ROOT);
+    doc(vm).set_kind(root, &kind);
     mark_scripts(vm, &[root]);
     Ok(wrap(vm, root))
 }
 
 fn n_create_doctype(vm: &mut Vm, c: &Call) -> JsResult {
     let name = arg_str(vm, c, 0)?;
-    let n = doc(vm).create_doctype(&name);
+    let public = arg_str(vm, c, 1)?;
+    let system = arg_str(vm, c, 2)?;
+    let n = doc(vm).create_doctype(&name, &public, &system);
     Ok(wrap(vm, n))
 }
 
@@ -982,6 +1110,35 @@ fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
     }
 }
 
+/// May `child` go into `parent`, before `at` or (`replace`) in its place?
+fn fits(d: &Document, parent: NodeId, child: NodeId, at: Option<NodeId>, replace: bool) -> bool {
+    let doctype = |n: &NodeId| matches!(d.node(*n).data, NodeData::Doctype { .. });
+    let element = |n: &NodeId| d.element(*n).is_some();
+    if !matches!(d.node(parent).data, NodeData::Document) {
+        return !doctype(&child);
+    }
+    let there: Vec<NodeId> = d.children(parent).collect();
+    let split = at.and_then(|r| there.iter().position(|&n| n == r));
+    let (before, after) = there.split_at(split.unwrap_or(there.len()));
+    let after = &after[usize::from(replace && !after.is_empty())..];
+    let any = |f: &dyn Fn(&NodeId) -> bool| before.iter().chain(after).any(f);
+    match &d.node(child).data {
+        NodeData::Text(_) => false,
+        NodeData::Doctype { .. } => !any(&doctype) && !before.iter().any(element),
+        NodeData::Element(_) => !any(&element) && !after.iter().any(doctype),
+        NodeData::Fragment => {
+            let kids = || d.children(child);
+            match kids().filter(element).count() {
+                _ if kids().any(|k| d.text(k).is_some()) => false,
+                0 => true,
+                1 => !any(&element) && !after.iter().any(doctype),
+                _ => false,
+            }
+        }
+        _ => true,
+    }
+}
+
 /// `insert(parent, child, reference, replace)`: with `replace` the child
 /// takes the place of the reference.
 fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
@@ -1009,6 +1166,11 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
             Some((
                 "NotFoundError",
                 "The node before which the new node is to be inserted is not a child of this node.",
+            ))
+        } else if !fits(d, parent, child, reference, replaced.is_some()) {
+            Some((
+                "HierarchyRequestError",
+                "The new child can't be there: a document has one element, after its one doctype, and no text.",
             ))
         } else {
             None
@@ -1114,15 +1276,15 @@ fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
     let copy = if deep {
         d.deep_clone(n)
     } else {
-        match d.node(n).data.clone() {
-            NodeData::Element(e) => d.create_element(&e.name, e.ns, e.attrs),
-            NodeData::Text(t) => d.create_text(&t),
-            NodeData::Comment(t) => d.create_comment(&t),
-            NodeData::Fragment => d.create_fragment(),
-            NodeData::Doctype { name } => d.create_doctype(&name),
-            NodeData::Document => d.create_fragment(),
-        }
+        d.clone_node(n)
     };
+    let owner = d.owner_document(n);
+    if matches!(d.node(n).data, NodeData::Document) {
+        let kind = d.kind(n).to_string();
+        d.set_kind(copy, &kind);
+    } else if owner != ROOT && !import {
+        d.set_owner(copy, owner);
+    }
     // HTML's cloning steps, for every node copied (both walks are in tree
     // order): form controls keep their state, and a script that has started
     // stays started, so a copy of a script that ran never runs again.
@@ -1164,6 +1326,11 @@ fn n_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_outer_html(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     Ok(s(&cs_html::serialize::outer_html(doc(vm), n)))
+}
+
+fn n_xml(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(s(&cs_html::serialize::xml(doc(vm), n)))
 }
 
 /// `template.content`: the contents fragment (made on first use).
@@ -1333,7 +1500,7 @@ fn n_by_id(vm: &mut Vm, c: &Call) -> JsResult {
     let found = d
         .descendants(root)
         .skip(1)
-        .find(|&n| d.element(n).and_then(|e| e.id()) == Some(id.as_str()));
+        .find(|&n| !id.is_empty() && d.element(n).and_then(|e| e.id()) == Some(id.as_str()));
     Ok(wrap_opt(vm, found))
 }
 
@@ -1342,19 +1509,57 @@ fn n_by_tag(vm: &mut Vm, c: &Call) -> JsResult {
     let tag = arg_str(vm, c, 1)?;
     let lower = tag.to_ascii_lowercase();
     let d = doc(vm);
+    // (in HTML, elements of HTML have their name in lower case)
+    let html = !d.in_xml(root);
     let found: Vec<NodeId> = d
         .descendants(root)
         .skip(1)
         .filter(|&n| match d.element(n) {
             Some(e) => {
                 tag == "*"
-                    || (e.ns == Namespace::Html && e.name == lower)
-                    || (e.ns != Namespace::Html && e.name == tag)
+                    || e.qualified()
+                        == if html && e.ns == Namespace::Html {
+                            &lower
+                        } else {
+                            &tag
+                        }
+                        .as_str()
             }
             None => false,
         })
         .collect();
     Ok(wrap_all(vm, found))
+}
+
+/// `N.byTagNS(root, namespace, name)`; `*` is any.
+fn n_by_tag_ns(vm: &mut Vm, c: &Call) -> JsResult {
+    let root = arg_node(vm, c, 0)?;
+    let uri = opt_str(vm, c, 1)?;
+    let name = arg_str(vm, c, 2)?;
+    let d = doc(vm);
+    let is = |e: &cs_dom::ElementData| {
+        (name == "*" || e.name == name)
+            && (uri.as_deref() == Some("*") || e.uri() == uri.as_deref())
+    };
+    let found: Vec<NodeId> = d
+        .descendants(root)
+        .skip(1)
+        .filter(|&n| d.element(n).is_some_and(is))
+        .collect();
+    Ok(wrap_all(vm, found))
+}
+
+fn n_equal(vm: &mut Vm, c: &Call) -> JsResult {
+    let a = arg_node(vm, c, 0)?;
+    let b = arg_node(vm, c, 1)?;
+    Ok(Value::Bool(doc(vm).equal(a, b)))
+}
+
+/// `N.attrUri(node, name)`: the namespace of an attribute written `name`.
+fn n_attr_uri(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let name = arg_str(vm, c, 1)?;
+    Ok(opt_s(doc(vm).element(n).and_then(|e| e.attr_uri(&name))))
 }
 
 fn n_by_class(vm: &mut Vm, c: &Call) -> JsResult {
@@ -1470,10 +1675,7 @@ fn window_names(vm: &mut Vm) -> &WindowNames {
         };
         for n in d.descendants(ROOT) {
             let Some(e) = d.element(n) else { continue };
-            if e.ns != Namespace::Html {
-                continue;
-            }
-            if WINDOW_NAMED_TAGS.contains(&e.name.as_str()) {
+            if e.ns == Namespace::Html && WINDOW_NAMED_TAGS.contains(&e.name.as_str()) {
                 if let Some(v) = e.attr("name") {
                     add(w, v, n);
                 }
@@ -2379,6 +2581,15 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("name", 1, n_name),
         ("local", 1, n_local),
         ("ns", 1, n_ns),
+        ("prefix", 1, n_prefix),
+        ("kind", 1, n_kind),
+        ("owner", 1, n_owner),
+        ("own", 2, n_own),
+        ("doctypeIds", 1, n_doctype_ids),
+        ("validName", 2, n_valid_name),
+        ("attrNS", 3, n_attr_ns),
+        ("setAttrNS", 4, n_set_attr_ns),
+        ("xml", 1, n_xml),
         ("parent", 1, n_parent),
         ("first", 1, n_first),
         ("last", 1, n_last),
@@ -2401,13 +2612,14 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("removeAttr", 2, n_remove_attr),
         ("attrs", 1, n_attrs),
         ("create", 1, n_create),
-        ("createNS", 2, n_create_ns),
+        ("createNS", 3, n_create_ns),
         ("createText", 1, n_create_text),
         ("createComment", 1, n_create_comment),
         ("createFragment", 0, n_create_fragment),
-        ("createDocument", 0, n_create_document),
+        ("createDocument", 1, n_create_document),
         ("parseDocument", 2, n_parse_document),
-        ("createDoctype", 1, n_create_doctype),
+        ("createDoctype", 3, n_create_doctype),
+        ("createPi", 2, n_create_pi),
         ("insert", 4, n_insert),
         ("remove", 1, n_remove),
         ("clone", 3, n_clone),
@@ -2421,6 +2633,9 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("closest", 2, n_closest),
         ("byId", 2, n_by_id),
         ("byTag", 2, n_by_tag),
+        ("byTagNS", 3, n_by_tag_ns),
+        ("equal", 2, n_equal),
+        ("attrUri", 2, n_attr_uri),
         ("byClass", 2, n_by_class),
         ("byName", 1, n_by_name),
         ("value", 1, super::forms::n_value),

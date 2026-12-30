@@ -5,20 +5,24 @@
 //! sections and character and entity references (the HTML named
 //! references, a superset of XML's five), comments and the doctype's name
 //! (entities declared in its internal subset are not expanded, so entity
-//! expansion attacks do nothing), and skips the XML declaration and
-//! processing instructions. Elements go in the SVG namespace (in XHTML
-//! pages: the HTML one), except where a default namespace declaration says
-//! otherwise (`foreignObject` content). A
-//! `svg:` prefix is dropped; other prefixed names (`xlink:href`) are kept
-//! as written.
+//! expansion attacks do nothing), and skips the XML declaration.
 //!
-//! Real files are not always well-formed: the parser is lenient. A
-//! mismatched end tag closes up to the matching open element (or is
-//! ignored), and on a syntax error it stops, keeping what it has built.
+//! For `DOMParser` ([`parse_strict`]) names get the namespaces declared for
+//! them, processing instructions are kept, and a document that isn't
+//! well-formed says so in a `parsererror` element. Pages and pictures are
+//! not always well-formed, so for them the parser is lenient: it skips
+//! processing instructions, and elements go in the SVG namespace (in XHTML
+//! pages: the HTML one), except where a default namespace declaration says
+//! otherwise (`foreignObject` content). A `svg:` prefix is dropped; other
+//! prefixed names (`xlink:href`) are kept as written.
+//!
+//! In both a mismatched end tag closes up to the matching open element (or
+//! is ignored), and on a syntax error the parser stops, keeping what it has
+//! built.
 //! Nesting past [`MAX_DEPTH`] puts deeper elements at that depth, and at
 //! most [`MAX_NODES`] nodes are created.
 
-use cs_dom::{Attr, Document, Namespace, NodeId, ROOT};
+use cs_dom::{Attr, Document, Namespace, NodeId, ROOT, XHTML, XML, XMLNS};
 
 use crate::tokenizer::decode_entities;
 
@@ -26,10 +30,10 @@ use crate::tokenizer::decode_entities;
 pub const MAX_DEPTH: usize = 256;
 /// Nodes one document may get.
 pub const MAX_NODES: usize = 200_000;
+/// Prefixes declared at once, at most.
+const MAX_DECLARED: usize = 256;
 /// Attributes kept per element.
 const MAX_ATTRS: usize = 256;
-
-const XHTML: &str = "http://www.w3.org/1999/xhtml";
 
 struct P<'a> {
     s: &'a str,
@@ -95,6 +99,7 @@ impl P<'_> {
             }
             self.i += 1;
         }
+        self.i = self.b.len();
     }
 }
 
@@ -120,6 +125,24 @@ pub fn parse(src: &str) -> Document {
     doc
 }
 
+/// Parse `src` for a script.
+pub fn parse_strict(src: &str) -> Document {
+    let mut doc = Document::new();
+    let mut p = Parser::new(src, Namespace::Other);
+    p.strict = true;
+    while p.run(&mut doc).is_some() {}
+    let root = doc.document_element();
+    if p.bad || root.is_none() {
+        let e = doc.create_element("parsererror", Namespace::Html, vec![]);
+        let t = doc.create_text("The document is not well-formed XML.");
+        doc.append_child(e, t);
+        let at = root.unwrap_or(ROOT);
+        let first = doc.node(at).first_child;
+        doc.insert_before(at, e, first.filter(|_| root.is_some()));
+    }
+    doc
+}
+
 /// The parser, which stops after each script so that it can run.
 pub(crate) struct Parser {
     src: String,
@@ -127,6 +150,12 @@ pub(crate) struct Parser {
     /// The open elements and their namespaces.
     open: Vec<(NodeId, Namespace)>,
     nodes: usize,
+    strict: bool,
+    /// It isn't well-formed.
+    bad: bool,
+    /// The prefixes (empty: none) declared by the open element of an index,
+    /// and their namespaces.
+    declared: Vec<(usize, String, String)>,
 }
 
 impl Parser {
@@ -138,6 +167,66 @@ impl Parser {
             at: if src.starts_with('\u{feff}') { 3 } else { 0 },
             open: vec![(ROOT, ns)],
             nodes: 0,
+            strict: false,
+            bad: false,
+            declared: Vec::new(),
+        }
+    }
+
+    fn uri_of(&self, prefix: &str) -> Option<&str> {
+        match prefix {
+            "xml" => Some(XML),
+            "xmlns" => Some(XMLNS),
+            _ => {
+                let d = self.declared.iter().rfind(|d| d.1 == prefix)?;
+                Some(d.2.as_str()).filter(|u| !u.is_empty())
+            }
+        }
+    }
+
+    /// The element `raw`, about to be opened, with what is declared for its
+    /// names.
+    fn named(&mut self, doc: &mut Document, raw: &str, attrs: Vec<Attr>) -> NodeId {
+        let at = self.open.len();
+        for a in &attrs {
+            let prefix = match a.name.split_once(':') {
+                Some(("xmlns", p)) => p,
+                None if a.name == "xmlns" => "",
+                _ => continue,
+            };
+            if self.declared.len() == MAX_DECLARED {
+                self.bad = true;
+                break;
+            }
+            self.declared
+                .push((at, prefix.to_string(), a.value.clone()));
+        }
+        let mut uris = Vec::new();
+        for a in &attrs {
+            let prefix = match a.name.split_once(':') {
+                Some((p, _)) => p,
+                None if a.name == "xmlns" => "xmlns",
+                None => continue,
+            };
+            match self.uri_of(prefix) {
+                Some(u) => uris.push((a.name.clone(), u.to_string())),
+                None => self.bad = true,
+            }
+        }
+        let (prefix, name) = match raw.split_once(':') {
+            Some((p, n)) => (Some(p), n),
+            None => (None, raw),
+        };
+        let uri = self.uri_of(prefix.unwrap_or("")).map(str::to_string);
+        self.bad |= prefix.is_some() && uri.is_none();
+        doc.create_element_ns(uri.as_deref(), prefix, name, attrs, uris)
+    }
+
+    /// Close the open elements from the index `k` on.
+    fn close(&mut self, k: usize) {
+        self.open.truncate(k);
+        while self.declared.last().is_some_and(|d| d.0 >= k) {
+            self.declared.pop();
         }
     }
 
@@ -183,6 +272,8 @@ impl Parser {
                     let t = decode_entities(&p.s[start..p.i], false);
                     append_text(doc, parent, &t);
                     self.nodes += 1;
+                } else if !p.s[start..p.i].trim_ascii().is_empty() {
+                    self.bad = true;
                 }
                 continue;
             }
@@ -206,27 +297,48 @@ impl Parser {
                 }
                 p.i = (end + 3).min(p.b.len());
             } else if p.starts("<?") {
-                p.skip_past("?>");
+                p.i += 2;
+                let target = p.name().trim_end_matches('?').to_string();
+                p.ws();
+                let start = p.i;
+                let end = if p.skip_past("?>") { p.i - 2 } else { p.i };
+                if self.strict && !target.eq_ignore_ascii_case("xml") {
+                    let pi = doc.create_pi(&target, &p.s[start..end]);
+                    doc.append_child(parent, pi);
+                    self.nodes += 1;
+                }
             } else if p.starts("<!") {
                 p.i += 2;
                 p.name(); // `DOCTYPE`
                 p.ws();
                 let name = p.name().to_string();
+                let start = p.i;
                 p.doctype();
                 if parent == ROOT && doc.document_element().is_none() {
-                    let d = doc.create_doctype(&name);
+                    let ids = p.s[start..p.i].trim_end_matches('>');
+                    let (public, system) = crate::doctype::ids(ids).unwrap_or_default();
+                    let d = doc.create_doctype(&name, public.unwrap_or(""), system.unwrap_or(""));
                     doc.append_child(ROOT, d);
                 }
             } else if p.starts("</") {
                 p.i += 2;
                 let name = p.name().to_string();
-                p.skip_past(">");
-                let name = name.strip_prefix("svg:").unwrap_or(&name);
+                self.bad |= !p.skip_past(">");
+                let name = match self.strict {
+                    true => &name,
+                    false => name.strip_prefix("svg:").unwrap_or(&name),
+                };
                 // close up to the matching open element; ignore a stray end tag
-                let same = |n| doc.tag(n).is_some_and(|t| t.eq_ignore_ascii_case(name));
+                let same = |n| {
+                    doc.element(n).is_some_and(|e| match self.strict {
+                        true => e.qualified() == name,
+                        false => e.name.eq_ignore_ascii_case(name),
+                    })
+                };
+                self.bad |= !self.open.last().is_some_and(|&(n, _)| same(n));
                 if let Some(k) = self.open.iter().rposition(|&(n, _)| n != ROOT && same(n)) {
                     let closed = self.open[k].0;
-                    self.open.truncate(k);
+                    self.close(k);
                     if self.is_script(doc, closed) {
                         return Some(closed);
                     }
@@ -276,11 +388,14 @@ impl Parser {
                                         p.i = (p.i + 1).min(p.b.len());
                                     }
                                     _ => {
+                                        self.bad = true;
                                         // unquoted (not XML, but seen)
                                         let v = p.name().to_string();
                                         value = decode_entities(&v, true);
                                     }
                                 }
+                            } else {
+                                self.bad = true;
                             }
                             // attribute value whitespace is normalized
                             let value = value.replace(['\n', '\r', '\t'], " ");
@@ -291,8 +406,14 @@ impl Parser {
                     }
                 }
                 let parent_ns = self.open.last().map(|o| o.1).unwrap_or(Namespace::Svg);
-                let (name, ns) = element_name(&raw, parent_ns, &attrs);
-                let el = doc.create_element(&name, ns, attrs);
+                let (el, ns) = if self.strict {
+                    // only one element can be the root
+                    self.bad |= parent == ROOT && doc.document_element().is_some();
+                    (self.named(doc, &raw, attrs), parent_ns)
+                } else {
+                    let (name, ns) = element_name(&raw, parent_ns, &attrs);
+                    (doc.create_element(&name, ns, attrs), ns)
+                };
                 doc.append_child(parent, el);
                 self.nodes += 1;
                 if self_closing {
@@ -301,10 +422,13 @@ impl Parser {
                     }
                 } else if self.open.len() < MAX_DEPTH {
                     self.open.push((el, ns));
+                    continue;
                 }
+                self.close(self.open.len());
             }
         }
         // the end, a syntax error or too many nodes
+        self.bad |= p.i < p.b.len() || self.open.len() > 1;
         p.i = p.b.len();
         None
     }
@@ -413,7 +537,7 @@ mod tests {
         );
         let first = doc.node(ROOT).first_child.unwrap();
         assert!(
-            matches!(&doc.node(first).data, cs_dom::NodeData::Doctype { name } if name == "html")
+            matches!(&doc.node(first).data, cs_dom::NodeData::Doctype { name, .. } if name == "html")
         );
     }
 
@@ -429,6 +553,32 @@ mod tests {
         assert_eq!(p("<svg><rect/>< x"), "<svg><rect></></>");
         // newlines in attribute values become spaces
         assert_eq!(p("<svg d='M0\n0'/>"), "<svg d=\"M0 0\"></>");
+    }
+
+    #[test]
+    fn strict_documents() {
+        let s = "<?xml version='1.0'?><?é ü?><!DOCTYPE a:é PUBLIC 'p' 's' [<!ENTITY x 'y'>]>\
+                 <a:é xmlns:a='urn:a' xmlns='urn:d' a:b='1' c='2'><d xmlns=''/><a:e/><!-- é -->\
+                 <![CDATA[<é>]]></a:é>";
+        let doc = parse_strict(s);
+        let root = doc.document_element().unwrap();
+        let e = doc.element(root).unwrap();
+        assert_eq!((e.uri(), e.prefix()), (Some("urn:a"), Some("a")));
+        assert_eq!((e.attr_uri("a:b"), e.attr_uri("c")), (Some("urn:a"), None));
+        let kids: Vec<_> = doc.element_children(root).collect();
+        assert_eq!(doc.element(kids[0]).unwrap().uri(), None);
+        assert_eq!(doc.element(kids[1]).unwrap().uri(), Some("urn:a"));
+        assert_eq!(doc.text_content(root), "<é>");
+        // a document that ends anywhere else isn't well-formed
+        let bad = |s: &str| {
+            let d = parse_strict(s);
+            let all: Vec<_> = d.descendants(ROOT).collect();
+            all.iter().any(|&n| d.is(n, "parsererror"))
+        };
+        assert!(!bad(s));
+        for (i, _) in s.char_indices() {
+            assert!(bad(&s[..i]), "{}", &s[..i]);
+        }
     }
 
     #[test]

@@ -11,6 +11,8 @@ use crate::doctype::Mode;
 pub enum Token {
     Doctype {
         name: String,
+        /// The public and system identifiers.
+        ids: [String; 2],
         mode: Mode,
     },
     StartTag {
@@ -383,9 +385,9 @@ impl Tokenizer {
             }
             if rest.len() >= 9 && rest.as_bytes()[2..9].eq_ignore_ascii_case(b"doctype") {
                 let end = rest.find('>').unwrap_or(rest.len());
-                let (name, mode) = crate::doctype::parse(&rest[9..end], end < rest.len());
+                let (name, ids, mode) = crate::doctype::parse(&rest[9..end], end < rest.len());
                 self.pos += (end + 1).min(rest.len());
-                return Some(Token::Doctype { name, mode });
+                return Some(Token::Doctype { name, ids, mode });
             }
             if let Some(body) = rest.strip_prefix("<![CDATA[") {
                 if self.foreign {
@@ -617,6 +619,7 @@ mod tests {
             v[7],
             Token::Doctype {
                 name: "html".into(),
+                ids: Default::default(),
                 mode: Mode::NoQuirks,
             }
         );

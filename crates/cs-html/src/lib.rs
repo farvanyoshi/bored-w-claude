@@ -575,7 +575,7 @@ mod tests {
         let live = doc.create_element("div", Namespace::Html, vec![]);
         let template = doc.create_element("template", Namespace::Html, vec![]);
         let inert = doc.create_element("div", Namespace::Html, vec![]);
-        let other = doc.create_document_node();
+        let other = doc.create_document_node("text/html");
         doc.append_child(other, inert);
         for (context, text, out) in [
             (live, "<p>a&lt;", html),

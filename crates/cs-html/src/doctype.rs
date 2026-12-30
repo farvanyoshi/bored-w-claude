@@ -68,20 +68,23 @@ const QUIRKY: &[&str] = &[
     "-//webtechs//dtd mozilla html//",
 ];
 
-/// The name and mode of the doctype whose text after `<!doctype` is
-/// `text`. `closed`: a `>` ended it, not the end of the file.
-pub fn parse(text: &str, closed: bool) -> (String, Mode) {
+/// The name, public and system identifiers, and mode of the doctype whose
+/// text after `<!doctype` is `text`. `closed`: a `>` ended it, not the end
+/// of the file.
+pub fn parse(text: &str, closed: bool) -> (String, [String; 2], Mode) {
     let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
     let end = text
         .find(|c: char| c.is_ascii_whitespace())
         .unwrap_or(text.len());
     let name = text[..end].to_ascii_lowercase();
-    let mode = if closed && name == "html" {
-        ids(&text[end..]).map_or(Mode::Quirks, |(public, system)| mode(public, system))
-    } else {
-        Mode::Quirks
+    let ids = ids(&text[end..]);
+    let mode = match ids {
+        Some((public, system)) if closed && name == "html" => mode(public, system),
+        _ => Mode::Quirks,
     };
-    (name, mode)
+    let (public, system) = ids.unwrap_or_default();
+    let ids = [public, system].map(|i| i.unwrap_or("").to_string());
+    (name, ids, mode)
 }
 
 /// A quoted string at the start of `s`, and what follows it.
@@ -92,7 +95,7 @@ fn quoted(s: &str) -> Option<(&str, &str)> {
 }
 
 /// The public and system identifiers; nothing if they are malformed.
-fn ids(s: &str) -> Option<(Option<&str>, Option<&str>)> {
+pub(crate) fn ids(s: &str) -> Option<(Option<&str>, Option<&str>)> {
     let s = s.trim_ascii();
     if s.is_empty() {
         return Some((None, None));
@@ -169,8 +172,15 @@ mod tests {
             (" svg", Mode::Quirks),
             ("", Mode::Quirks),
         ] {
-            assert_eq!(parse(text, true).1, want, "{text}");
+            assert_eq!(parse(text, true).2, want, "{text}");
         }
-        assert_eq!(parse(" html", false), ("html".into(), Mode::Quirks));
+        assert_eq!(
+            parse(" html", false),
+            ("html".into(), Default::default(), Mode::Quirks)
+        );
+        assert_eq!(
+            parse(" x PUBLIC 'p' 's'", true).1,
+            ["p".to_string(), "s".to_string()]
+        );
     }
 }
