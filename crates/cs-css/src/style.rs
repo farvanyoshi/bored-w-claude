@@ -378,7 +378,6 @@ pub enum Align {
     SafeEnd,
     SafeFlexEnd,
     Baseline,
-    /// Only from `justify-self`.
     LastBaseline,
 }
 
@@ -707,6 +706,9 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub vertical_align: VerticalAlign,
+    /// `baseline-source`: use the last baseline of an inline-level box
+    /// (`true`) or the first; `None` is `auto`.
+    pub last_baseline: Option<bool>,
     pub text_overflow_ellipsis: bool,
     /// `word-break`, `line-break`, `overflow-wrap`, `hyphens`.
     pub breaking: Breaking,
@@ -896,6 +898,7 @@ impl Default for ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             vertical_align: VerticalAlign::Baseline,
+            last_baseline: None,
             text_overflow_ellipsis: false,
             breaking: Breaking::default(),
             list_style_type: ListStyleType::Disc,
@@ -1209,20 +1212,25 @@ fn align(s: &str) -> Option<Align> {
         "safe center" => Align::SafeCenter,
         "safe end" => Align::SafeEnd,
         "safe flex-end" => Align::SafeFlexEnd,
-        "baseline" | "first" | "last" => Align::Baseline,
+        "baseline" | "first" => Align::Baseline,
+        "last" | "last baseline" => Align::LastBaseline,
         _ => return None,
     })
 }
 
-/// The keyword of an alignment property. `safe` is kept where it matters.
+/// The keyword of an alignment property. `safe` is kept where it matters,
+/// and `last`.
 fn align_kw(items: &[&Cv]) -> Option<String> {
     let k = items
         .iter()
         .rev()
         .find_map(|c| kw(c).filter(|k| k != "legacy"))?;
-    let safe = matches!(k.as_str(), "center" | "end" | "flex-end")
-        && items.first().and_then(|c| kw(c)).as_deref() == Some("safe");
-    Some(if safe { format!("safe {k}") } else { k })
+    let first = items.first().and_then(|c| kw(c));
+    Some(match (first.as_deref(), k.as_str()) {
+        (Some("safe"), "center" | "end" | "flex-end") => format!("safe {k}"),
+        (Some("last"), "baseline") => "last baseline".into(),
+        _ => k,
+    })
 }
 
 /// The same for `justify-items` and `justify-self`.
@@ -2296,6 +2304,7 @@ impl ComputedStyle {
             }
             "z-index" => self.z_index = src.z_index,
             "vertical-align" => self.vertical_align = src.vertical_align.clone(),
+            "baseline-source" => self.last_baseline = src.last_baseline,
             "content" => self.content = src.content.clone(),
             "flex-direction" => self.flex_direction = src.flex_direction,
             "flex-wrap" => self.flex_wrap = src.flex_wrap,
@@ -3228,6 +3237,13 @@ impl ComputedStyle {
                 _ => parse_lp(first, u).map(VerticalAlign::Length),
             }
             .map(|v| self.vertical_align = v)),
+            "baseline-source" => set!(match k0 {
+                Some("auto") => Some(None),
+                Some("first") => Some(Some(false)),
+                Some("last") => Some(Some(true)),
+                _ => None,
+            }
+            .map(|v| self.last_baseline = v)),
             "text-overflow" => {
                 self.text_overflow_ellipsis = k0 == Some("ellipsis");
                 true
@@ -3380,21 +3396,29 @@ impl ComputedStyle {
                 set!(k.and_then(|k| align_x(&k)).map(|a| self.justify_items = a))
             }
             "justify-self" => {
-                let last = k0 == Some("last");
                 let k = align_kw(&items);
-                let a = k.and_then(|k| align_x(&k));
-                set!(a.map(|a| self.justify_self = if last { Align::LastBaseline } else { a }))
+                set!(k.and_then(|k| align_x(&k)).map(|a| self.justify_self = a))
             }
             "place-items" | "place-self" => {
-                let ks: Vec<String> = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .filter(|k| !matches!(k.as_str(), "safe" | "unsafe" | "legacy"))
-                    .collect();
-                if ks.is_empty() || ks.len() > 2 || ks.len() != items.len() {
+                // one value or two, each of which can have a word in front
+                let front = |c: &Cv| {
+                    let k = kw(c);
+                    let front = ["safe", "unsafe", "first", "last", "legacy"];
+                    k.is_some_and(|k| front.contains(&k.as_str()))
+                };
+                let Some(n) = items.iter().position(|c| !front(c)) else {
+                    return false;
+                };
+                let (a, j) = items.split_at(n + 1);
+                let j = if j.is_empty() { a } else { j };
+                if j.iter().filter(|c| !front(c)).count() != 1 {
                     return false;
                 }
-                let (Some(a), Some(j)) = (align(&ks[0]), align_x(ks.last().unwrap())) else {
+                let of = |v: &[&Cv]| align_kw(v);
+                let (Some(a), Some(j)) = (
+                    of(a).and_then(|k| align(&k)),
+                    of(j).and_then(|k| align_x(&k)),
+                ) else {
                     return false;
                 };
                 if name == "place-items" {

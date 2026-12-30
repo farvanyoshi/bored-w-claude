@@ -7,7 +7,7 @@ use cs_css::style::{Align, FlexDirection, FlexWrap, Justify, Overflow};
 use cs_css::{ComputedStyle, LpAuto};
 use cs_mem::LeanSort;
 
-use crate::align::{align_box, is_safe, never_stretches, side, space_content};
+use crate::align::{align_box, is_safe, never_stretches, side, space_content, Baselines};
 use crate::block::{
     self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, spec_height,
     spec_width, used_clamp_width, used_spec_width, vsum, Constraints, ContentOut, Laid, WidthMode,
@@ -115,6 +115,17 @@ impl Axes {
         }
     }
 
+    /// Line `li` of `lines` as counted from the top, or from the start for
+    /// columns, and a number for the place of item `i` in it, likewise.
+    fn order(&self, li: usize, lines: usize, i: usize) -> (usize, usize) {
+        let li = if self.wrap_reverse {
+            lines - 1 - li
+        } else {
+            li
+        };
+        (li, if self.reverse { usize::MAX - i } else { i })
+    }
+
     /// Where the items of a line start, and the extra space between them.
     fn justify(&self, s: &ComputedStyle, free: f32, n: usize) -> (f32, f32) {
         let j = match s.justify_content {
@@ -133,7 +144,10 @@ impl Axes {
         let flip = |v: f32, far: bool| if far { 1.0 - v } else { v };
         let main = flip(self.justify(s, 1.0, 1).0, self.far);
         let none = (Some(0.0), Some(0.0));
-        let al = align_of(s, b);
+        let al = match align_of(s, b) {
+            Align::Baseline => Align::Start,
+            al => al,
+        };
         let cross = align_box(al, 1.0, 0.0, none, self.wrap_reverse);
         let cross = flip(cross, self.wrap_reverse != (!self.row && s.rtl));
         let safe = matches!(
@@ -307,7 +321,7 @@ pub(crate) fn layout<'a>(
     let mut abs = AbsAmong::default();
     for c in &b.children {
         if c.is_abs() {
-            abs.positioned(ctx, c, ax.alone(s, c), s.rtl);
+            abs.positioned(ctx, c, ax.alone(s, c), s.rtl, None);
         } else if !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak) {
             abs.item(c.style.order);
             kids.push(c);
@@ -471,22 +485,40 @@ fn layout_row<'a>(
             y
         }
     };
+    // from a last baseline to the side where the lines end
+    let below_last = |it: &Item| -> f32 {
+        let l = it.laid.as_ref().unwrap();
+        let y = it.m[0].unwrap_or(0.0) + l.last_baseline.unwrap_or(l.frag.rect.h);
+        if ax.wrap_reverse {
+            y
+        } else {
+            it.cross + it.cross_margins(true) - y
+        }
+    };
     let mut line_cross: Vec<f32> = Vec::with_capacity(lines.len());
-    let mut line_base: Vec<f32> = Vec::with_capacity(lines.len());
+    // the first baseline from the start, the last one from the end
+    let mut line_base: Vec<(f32, f32)> = Vec::with_capacity(lines.len());
     for r in &lines {
         let (mut mo, mut above, mut below) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut above_last, mut last) = (0.0f32, 0.0f32);
         for it in &items[r.clone()] {
             let outer = it.cross + it.cross_margins(true);
-            if align_of(s, it.b) == Align::Baseline {
-                let a = baseline_of(it);
-                above = above.max(a);
-                below = below.max(outer - a);
-            } else {
-                mo = mo.max(outer);
+            match align_of(s, it.b) {
+                Align::Baseline => {
+                    let a = baseline_of(it);
+                    above = above.max(a);
+                    below = below.max(outer - a);
+                }
+                Align::LastBaseline => {
+                    let b = below_last(it);
+                    last = last.max(b);
+                    above_last = above_last.max(outer - b);
+                }
+                _ => mo = mo.max(outer),
             }
         }
-        line_cross.push(mo.max(above + below));
-        line_base.push(above);
+        line_cross.push(mo.max(above + below).max(above_last + last));
+        line_base.push((above, last));
     }
     let total: f32 = line_cross.iter().sum::<f32>() + cross_gap * (lines.len() - 1) as f32;
     let container_h = match ch {
@@ -521,7 +553,7 @@ fn layout_row<'a>(
         }
     }
     // positions
-    let mut first_baseline = None;
+    let mut baselines = Baselines::default();
     let mut placed: Vec<Fragment> = Vec::with_capacity(items.len());
     for (li, r) in lines.iter().enumerate() {
         let n = r.len();
@@ -564,7 +596,10 @@ fn layout_row<'a>(
                 true => (it.m[2], it.m[0]),
             };
             let y = match (align_of(s, it.b), ms, me) {
-                (Align::Baseline, Some(ms), Some(_)) => ms + line_base[li] - baseline_of(it),
+                (Align::Baseline, Some(ms), Some(_)) => ms + line_base[li].0 - baseline_of(it),
+                (Align::LastBaseline, Some(_), Some(me)) => {
+                    lc - it.cross - me - line_base[li].1 + below_last(it)
+                }
                 (al, ..) => align_box(al, lc, it.cross, (ms, me), ax.wrap_reverse),
             };
             let y = match ax.wrap_reverse {
@@ -577,17 +612,21 @@ fn layout_row<'a>(
             let (dx, dy) = rel_offset(&it.b.style, cw, ch);
             f.rect.x = x + dx;
             f.rect.y = y + dy;
-            if first_baseline.is_none() {
-                first_baseline = laid.first_baseline.map(|v| v + y);
-            }
+            let line = ax.order(li, lines.len(), i).0;
+            baselines.item(
+                ax.order(li, lines.len(), i),
+                align_of(s, it.b),
+                (y, it.cross),
+                (laid.first_baseline, laid.last_baseline),
+                ((line == 0, line + 1 == lines.len()), true),
+            );
             placed.push(f);
         }
         cross_pos += lc + cross_gap + cross_between;
     }
     out.children.extend(placed);
     out.height = total;
-    out.first_baseline = first_baseline;
-    out.last_baseline = first_baseline;
+    (out.first_baseline, out.last_baseline) = baselines.of_container();
     out.empty = false;
     container_h
 }
@@ -758,7 +797,7 @@ fn layout_column<'a>(
             }
         }
     }
-    let mut first_baseline = None;
+    let mut baselines = Baselines::default();
     let mut placed = Vec::with_capacity(items.len());
     for (li, r) in lines.iter().enumerate() {
         let n = r.len();
@@ -812,17 +851,22 @@ fn layout_column<'a>(
             let (dx, dy) = rel_offset(&it.b.style, cw, ch);
             f.rect.x = x + dx;
             f.rect.y = y + dy;
-            if first_baseline.is_none() {
-                first_baseline = laid.first_baseline.map(|v| v + y);
-            }
+            let own = (laid.first_baseline, laid.last_baseline);
+            let order = ax.order(li, lines.len(), i);
+            baselines.item(
+                order,
+                Align::Normal,
+                (y, f.rect.h),
+                own,
+                ((false, false), true),
+            );
             placed.push(f);
         }
         cross_pos += lc + cross_gap + cross_between;
     }
     out.children.extend(placed);
     out.height = natural;
-    out.first_baseline = first_baseline;
-    out.last_baseline = first_baseline;
+    (out.first_baseline, out.last_baseline) = baselines.of_container();
     out.empty = false;
     container_h
 }

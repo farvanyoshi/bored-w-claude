@@ -706,6 +706,145 @@ fn subgrid_rows_gaps_and_line_names() {
     eq(r[5], (100.0, 27.0, 100.0, 50.0), "b2");
 }
 
+/// A box with a line per height in `lines`: each has its baseline that far
+/// below its top, in a container with `line-height: 0`.
+fn lines(id: &str, css: &str, lines: &[u32]) -> String {
+    let line = |h: &u32| format!("<i style='display:inline-block;width:10px;height:{h}px'></i>");
+    let lines: Vec<String> = lines.iter().map(line).collect();
+    format!("<div id={id} style='{css}'>{}</div>", lines.join("<br>"))
+}
+
+/// Where the boxes `a`, `b` ... start, down.
+fn tops(css: &str, items: &str, ids: &[&str]) -> Vec<f32> {
+    let r = grid(&format!("line-height:0;{css}"), items, ids);
+    r.iter().map(|r| (r.1 * 100.0).round() / 100.0).collect()
+}
+
+// (the numbers in the next tests are also what Chromium gives)
+#[test]
+fn items_in_a_row_share_a_baseline() {
+    let three = lines("a", "padding-top:5px", &[10])
+        + &lines("b", "", &[40])
+        + &lines("c", "", &[20, 30])
+        + &lines("d", "", &[10]);
+    let css = "grid-template-columns:1fr 1fr 1fr;align-items:baseline";
+    // the first row is 40 above the baseline and 30 below; `d` is alone
+    let t = tops(css, &three, &["a", "b", "c", "d"]);
+    assert_eq!(t, [25.0, 0.0, 20.0, 70.0]);
+
+    let two = lines("a", "padding-bottom:7px", &[10]) + &lines("b", "", &[20, 30]);
+    let css = "grid-template-columns:1fr 1fr;align-items:last baseline";
+    assert_eq!(tops(css, &two, &["g", "a", "b"]), [0.0, 40.0, 0.0]);
+    assert_eq!(
+        grid(&format!("line-height:0;{css}"), &two, &["g"])[0].3,
+        57.0
+    );
+
+    // a height by percentage is known only after the rows are
+    let half = String::from("<div id=a style='height:50%'></div>") + &lines("b", "", &[20]);
+    let css = "grid-template:100px/1fr 1fr;align-items:baseline";
+    assert_eq!(tops(css, &half, &["a", "b"]), [0.0, 30.0]);
+}
+
+#[test]
+fn a_subgrid_shares_the_baselines_of_its_parent() {
+    let sub = "display:grid;grid:subgrid/auto;grid-area:1/2/3;padding-bottom:20px;\
+               align-items:inherit";
+    let items = lines("a", "grid-row:2", &[48])
+        + &format!("<div style='{sub}'>")
+        + &lines("b", "grid-row:2", &[32])
+        + "</div>";
+    let css = "grid-template:auto auto/1fr 1fr;align-items:baseline";
+    assert_eq!(tops(css, &items, &["a", "b"]), [0.0, 16.0]);
+}
+
+#[test]
+fn the_baseline_of_a_grid_comes_from_its_first_row() {
+    let outer = |css: &str, items: &str| {
+        let inner = format!("<div style='display:grid;{css}'>{items}</div>");
+        let items = lines("a", "", &[10]) + &inner;
+        let css = "grid-template-columns:100px 100px;align-items:baseline";
+        tops(css, &items, &["a"])[0]
+    };
+    let columns = "grid-template-columns:50px 50px";
+    // (Chromium takes the bottom of the empty box here, against Grid 2)
+    let empty = "<div style='height:44px'></div>";
+    let text = lines("x", "", &[20]);
+    assert_eq!(outer(columns, &format!("{empty}{text}")), 10.0);
+    // not from a later row
+    assert_eq!(outer("", &format!("{empty}{text}")), 34.0);
+    // what is shared comes first
+    let shared = lines("y", "align-self:baseline;padding-top:15px", &[20]);
+    assert_eq!(outer(columns, &format!("{text}{shared}")), 25.0);
+}
+
+#[test]
+fn a_minimum_of_zero_lets_an_item_shrink() {
+    let wide = |css: &str| {
+        let item =
+            format!("<div id=a style='{css}'><div style='width:300px;height:80px'></div></div>");
+        grid("width:100px;grid-template-columns:auto", &item, &["a"])[0].2
+    };
+    assert_eq!(wide(""), 300.0);
+    assert_eq!(wide("min-width:0"), 100.0);
+    assert_eq!(wide("min-width:150px;padding:0 5px"), 160.0);
+    let item = "<div id=a style='min-height:0'><div style='height:80px'></div></div><b id=b></b>";
+    // `max-height` squeezes flexible rows only
+    let r = grid("max-height:30px;grid-template-rows:auto 10px", item, &["a"]);
+    assert_eq!(r[0].3, 80.0);
+    let r = grid(
+        "max-height:30px;grid-template-rows:1fr 10px",
+        item,
+        &["a", "b"],
+    );
+    assert_eq!((r[0].3, r[1].1), (20.0, 20.0));
+}
+
+#[test]
+fn a_grid_area_holds_positioned_children() {
+    let at = |css: &str, item: &str| {
+        let css = format!(
+            "width:100px;height:60px;padding:10px 20px 5px 8px;border:1px solid;\
+             grid:20px 20px/30px 30px;{css}"
+        );
+        let item =
+            format!("<div id=a style='position:absolute;width:12px;height:6px;{item}'></div>");
+        let r = grid(&css, &item, &["a"])[0];
+        [r.0, r.1, r.2, r.3]
+    };
+    let rel = "position:relative;";
+    // without lines it is the padding box; a grid that is not the containing
+    // block places the box in its content box
+    assert_eq!(at(rel, ""), [1.0, 1.0, 12.0, 6.0]);
+    assert_eq!(at("", "grid-area:2/2"), [9.0, 11.0, 12.0, 6.0]);
+    assert_eq!(at(rel, "grid-area:2/2"), [39.0, 31.0, 12.0, 6.0]);
+    assert_eq!(at(rel, "grid-column:2"), [39.0, 1.0, 12.0, 6.0]);
+    // an `auto` line is the padding edge
+    let all = "inset:0;width:auto;height:auto;";
+    let r = at(rel, &format!("{all}grid-area:1/2/3/3"));
+    assert_eq!(r, [39.0, 11.0, 30.0, 40.0]);
+    let r = at(rel, "left:0;top:0;width:50%;height:50%;grid-area:1/2");
+    assert_eq!(r, [39.0, 11.0, 45.0, 32.5]);
+    // `place-self` places it in the area, between its insets too
+    let r = at(rel, "place-self:center;grid-column:2/3");
+    assert_eq!(r, [48.0, 35.5, 12.0, 6.0]);
+    let r = at(rel, "inset:0;place-self:center;grid-area:1/2");
+    assert_eq!(r, [78.0, 40.5, 12.0, 6.0]);
+    let r = at("position:relative;direction:rtl;", "");
+    assert_eq!(r, [117.0, 1.0, 12.0, 6.0]);
+}
+
+#[test]
+fn a_subgrid_that_runs_the_other_way_turns_the_line_names() {
+    let r = grid(
+        "width:200px;grid-template-columns:50px [x] 50px 50px 50px",
+        "<div style='display:grid;grid-template-columns:subgrid;grid-column:1/-1;direction:rtl'>\
+         <div id=a style='grid-column:x/span 1;height:10px'></div></div>",
+        &["a"],
+    );
+    eq(r[0], (0.0, 0.0, 50.0, 10.0), "a");
+}
+
 #[test]
 fn nested_grids_and_flex_boxes_take_time_in_proportion_to_their_depth() {
     let started = std::time::Instant::now();
