@@ -1,0 +1,18 @@
+<!doctype html><title>gl</title><body><pre id=o>script did not run</pre><script>
+function go(kind){
+  const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext(kind);
+  if(!g) return kind+' null';
+  const sh=(t,s)=>{const h=g.createShader(t);g.shaderSource(h,s);g.compileShader(h);return h};
+  const p=g.createProgram();
+  g.attachShader(p,sh(g.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
+  g.attachShader(p,sh(g.FRAGMENT_SHADER,'precision mediump float;void main(){gl_FragColor=vec4(0.,1.,0.,1.);}'));
+  g.linkProgram(p);g.useProgram(p);
+  const b=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,b);
+  g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),g.STATIC_DRAW);
+  g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+  g.drawArrays(g.TRIANGLES,0,3);
+  const px=new Uint8Array(4);g.readPixels(32,32,1,1,g.RGBA,g.UNSIGNED_BYTE,px);
+  return kind+' pixel '+px.join(',');
+}
+o.textContent=go('webgl')+' | '+go('webgl2');
+</script>
