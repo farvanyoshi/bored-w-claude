@@ -118,3 +118,43 @@ test("compile and instantiate promises", async () => {
   }
   eq(rejected, true);
 });
+
+test("multi-value return and host import", () => {
+  // type 0: (i32, i32) -> (i32, i32)
+  // import env.pair: type 0
+  // export swap(a, b) -> (b, a)
+  // export call_pair(a, b) -> env.pair(a, b)
+  const bytes = mod(
+    sec(1, [1, 0x60, 2, 0x7f, 0x7f, 2, 0x7f, 0x7f]),
+    sec(2, [1, 3, 101, 110, 118, 4, 112, 97, 105, 114, 0, 0]),
+    sec(3, [2, 0, 0]),
+    sec(
+      7,
+      [
+        2,
+        4, 115, 119, 97, 112, 0, 1,
+        9, 99, 97, 108, 108, 95, 112, 97, 105, 114, 0, 2,
+      ],
+    ),
+    sec(
+      10,
+      [
+        2,
+        6, 0, 0x20, 1, 0x20, 0, 0x0b,
+        8, 0, 0x20, 0, 0x20, 1, 0x10, 0, 0x0b,
+      ],
+    ),
+  );
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
+    env: { pair: (a, b) => [a + 1, b + 2] },
+  });
+  const s = inst.exports.swap(3, 8);
+  eq(Array.isArray(s), true);
+  eq(s.length, 2);
+  eq(s[0], 8);
+  eq(s[1], 3);
+  const p = inst.exports.call_pair(10, 20);
+  eq(p[0], 11);
+  eq(p[1], 22);
+});
+

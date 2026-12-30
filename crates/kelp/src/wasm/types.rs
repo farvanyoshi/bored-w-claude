@@ -33,6 +33,7 @@ impl ValType {
 pub enum BlockType {
     Empty,
     Val(ValType),
+    TypeIdx(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

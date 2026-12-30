@@ -253,7 +253,7 @@ pub struct Instance {
 
 /// Callback interface for host imports and periodic budget/deadline checks.
 pub trait HostEnv {
-    fn call_host(&mut self, id: u32, args: &[Val]) -> Result<Option<Val>, WasmError>;
+    fn call_host(&mut self, id: u32, args: &[Val]) -> Result<Vec<Val>, WasmError>;
     fn tick(&mut self) -> Result<(), WasmError> {
         Ok(())
     }
@@ -263,7 +263,7 @@ pub trait HostEnv {
 pub struct NoHost;
 
 impl HostEnv for NoHost {
-    fn call_host(&mut self, _id: u32, _args: &[Val]) -> Result<Option<Val>, WasmError> {
+    fn call_host(&mut self, _id: u32, _args: &[Val]) -> Result<Vec<Val>, WasmError> {
         Err(WasmError::runtime("unexpected host function call"))
     }
 }
@@ -513,7 +513,7 @@ pub fn call_func_ref(
     func: &FuncRef,
     args: &[Val],
     host: &mut dyn HostEnv,
-) -> Result<Option<Val>, WasmError> {
+) -> Result<Vec<Val>, WasmError> {
     call_func_ref_with_limit(func, args, host, MAX_STEPS)
 }
 
@@ -522,7 +522,7 @@ pub fn call_func_ref_with_limit(
     args: &[Val],
     host: &mut dyn HostEnv,
     max_steps: u64,
-) -> Result<Option<Val>, WasmError> {
+) -> Result<Vec<Val>, WasmError> {
     let mut exec = Executor {
         stack: Vec::new(),
         steps: 0,
@@ -547,7 +547,20 @@ struct Label {
     start_pc: usize,
     end_pc: usize,
     height: usize,
-    has_result: bool,
+    params: usize,
+    results: usize,
+}
+
+#[inline]
+fn block_arity(bt: BlockType, types: &[FuncType]) -> (usize, usize) {
+    match bt {
+        BlockType::Empty => (0, 0),
+        BlockType::Val(_) => (0, 1),
+        BlockType::TypeIdx(ti) => {
+            let ft = &types[ti as usize];
+            (ft.params.len(), ft.results.len())
+        }
+    }
 }
 
 struct Executor<'a> {
@@ -573,7 +586,15 @@ impl Executor<'_> {
         self.stack.pop().expect("validated operand stack non-empty")
     }
 
-    fn invoke(&mut self, func: &FuncRef, args: &[Val]) -> Result<Option<Val>, WasmError> {
+    fn take_n(&mut self, n: usize) -> Vec<Val> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let start = self.stack.len() - n;
+        self.stack.drain(start..).collect()
+    }
+
+    fn invoke(&mut self, func: &FuncRef, args: &[Val]) -> Result<Vec<Val>, WasmError> {
         let ty = func.ty();
         if args.len() != ty.params.len() {
             return Err(WasmError::runtime("argument count mismatch"));
@@ -624,13 +645,13 @@ impl Executor<'_> {
                 for &lt in &body.locals {
                     locals.push(Val::default_for(lt));
                 }
-                let has_result = !ty.results.is_empty();
+                let func_results = ty.results.len();
                 self.depth += 1;
                 let res = self.run_body(
                     &module,
                     body,
                     &mut locals,
-                    has_result,
+                    func_results,
                     &mem,
                     &tbl,
                     &globals,
@@ -650,21 +671,22 @@ impl Executor<'_> {
         module: &Module,
         body: &FuncBody,
         locals: &mut [Val],
-        func_has_result: bool,
+        func_results: usize,
         mem: &Option<Rc<RefCell<Memory>>>,
         tbl: &Option<Rc<RefCell<Table>>>,
         globals: &[Rc<RefCell<Global>>],
         funcs: &[FuncRef],
         data_dropped: &Rc<RefCell<Vec<bool>>>,
         elem_dropped: &Rc<RefCell<Vec<bool>>>,
-    ) -> Result<Option<Val>, WasmError> {
+    ) -> Result<Vec<Val>, WasmError> {
         let base = self.stack.len();
         let mut labels = vec![Label {
             kind: CtrlKind::Func,
             start_pc: 0,
             end_pc: body.code.len().saturating_sub(1),
             height: base,
-            has_result: func_has_result,
+            params: 0,
+            results: func_results,
         }];
         let mut pc = 0usize;
         let code = &body.code;
@@ -684,22 +706,26 @@ impl Executor<'_> {
                 Instr::Unreachable => return Err(WasmError::runtime("unreachable")),
                 Instr::Nop => pc += 1,
                 Instr::Block(bt) => {
+                    let (params, results) = block_arity(*bt, &module.types);
                     labels.push(Label {
                         kind: CtrlKind::Block,
                         start_pc: pc,
                         end_pc: targets[pc] as usize,
-                        height: self.stack.len(),
-                        has_result: !matches!(bt, BlockType::Empty),
+                        height: self.stack.len() - params,
+                        params,
+                        results,
                     });
                     pc += 1;
                 }
                 Instr::Loop(bt) => {
+                    let (params, results) = block_arity(*bt, &module.types);
                     labels.push(Label {
                         kind: CtrlKind::Loop,
                         start_pc: pc,
                         end_pc: targets[pc] as usize,
-                        height: self.stack.len(),
-                        has_result: !matches!(bt, BlockType::Empty),
+                        height: self.stack.len() - params,
+                        params,
+                        results,
                     });
                     pc += 1;
                 }
@@ -708,14 +734,15 @@ impl Executor<'_> {
                     let t = targets[pc] as usize;
                     let has_else = matches!(code[t], Instr::Else);
                     let end_pc = if has_else { targets[t] as usize } else { t };
-                    let has_result = !matches!(bt, BlockType::Empty);
+                    let (params, results) = block_arity(*bt, &module.types);
                     if cond != 0 {
                         labels.push(Label {
                             kind: CtrlKind::If,
                             start_pc: pc,
                             end_pc,
-                            height: self.stack.len(),
-                            has_result,
+                            height: self.stack.len() - params,
+                            params,
+                            results,
                         });
                         pc += 1;
                     } else if has_else {
@@ -723,8 +750,9 @@ impl Executor<'_> {
                             kind: CtrlKind::If,
                             start_pc: pc,
                             end_pc,
-                            height: self.stack.len(),
-                            has_result,
+                            height: self.stack.len() - params,
+                            params,
+                            results,
                         });
                         pc = t + 1;
                     } else {
@@ -738,11 +766,7 @@ impl Executor<'_> {
                 Instr::End => {
                     let lbl = labels.pop().expect("validated label");
                     if lbl.kind == CtrlKind::Func {
-                        let res = if lbl.has_result {
-                            Some(self.pop())
-                        } else {
-                            None
-                        };
+                        let res = self.take_n(lbl.results);
                         self.stack.truncate(base);
                         return Ok(res);
                     }
@@ -771,20 +795,14 @@ impl Executor<'_> {
                     }
                 }
                 Instr::Return => {
-                    let res = if func_has_result {
-                        Some(self.pop())
-                    } else {
-                        None
-                    };
+                    let res = self.take_n(func_results);
                     self.stack.truncate(base);
                     return Ok(res);
                 }
                 Instr::Call(fi) => {
                     let callee = &funcs[*fi as usize];
-                    let n = callee.ty().params.len();
-                    let start = self.stack.len() - n;
-                    let args: Vec<Val> = self.stack.drain(start..).collect();
-                    if let Some(r) = self.invoke(callee, &args)? {
+                    let args = self.take_n(callee.ty().params.len());
+                    for r in self.invoke(callee, &args)? {
                         self.push(r)?;
                     }
                     pc += 1;
@@ -805,10 +823,8 @@ impl Executor<'_> {
                     if callee.ty() != exp {
                         return Err(WasmError::runtime("indirect call type mismatch"));
                     }
-                    let n = exp.params.len();
-                    let start = self.stack.len() - n;
-                    let args: Vec<Val> = self.stack.drain(start..).collect();
-                    if let Some(r) = self.invoke(&callee, &args)? {
+                    let args = self.take_n(exp.params.len());
+                    for r in self.invoke(&callee, &args)? {
                         self.push(r)?;
                     }
                     pc += 1;
@@ -987,19 +1003,21 @@ impl Executor<'_> {
         depth: usize,
         pc: &mut usize,
         base: usize,
-    ) -> Option<Option<Val>> {
+    ) -> Option<Vec<Val>> {
         let idx = labels.len() - 1 - depth;
         let lbl = labels[idx];
-        let keep = lbl.kind != CtrlKind::Loop && lbl.has_result;
-        let val = if keep { Some(self.pop()) } else { None };
+        let arity = if lbl.kind == CtrlKind::Loop {
+            lbl.params
+        } else {
+            lbl.results
+        };
+        let vals = self.take_n(arity);
         if lbl.kind == CtrlKind::Func {
             self.stack.truncate(base);
-            return Some(val);
+            return Some(vals);
         }
         self.stack.truncate(lbl.height);
-        if let Some(v) = val {
-            self.stack.push(v);
-        }
+        self.stack.extend_from_slice(&vals);
         if lbl.kind == CtrlKind::Loop {
             labels.truncate(idx + 1);
             *pc = lbl.start_pc + 1;
@@ -1556,7 +1574,7 @@ mod tests {
         name: &str,
         args: &[Val],
         max_steps: u64,
-    ) -> Result<Option<Val>, WasmError> {
+    ) -> Result<Vec<Val>, WasmError> {
         let module = Rc::new(parse_and_validate(m).unwrap());
         let inst = instantiate(module.clone(), Imports::default(), &mut NoHost)?;
         let idx = module
@@ -1600,7 +1618,7 @@ mod tests {
 
         assert_eq!(
             run_export(&m, "fib", &[Val::I32(10)], MAX_STEPS),
-            Ok(Some(Val::I32(55)))
+            Ok(vec![Val::I32(55)])
         );
     }
 
@@ -1629,7 +1647,7 @@ mod tests {
         mem_m.extend(section(10, &code));
         assert_eq!(
             run_export(&mem_m, "ld", &[Val::I32(65532)], MAX_STEPS),
-            Ok(Some(Val::I32(0)))
+            Ok(vec![Val::I32(0)])
         );
         assert!(run_export(&mem_m, "ld", &[Val::I32(65533)], MAX_STEPS).is_err());
 
@@ -1649,7 +1667,7 @@ mod tests {
         div_m.extend(section(10, &code));
         assert_eq!(
             run_export(&div_m, "d", &[Val::I32(10), Val::I32(3)], MAX_STEPS),
-            Ok(Some(Val::I32(3)))
+            Ok(vec![Val::I32(3)])
         );
         assert!(run_export(&div_m, "d", &[Val::I32(1), Val::I32(0)], MAX_STEPS).is_err());
         assert!(run_export(&div_m, "d", &[Val::I32(i32::MIN), Val::I32(-1)], MAX_STEPS).is_err());
@@ -1677,38 +1695,38 @@ mod tests {
         let m = one_fn_module(&[0x7F], &[0x7F], &[0x20, 0, 0xC0]);
         assert_eq!(
             run_export(&m, "f", &[Val::I32(0xFF)], MAX_STEPS),
-            Ok(Some(Val::I32(-1)))
+            Ok(vec![Val::I32(-1)])
         );
         let m = one_fn_module(&[0x7F], &[0x7F], &[0x20, 0, 0xC1]);
         assert_eq!(
             run_export(&m, "f", &[Val::I32(0x8000)], MAX_STEPS),
-            Ok(Some(Val::I32(-32768)))
+            Ok(vec![Val::I32(-32768)])
         );
         let m = one_fn_module(&[0x7E], &[0x7E], &[0x20, 0, 0xC2]);
         assert_eq!(
             run_export(&m, "f", &[Val::I64(0x80)], MAX_STEPS),
-            Ok(Some(Val::I64(-128)))
+            Ok(vec![Val::I64(-128)])
         );
         let m = one_fn_module(&[0x7E], &[0x7E], &[0x20, 0, 0xC3]);
         assert_eq!(
             run_export(&m, "f", &[Val::I64(0xFFFF)], MAX_STEPS),
-            Ok(Some(Val::I64(-1)))
+            Ok(vec![Val::I64(-1)])
         );
         let m = one_fn_module(&[0x7E], &[0x7E], &[0x20, 0, 0xC4]);
         assert_eq!(
             run_export(&m, "f", &[Val::I64(0x8000_0000)], MAX_STEPS),
-            Ok(Some(Val::I64(-2_147_483_648)))
+            Ok(vec![Val::I64(-2_147_483_648)])
         );
 
         // Saturating float-to-int (NaN -> 0, +/-inf -> MIN/MAX, -0.5 -> 0)
         let f32_s = one_fn_module(&[0x7D], &[0x7F], &[0x20, 0, 0xFC, 0x00]);
         assert_eq!(
             run_export(&f32_s, "f", &[Val::F32(f32::NAN.to_bits())], MAX_STEPS),
-            Ok(Some(Val::I32(0)))
+            Ok(vec![Val::I32(0)])
         );
         assert_eq!(
             run_export(&f32_s, "f", &[Val::F32(f32::INFINITY.to_bits())], MAX_STEPS),
-            Ok(Some(Val::I32(i32::MAX)))
+            Ok(vec![Val::I32(i32::MAX)])
         );
         assert_eq!(
             run_export(
@@ -1717,25 +1735,25 @@ mod tests {
                 &[Val::F32(f32::NEG_INFINITY.to_bits())],
                 MAX_STEPS
             ),
-            Ok(Some(Val::I32(i32::MIN)))
+            Ok(vec![Val::I32(i32::MIN)])
         );
         let f32_u = one_fn_module(&[0x7D], &[0x7F], &[0x20, 0, 0xFC, 0x01]);
         assert_eq!(
             run_export(&f32_u, "f", &[Val::F32((-1.0_f32).to_bits())], MAX_STEPS),
-            Ok(Some(Val::I32(0)))
+            Ok(vec![Val::I32(0)])
         );
         assert_eq!(
             run_export(&f32_u, "f", &[Val::F32(f32::INFINITY.to_bits())], MAX_STEPS),
-            Ok(Some(Val::I32(u32::MAX as i32)))
+            Ok(vec![Val::I32(u32::MAX as i32)])
         );
         let f64_u = one_fn_module(&[0x7C], &[0x7E], &[0x20, 0, 0xFC, 0x07]);
         assert_eq!(
             run_export(&f64_u, "f", &[Val::F64(f64::NAN.to_bits())], MAX_STEPS),
-            Ok(Some(Val::I64(0)))
+            Ok(vec![Val::I64(0)])
         );
         assert_eq!(
             run_export(&f64_u, "f", &[Val::F64(f64::INFINITY.to_bits())], MAX_STEPS),
-            Ok(Some(Val::I64(u64::MAX as i64)))
+            Ok(vec![Val::I64(u64::MAX as i64)])
         );
         let f64_s = one_fn_module(&[0x7C], &[0x7E], &[0x20, 0, 0xFC, 0x06]);
         assert_eq!(
@@ -1745,7 +1763,7 @@ mod tests {
                 &[Val::F64(f64::NEG_INFINITY.to_bits())],
                 MAX_STEPS
             ),
-            Ok(Some(Val::I64(i64::MIN)))
+            Ok(vec![Val::I64(i64::MIN)])
         );
 
         // Unknown 0xFC sub-opcode rejected
@@ -1839,29 +1857,29 @@ mod tests {
         // memory.init passive segment into offset 0
         assert_eq!(
             call("init", &[Val::I32(0), Val::I32(0), Val::I32(4)], MAX_STEPS),
-            Ok(None)
+            Ok(vec![])
         );
         assert_eq!(
             call("ld", &[Val::I32(0)], MAX_STEPS),
-            Ok(Some(Val::I32(i32::from_le_bytes(*b"abcd"))))
+            Ok(vec![Val::I32(i32::from_le_bytes(*b"abcd"))])
         );
 
         // overlapping memory.copy forward (dst > src) then backward (dst < src)
         assert_eq!(
             call("copy", &[Val::I32(1), Val::I32(0), Val::I32(3)], MAX_STEPS),
-            Ok(None)
+            Ok(vec![])
         );
         assert_eq!(
             call("ld", &[Val::I32(0)], MAX_STEPS),
-            Ok(Some(Val::I32(i32::from_le_bytes(*b"aabc"))))
+            Ok(vec![Val::I32(i32::from_le_bytes(*b"aabc"))])
         );
         assert_eq!(
             call("copy", &[Val::I32(0), Val::I32(1), Val::I32(3)], MAX_STEPS),
-            Ok(None)
+            Ok(vec![])
         );
         assert_eq!(
             call("ld", &[Val::I32(0)], MAX_STEPS),
-            Ok(Some(Val::I32(i32::from_le_bytes(*b"abcc"))))
+            Ok(vec![Val::I32(i32::from_le_bytes(*b"abcc"))])
         );
 
         // memory.fill + zero-len OOB trap + step-limit charging
@@ -1871,11 +1889,11 @@ mod tests {
                 &[Val::I32(0), Val::I32(0x42), Val::I32(4)],
                 MAX_STEPS
             ),
-            Ok(None)
+            Ok(vec![])
         );
         assert_eq!(
             call("ld", &[Val::I32(0)], MAX_STEPS),
-            Ok(Some(Val::I32(0x4242_4242)))
+            Ok(vec![Val::I32(0x4242_4242)])
         );
         assert!(call(
             "fill",
@@ -1898,10 +1916,10 @@ mod tests {
         .is_err());
 
         // data.drop: n=0,src=0 still ok; n=1 traps
-        assert_eq!(call("drop", &[], MAX_STEPS), Ok(None));
+        assert_eq!(call("drop", &[], MAX_STEPS), Ok(vec![]));
         assert_eq!(
             call("init", &[Val::I32(0), Val::I32(0), Val::I32(0)], MAX_STEPS),
-            Ok(None)
+            Ok(vec![])
         );
         assert!(call("init", &[Val::I32(0), Val::I32(0), Val::I32(1)], MAX_STEPS).is_err());
         assert!(call(
@@ -2017,28 +2035,28 @@ mod tests {
 
         assert_eq!(
             call("init", &[Val::I32(0), Val::I32(0), Val::I32(2)]),
-            Ok(None)
+            Ok(vec![])
         );
-        assert_eq!(call("call_t", &[Val::I32(0)]), Ok(Some(Val::I32(10))));
-        assert_eq!(call("call_t", &[Val::I32(1)]), Ok(Some(Val::I32(20))));
+        assert_eq!(call("call_t", &[Val::I32(0)]), Ok(vec![Val::I32(10)]));
+        assert_eq!(call("call_t", &[Val::I32(1)]), Ok(vec![Val::I32(20)]));
         // Overlapping table.copy forward then backward
         assert_eq!(
             call("copy", &[Val::I32(1), Val::I32(0), Val::I32(2)]),
-            Ok(None)
+            Ok(vec![])
         );
-        assert_eq!(call("call_t", &[Val::I32(2)]), Ok(Some(Val::I32(20))));
+        assert_eq!(call("call_t", &[Val::I32(2)]), Ok(vec![Val::I32(20)]));
         assert_eq!(
             call("copy", &[Val::I32(0), Val::I32(1), Val::I32(2)]),
-            Ok(None)
+            Ok(vec![])
         );
-        assert_eq!(call("call_t", &[Val::I32(0)]), Ok(Some(Val::I32(10))));
-        assert_eq!(call("call_t", &[Val::I32(1)]), Ok(Some(Val::I32(20))));
+        assert_eq!(call("call_t", &[Val::I32(0)]), Ok(vec![Val::I32(10)]));
+        assert_eq!(call("call_t", &[Val::I32(1)]), Ok(vec![Val::I32(20)]));
         // elem.drop
-        assert_eq!(call("drop", &[]), Ok(None));
+        assert_eq!(call("drop", &[]), Ok(vec![]));
         assert!(call("init", &[Val::I32(0), Val::I32(0), Val::I32(1)]).is_err());
         assert_eq!(
             call("init", &[Val::I32(0), Val::I32(0), Val::I32(0)]),
-            Ok(None)
+            Ok(vec![])
         );
         // Non-zero table index rejected in table.copy
         let mut bad_tc = header();
@@ -2050,5 +2068,144 @@ mod tests {
             &[1, 11, 0, 0x41, 0, 0x41, 0, 0x41, 0, 0xFC, 14, 1, 0, 0x0B],
         ));
         assert!(parse_and_validate(&bad_tc).is_err());
+    }
+
+    #[test]
+    fn multi_value_blocks_loops_and_funcs() {
+        // type 0: (i32, i32) -> (i32, i32)
+        // type 1: (i32, i32, i32) -> (i32, i32)
+        // type 2: (i32) -> (i32, i32)
+        // type 3: (i32, i32) -> (i32)
+        // f0 swap(a,b) -> (b,a)
+        // f1 pair_sum_loop(n, acc): loop (type 0) using multi-value br_if
+        // f2 cond_no_else(a,b,c): if (type 0) swap else (implicit!) end
+        // f3 blk_br_table(sel): block (type 0) with br_table matching (i32,i32)
+        let mut m = header();
+        m.extend(section(
+            1,
+            &[
+                4, 0x60, 2, 0x7F, 0x7F, 2, 0x7F, 0x7F, // 0
+                0x60, 3, 0x7F, 0x7F, 0x7F, 2, 0x7F, 0x7F, // 1
+                0x60, 1, 0x7F, 2, 0x7F, 0x7F, // 2
+                0x60, 2, 0x7F, 0x7F, 1, 0x7F, // 3
+            ],
+        ));
+        m.extend(section(3, &[4, 0, 0, 1, 2]));
+        m.extend(section(
+            7,
+            &[
+                4, 4, b's', b'w', b'a', b'p', 0, 0, 4, b'l', b'o', b'o', b'p', 0, 1, 4, b'c', b'o',
+                b'n', b'd', 0, 2, 3, b'b', b'r', b't', 0, 3,
+            ],
+        ));
+        // f0: swap(a, b) = (b, a) via block (type 0)
+        let b_swap = [
+            0, 0x20, 1, 0x20, 0, // push b, a
+            0x02, 0, // block (type 0) (i32,i32)->(i32,i32)
+            0x0C, 0, // br 0 carrying (b, a)
+            0x0B, 0x0B,
+        ];
+        // f1: loop (type 0) accumulating sum(1..=n) in (cnt, acc)
+        let b_loop = [
+            0, 0x20, 0, 0x20, 1, // push n, acc
+            0x03, 0, // loop (type 0): (i32,i32)->(i32,i32)
+            0x21, 1, // local.set 1 (acc)
+            0x22, 0, // local.tee 0 (cnt)
+            0x20, 1, // local.get 1
+            0x20, 0,    // local.get 0
+            0x6A, // i32.add (acc+cnt)
+            0x21, 1, // local.set 1
+            0x41, 1, 0x6B, // cnt - 1
+            0x22, 0, // local.tee 0
+            0x20, 1, // push new acc
+            0x20, 0, // push cnt-1 as cond
+            0x0D, 0, // br_if 0 (carries [cnt-1, new_acc])
+            0x0B, 0x0B,
+        ];
+        // f2: if (type 0) without else (params == results == (i32,i32))
+        let b_cond = [
+            0, 0x20, 0, 0x20, 1, // push a, b
+            0x20, 2, // cond = c
+            0x04, 0, // if (type 0)
+            0x1A, 0x1A, // drop, drop
+            0x20, 1, 0x20, 0, // push b, a
+            0x0B, 0x0B,
+        ];
+        // f3: br_table carrying (i32, i32)
+        let b_brt = [
+            0, 0x41, 10, 0x41, 20, // push (10, 20)
+            0x02, 0, // outer block (i32,i32)->(i32,i32)
+            0x02, 0, // inner block (i32,i32)->(i32,i32)
+            0x1A, 0x1A, // drop, drop
+            0x41, 1, 0x41, 2, // push (1, 2)
+            0x20, 0, // sel
+            0x0E, 1, 0, 1, // 0 -> inner end (1,2), else -> outer end (1,2)
+            0x0B, 0x1A, 0x1A, // inner fallthrough drops (1,2)
+            0x41, 3, 0x41, 4, // push (3, 4)
+            0x0B, 0x0B,
+        ];
+        let mut code = vec![4];
+        for b in [&b_swap[..], &b_loop[..], &b_cond[..], &b_brt[..]] {
+            code.push(b.len() as u8);
+            code.extend_from_slice(b);
+        }
+        m.extend(section(10, &code));
+
+        let module = Rc::new(parse_and_validate(&m).unwrap());
+        let inst = instantiate(module.clone(), Imports::default(), &mut NoHost).unwrap();
+        let call = |name: &str, args: &[Val]| {
+            let idx = module
+                .exports
+                .iter()
+                .find_map(|e| match e.desc {
+                    ExportDesc::Func(i) if e.name == name => Some(i as usize),
+                    _ => None,
+                })
+                .unwrap();
+            let f = inst.borrow().funcs[idx].clone();
+            call_func_ref(&f, args, &mut NoHost)
+        };
+
+        assert_eq!(
+            call("swap", &[Val::I32(1), Val::I32(2)]),
+            Ok(vec![Val::I32(2), Val::I32(1)])
+        );
+        assert_eq!(
+            call("loop", &[Val::I32(5), Val::I32(0)]),
+            Ok(vec![Val::I32(0), Val::I32(15)])
+        );
+        assert_eq!(
+            call("cond", &[Val::I32(7), Val::I32(9), Val::I32(0)]),
+            Ok(vec![Val::I32(7), Val::I32(9)])
+        );
+        assert_eq!(
+            call("cond", &[Val::I32(7), Val::I32(9), Val::I32(1)]),
+            Ok(vec![Val::I32(9), Val::I32(7)])
+        );
+        assert_eq!(
+            call("brt", &[Val::I32(0)]),
+            Ok(vec![Val::I32(3), Val::I32(4)])
+        );
+        assert_eq!(
+            call("brt", &[Val::I32(1)]),
+            Ok(vec![Val::I32(1), Val::I32(2)])
+        );
+
+        // Reject if without else when params != results
+        let mut bad_if = header();
+        bad_if.extend(section(1, &[1, 0x60, 1, 0x7F, 2, 0x7F, 0x7F]));
+        bad_if.extend(section(3, &[1, 0]));
+        bad_if.extend(section(
+            10,
+            &[1, 10, 0, 0x41, 1, 0x41, 1, 0x04, 0, 0x41, 2, 0x0B, 0x0B],
+        ));
+        assert!(parse_and_validate(&bad_if).is_err());
+
+        // Reject invalid negative block type (-5)
+        let mut bad_bt = header();
+        bad_bt.extend(section(1, &[1, 0x60, 0, 0]));
+        bad_bt.extend(section(3, &[1, 0]));
+        bad_bt.extend(section(10, &[1, 5, 0, 0x02, 0x7B, 0x0B, 0x0B]));
+        assert!(parse_and_validate(&bad_bt).is_err());
     }
 }
