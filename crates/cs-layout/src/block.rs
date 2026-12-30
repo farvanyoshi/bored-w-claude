@@ -553,9 +553,21 @@ pub(crate) fn finish_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, laid: &mut Laid) {
         *laid = layout_box(ctx, b, &c, None, false);
         laid.frag.rect = rect;
     }
+    laid.keep_baselines_inside();
 }
 
 impl Laid {
+    /// Content outside a scroller doesn't move its baselines outside
+    /// (CSS Align 3, section 9.1).
+    fn keep_baselines_inside(&mut self) {
+        if self.frag.style.overflow_y != Overflow::Visible {
+            let h = self.frag.rect.h.max(0.0);
+            for v in [&mut self.first_baseline, &mut self.last_baseline] {
+                *v = v.map(|v| v.clamp(0.0, h));
+            }
+        }
+    }
+
     pub fn outer_w(&self) -> f32 {
         self.frag.rect.w + self.margin[1] + self.margin[3]
     }
@@ -1035,7 +1047,7 @@ fn lay_out_box<'a>(
         true => frag.rect.h,
         false => natural_h.max(0.0) + pbv + legend_extra,
     };
-    Laid {
+    let mut laid = Laid {
         content_h,
         frag,
         margin: [mt, mr, mb, ml],
@@ -1044,7 +1056,9 @@ fn lay_out_box<'a>(
         first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
         last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
         again: None,
-    }
+    };
+    laid.keep_baselines_inside();
+    laid
 }
 
 /// A fieldset's legend, laid out at its margin offset.
@@ -1704,7 +1718,7 @@ pub(crate) fn layout_abs<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
     (cb, whole): (Rect, Rect),
-    stat: Rect,
+    (stat, content): (Rect, Rect),
     at: AbsAt,
     rtl: bool,
 ) -> Fragment {
@@ -1840,12 +1854,14 @@ pub(crate) fn layout_abs<'a>(
     };
     // where the margin box starts in its static position; a safe one moves
     // only if it doesn't fit in the containing block either
+    // (to the start of `content`, the static rectangle without a grid area)
     let place = |i: usize, (pos, room): (f32, f32), size: f32, (lo, len): (f32, f32), start| {
+        let all = [(content.x, content.w), (content.y, content.h)][i];
         let (at, safe) = at[i];
         let free = room - size;
         let p = pos + free * at;
         match safe && free < 0.0 && (p < lo || p + size > lo + len) {
-            true => pos + free * start,
+            true => all.0 + (all.1 - size) * start,
             false => p,
         }
     };

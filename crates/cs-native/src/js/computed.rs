@@ -827,6 +827,11 @@ impl Source<'_> {
             "word-break" => kebab(cs.breaking.words),
             "overflow-wrap" | "word-wrap" => kebab(cs.breaking.overflow),
             "hyphens" => on(cs.breaking.no_hyphens, "none", "manual"),
+            "baseline-source" => match cs.last_baseline {
+                None => "auto",
+                Some(last) => ["first", "last"][usize::from(last)],
+            }
+            .into(),
             "vertical-align" => match &cs.vertical_align {
                 VerticalAlign::Length(l) => lp(l),
                 v => kebab(v),

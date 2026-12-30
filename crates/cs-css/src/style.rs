@@ -696,6 +696,9 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub vertical_align: VerticalAlign,
+    /// `baseline-source`: use the last baseline of an inline-level box
+    /// (`true`) or the first; `None` is `auto`.
+    pub last_baseline: Option<bool>,
     pub text_overflow_ellipsis: bool,
     /// `word-break`, `line-break`, `overflow-wrap`, `hyphens`.
     pub breaking: Breaking,
@@ -885,6 +888,7 @@ impl Default for ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             vertical_align: VerticalAlign::Baseline,
+            last_baseline: None,
             text_overflow_ellipsis: false,
             breaking: Breaking::default(),
             list_style_type: ListStyleType::Disc,
@@ -2290,6 +2294,7 @@ impl ComputedStyle {
             }
             "z-index" => self.z_index = src.z_index,
             "vertical-align" => self.vertical_align = src.vertical_align.clone(),
+            "baseline-source" => self.last_baseline = src.last_baseline,
             "content" => self.content = src.content.clone(),
             "flex-direction" => self.flex_direction = src.flex_direction,
             "flex-wrap" => self.flex_wrap = src.flex_wrap,
@@ -3222,6 +3227,13 @@ impl ComputedStyle {
                 _ => parse_lp(first, u).map(VerticalAlign::Length),
             }
             .map(|v| self.vertical_align = v)),
+            "baseline-source" => set!(match k0 {
+                Some("auto") => Some(None),
+                Some("first") => Some(Some(false)),
+                Some("last") => Some(Some(true)),
+                _ => None,
+            }
+            .map(|v| self.last_baseline = v)),
             "text-overflow" => {
                 self.text_overflow_ellipsis = k0 == Some("ellipsis");
                 true

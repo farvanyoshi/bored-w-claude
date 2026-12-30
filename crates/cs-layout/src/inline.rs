@@ -1005,8 +1005,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let s = &b.style;
         let from_border = match &b.kind {
             BoxKind::Block(BlockKind::Flex | BlockKind::Grid | BlockKind::Table) => {
-                laid.first_baseline
+                match s.last_baseline {
+                    Some(true) => laid.last_baseline,
+                    _ => laid.first_baseline,
+                }
             }
+            BoxKind::Block(_) if s.last_baseline == Some(false) => laid.first_baseline,
             BoxKind::Block(_) => {
                 if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible {
                     laid.last_baseline

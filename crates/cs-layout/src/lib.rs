@@ -669,11 +669,12 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
             let cb = ab.cb.and_then(|n| cbs.get(&n)).copied();
             let loose = cb.is_none();
             let mut cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
-            let (whole, mut stat) = (cb, stat);
+            let whole = cb;
+            let mut area_stat = stat;
             if let Some(area) = &ab.area {
-                area.apply(&mut cb, &mut stat);
+                area.apply(&mut cb, &mut area_stat);
             }
-            let mut f = block::layout_abs(ctx, ab.b, (cb, whole), stat, ab.at, ab.rtl);
+            let mut f = block::layout_abs(ctx, ab.b, (cb, whole), (area_stat, stat), ab.at, ab.rtl);
             f.fixed = fixed && !in_fixed;
             done.insert(ab.id, (f, loose));
         }
