@@ -475,3 +475,35 @@ fn a_waiting_parser_loads_ahead() {
     let want = ["/", "/a.js", "/b.js", "/c.js", "/d.css", "/evil.js"];
     assert_eq!(asked, want);
 }
+
+/// A module that exports `f`, which returns 42. Its bytes are ASCII, so
+/// they can be sent in a string body.
+const WASM_F_42: &str = "\0asm\x01\0\0\0\x01\x05\x01\x60\x00\x01\x7f\x03\x02\x01\x00\x07\x05\x01\x01\x66\x00\x00\x0a\x06\x01\x04\x00\x41\x2a\x0b";
+
+#[test]
+fn wasm_streams_compile_and_instantiate_from_fetch_responses() {
+    let (port, _) = serve(vec![
+        route(
+            "/",
+            "text/html",
+            "",
+            &format!(
+                r#"<!doctype html><script>{OUT}
+t('ok', WebAssembly.instantiateStreaming(fetch('/m.wasm')).then((r) => r.instance.exports.f()));
+t('mime', WebAssembly.compileStreaming(fetch('/plain.wasm')).then(() => 'loaded'));
+t('status', WebAssembly.compileStreaming(fetch('/missing.wasm')).then(() => 'loaded'));
+t('arg', WebAssembly.compileStreaming(5).then(() => 'loaded'));
+</script>"#
+            ),
+        ),
+        route("/m.wasm", "application/wasm", "", WASM_F_42),
+        route("/plain.wasm", "text/plain", "", WASM_F_42),
+        route("/missing.wasm", "application/wasm", "", WASM_F_42).status(404),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("Object.keys(out).length", "4");
+    assert_eq!(h.js("out.ok"), "42");
+    assert!(h.js("out.mime").starts_with("TypeError"));
+    assert!(h.js("out.status").starts_with("TypeError"));
+    assert!(h.js("out.arg").starts_with("TypeError"));
+}
