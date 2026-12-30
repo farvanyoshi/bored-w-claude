@@ -1045,6 +1045,18 @@ mod tests {
             (s.align_self, s.justify_self),
             (Align::Center, Align::Center)
         );
+        let s = style(&[
+            ("align-items", "last baseline"),
+            ("align-self", "first baseline"),
+            ("place-self", "last baseline center"),
+        ]);
+        assert_eq!(s.align_items, Align::LastBaseline);
+        assert_eq!(
+            (s.align_self, s.justify_self),
+            (Align::LastBaseline, Align::Center)
+        );
+        let s = style(&[("align-self", "first baseline")]);
+        assert_eq!(s.align_self, Align::Baseline);
         // gaps: the legacy grid- names are aliases
         let s = style(&[("grid-gap", "4px 8px")]);
         assert_eq!(

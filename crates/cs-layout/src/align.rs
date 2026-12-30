@@ -64,8 +64,9 @@ pub(crate) fn align_box(
     match al {
         Align::Center => (start + end) / 2.0,
         Align::FlexEnd => end,
+        // (a last baseline that nothing shares is at the end)
         Align::Start if rev => end,
-        Align::End if !rev => end,
+        Align::End | Align::LastBaseline if !rev => end,
         _ => start,
     }
 }
@@ -81,6 +82,54 @@ pub(crate) fn side(align: Align, own: bool, right: bool) -> Align {
         Align::Left => pick(right),
         Align::Right => pick(!right),
         a => a,
+    }
+}
+
+/// The baselines of a container: the one that items in its first or last
+/// line or row are aligned to, else that of the first or last item in there
+/// with one, else the bottom of the first or last item (CSS Grid 2, section
+/// 11.6; CSS Flexbox 1, section 8.5).
+#[derive(Default)]
+pub(crate) struct Baselines {
+    first: Option<(u8, (usize, usize), f32)>,
+    last: Option<(u8, (usize, usize), f32)>,
+}
+
+impl Baselines {
+    /// Note an item, `h` tall at `y`, with its first and last baseline.
+    /// `order`: its line from the top and its place in it from the start;
+    /// `ends`: whether that is the first line, and the last (neither for a
+    /// column, where only the first and last item count); `one`: it is in
+    /// no other line.
+    pub(crate) fn item(
+        &mut self,
+        order: (usize, usize),
+        al: Align,
+        (y, h): (f32, f32),
+        (first, last): (Option<f32>, Option<f32>),
+        (ends, one): ((bool, bool), bool),
+    ) {
+        let rank = |there: bool, shared: Align, own: bool| match al {
+            _ if !there => 0,
+            al if al == shared => 3,
+            Align::Baseline | Align::LastBaseline if one => 2,
+            _ => own.into(),
+        };
+        let of = |r: u8, own: Option<f32>, other: Option<f32>| {
+            y + if r == 2 { other } else { own }.unwrap_or(h)
+        };
+        let r = rank(ends.0, Align::Baseline, first.is_some());
+        if self.first.is_none_or(|(s, o, _)| (r, o) > (s, order)) {
+            self.first = Some((r, order, of(r, first, last)));
+        }
+        let r = rank(ends.1, Align::LastBaseline, last.is_some());
+        if self.last.is_none_or(|(s, o, _)| (r, order) > (s, o)) {
+            self.last = Some((r, order, of(r, last, first)));
+        }
+    }
+
+    pub(crate) fn of_container(self) -> (Option<f32>, Option<f32>) {
+        (self.first.map(|v| v.2), self.last.map(|v| v.2))
     }
 }
 

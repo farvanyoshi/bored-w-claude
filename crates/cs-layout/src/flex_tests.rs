@@ -149,3 +149,53 @@ fn grid_rows_share_the_minimum_height() {
     let r = grid("grid-template-rows:20px 10px;align-content:center");
     assert_eq!((r[0][1], r[1][1]), (35.0, 55.0));
 }
+
+/// A box with a line per height, each with its baseline that far below its
+/// top in a container with `line-height: 0`.
+fn lines(id: &str, css: &str, lines: &[u32]) -> String {
+    let line = |h: &u32| format!("<i style='display:inline-block;width:10px;height:{h}px'></i>");
+    let lines: Vec<String> = lines.iter().map(line).collect();
+    format!("<div id={id} style='{css}'>{}</div>", lines.join("<br>"))
+}
+
+// (the numbers are also what Chromium gives)
+#[test]
+fn last_baselines_and_those_of_what_is_inside() {
+    let top = |css: &str, other: &str| {
+        let items = lines("a", "", &[5]) + other;
+        flex(&format!("line-height:0;{css}"), &items, &["a"])[0][1]
+    };
+    let two = lines("b", "padding-bottom:4px", &[10, 30]);
+    assert_eq!(top("align-items:baseline", &two), 5.0);
+    assert_eq!(top("align-items:last baseline", &two), 35.0);
+    // the first item from the left, though it comes last
+    let (x, y) = (lines("x", "", &[10]), lines("y", "", &[30]));
+    let reversed = format!("<div style='display:flex;flex-direction:row-reverse'>{x}{y}</div>");
+    assert_eq!(top("align-items:baseline", &reversed), 25.0);
+    // what a scroller hides doesn't count
+    let tall = lines("x", "", &[50]);
+    let scroller = format!("<div style='overflow:hidden;height:20px'>{tall}</div>");
+    assert_eq!(top("align-items:baseline", &scroller), 15.0);
+}
+
+#[test]
+fn baseline_source_picks_the_first_line() {
+    let top = |css: &str| {
+        let line = lines("a", "display:inline-block", &[5]);
+        let b = lines("b", &format!("display:inline-block;{css}"), &[20, 30]);
+        flex("display:block;line-height:0", &(line + &b), &["a"])[0][1]
+    };
+    assert_eq!(top(""), 45.0);
+    assert_eq!(top("baseline-source:first"), 15.0);
+    // a flexbox or a grid that comes last gives its first
+    for display in ["flex", "grid"] {
+        let inner = format!(
+            "<div style='display:{display}'>{}</div>",
+            lines("x", "", &[20, 30])
+        );
+        let b = format!("<div style='display:inline-block'>{inner}</div>");
+        let line = lines("a", "display:inline-block", &[5]) + &b;
+        let r = flex("display:block;line-height:0", &line, &["a"]);
+        assert_eq!(r[0][1], 15.0, "{display}");
+    }
+}

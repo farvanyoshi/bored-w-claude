@@ -913,3 +913,15 @@ fn a_source_with_an_empty_type_is_tried() {
     let mut h = open("<video muted><source src=a.webm type=''></video>");
     h.wait_js("v.readyState", "4");
 }
+
+#[test]
+fn a_page_without_media_goes_quiet() {
+    // (`preload` means something to `<video>` only, but scripts set it on
+    // other elements too)
+    let mut h = H::open(&[(
+        "index.html",
+        "<body><script>document.body.setAttribute('preload', 'auto')</script>",
+    )]);
+    h.run_for(Duration::from_millis(100));
+    assert_eq!(h.core.borrow().next_wakeup(), None);
+}

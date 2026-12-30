@@ -42,7 +42,7 @@ pub(crate) struct Memo {
     margin: [f32; 4],
     mb_out: Margin,
     collapsed_through: bool,
-    baselines: [Option<f32>; 2],
+    baselines: [Option<f32>; 3],
 }
 
 /// The boxes of a layout, for the next one. A copy of a layout has none.
@@ -211,6 +211,7 @@ pub(crate) fn find(ctx: &Ctx, b: &LBox, c: &Constraints, key: &Key) -> Option<La
                 collapsed_through: m.collapsed_through,
                 first_baseline: m.baselines[0],
                 last_baseline: m.baselines[1],
+                inline_baseline: m.baselines[2],
                 content_h: m.size[2],
                 again: None,
             });
@@ -271,7 +272,11 @@ pub(crate) fn record(
         margin: laid.margin,
         mb_out: laid.mb_out,
         collapsed_through: laid.collapsed_through,
-        baselines: [laid.first_baseline, laid.last_baseline],
+        baselines: [
+            laid.first_baseline,
+            laid.last_baseline,
+            laid.inline_baseline,
+        ],
     };
     let mut memos = b.memos.borrow_mut();
     let old = memos.iter().position(|o| o.key == key);

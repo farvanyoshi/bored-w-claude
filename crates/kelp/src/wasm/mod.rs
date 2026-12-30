@@ -6,6 +6,7 @@
 //! bounds-checked memory/table accesses, memory/call-depth/stack/step limits.
 
 pub mod decode;
+pub mod exec;
 pub mod types;
 pub mod validate;
 
@@ -22,12 +23,12 @@ pub const MAX_ELEMS: usize = 100_000;
 pub const MAX_DATA_SEGS: usize = 100_000;
 pub const MAX_LOCALS: usize = 50_000;
 pub const MAX_FUNC_INSTRS: usize = 250_000;
-pub const MAX_BR_TABLE: usize = 10_000;
+pub const MAX_BR_TABLE: usize = 100_000;
 
 /// Spec limit for 32-bit linear memory (65,536 * 64 KiB = 4 GiB).
 pub const SPEC_MAX_MEM_PAGES: u32 = 65_536;
-/// Runtime allocation cap for linear memory (512 pages = 32 MiB).
-pub const MAX_RUNTIME_MEM_PAGES: u32 = 512;
+/// Runtime allocation cap for linear memory (1,024 pages = 64 MiB).
+pub const MAX_RUNTIME_MEM_PAGES: u32 = 1024;
 /// Spec / runtime cap for funcref tables.
 pub const MAX_TABLE_ELEMS: u32 = 100_000;
 /// Maximum WebAssembly call frame nesting depth.

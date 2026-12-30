@@ -1004,12 +1004,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
     fn atomic_baseline(&self, b: &LBox, laid: &Laid) -> f32 {
         let s = &b.style;
         let from_border = match &b.kind {
+            BoxKind::Block(_) if s.last_baseline == Some(true) => laid.last_baseline,
+            BoxKind::Block(_) if s.last_baseline == Some(false) => laid.first_baseline,
             BoxKind::Block(BlockKind::Flex | BlockKind::Grid | BlockKind::Table) => {
                 laid.first_baseline
             }
             BoxKind::Block(_) => {
                 if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible {
-                    laid.last_baseline
+                    laid.inline_baseline
                 } else {
                     None
                 }
@@ -1471,6 +1473,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             self.out.first_baseline = Some(baseline);
         }
         self.out.last_baseline = Some(baseline);
+        self.out.inline_baseline = Some(baseline);
         self.out.empty = false;
         self.y = line_top + height;
         self.started = false;
