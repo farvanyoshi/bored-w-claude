@@ -1,6 +1,6 @@
 //! HTML serialization (`innerHTML` / `outerHTML`) and a debug tree dump.
 
-use cs_dom::{Document, NodeData, NodeId};
+use cs_dom::{Document, Namespace, NodeData, NodeId};
 use cs_mem::LeanSort;
 
 const VOID: &[&str] = &[
@@ -23,8 +23,8 @@ fn escape(s: &str, attr: bool, out: &mut String) {
             '&' => out.push_str("&amp;"),
             '\u{A0}' => out.push_str("&nbsp;"),
             '"' if attr => out.push_str("&quot;"),
-            '<' if !attr => out.push_str("&lt;"),
-            '>' if !attr => out.push_str("&gt;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             c => out.push(c),
         }
     }
@@ -65,7 +65,7 @@ fn write_node(doc: &Document, id: NodeId, out: &mut String) {
                     out.push('"');
                 }
                 out.push('>');
-                if VOID.contains(&e.name.as_str()) {
+                if e.ns == Namespace::Html && VOID.contains(&e.name.as_str()) {
                     continue;
                 }
                 stack.push(Step::Close(id));
@@ -73,11 +73,13 @@ fn write_node(doc: &Document, id: NodeId, out: &mut String) {
             }
             NodeData::Text(t) => {
                 // noscript text is raw only when scripting is enabled
-                let raw = doc
-                    .parent(id)
-                    .and_then(|p| doc.tag(p))
-                    .map(|t| RAW.contains(&t) || (t == "noscript" && doc.scripting))
-                    .unwrap_or(false);
+                let raw = doc.parent(id).is_some_and(|p| {
+                    doc.element(p).is_some_and(|e| {
+                        e.ns == Namespace::Html
+                            && (RAW.contains(&e.name.as_str())
+                                || e.name == "noscript" && doc.scripting && !doc.is_inert(p))
+                    })
+                });
                 if raw {
                     out.push_str(t);
                 } else {

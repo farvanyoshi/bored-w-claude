@@ -11,7 +11,7 @@ pub mod forms;
 mod range;
 mod shadow;
 pub use forms::{Entry, FormState};
-pub use range::{byte_at, utf16_len, LiveRange, Point, Selection};
+pub use range::{byte_at, utf16_len, LiveIter, LiveRange, Point, Selection};
 pub use shadow::{FlatChildren, ShadowIncluding, ShadowInit, ShadowRootInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -503,6 +503,7 @@ impl Document {
         let Some(p) = parent else { return };
         self.tree_changing(p, id);
         self.ranges_removing(p, id);
+        self.iters_removing(id);
         match prev {
             Some(pv) => self.nodes[pv.index()].next_sibling = next,
             None => self.nodes[p.index()].first_child = next,
@@ -720,6 +721,13 @@ impl Document {
     /// `DOMParser`): its subtree lives in this arena but is never rendered.
     pub fn create_document_node(&mut self) -> NodeId {
         self.alloc(NodeData::Document)
+    }
+
+    /// Is `id` in a document of [`create_document_node`](Self::create_document_node)?
+    /// Nothing runs or loads there.
+    pub fn is_inert(&self, id: NodeId) -> bool {
+        let root = self.ancestors(id).last().unwrap_or(id);
+        root != ROOT && matches!(self.node(root).data, NodeData::Document)
     }
 
     /// Copy `id`'s subtree from another document into this one (detached).
