@@ -148,16 +148,23 @@ jobs:
         run: grep "^ *echo 'abi" why.txt | bash
       - name: TEMPORARY, what does the WebGL sandbox refuse here
         run: |
+          set +e
           uname -r; nproc; sudo apt-get install -y strace >/dev/null
           export CELLSURF_CHROMIUM=$PWD/.cache/chromium
-          for d in "" :1987; do
-            rm -f ~/.cellsurf/cellsurf.log
-            echo "== DISPLAY=$d"
-            DISPLAY=$d timeout 90 strace -f -qq -o /tmp/st.txt target/release/cellsurf --engine cef \
-              --temp-profile --webgl --wait 3000 --print text tools/zz_gl.html; echo "exit=$?"
-            grep -v -i "xkb\|keysym" ~/.cellsurf/cellsurf.log | tail -40 || true
-            python3 -I tools/zz_refused.py /tmp/st.txt | head -80 || true
-          done
+          run() {
+            rm -f ~/.cellsurf/cellsurf.log /tmp/st.txt
+            echo "== $1"; shift
+            "$@" --engine cef --temp-profile --wait 3000 --print text tools/zz_gl.html; echo "exit=$?"
+            grep -v -i "xkb\|keysym" ~/.cellsurf/cellsurf.log | tail -40
+          }
+          run "no webgl" timeout 90 target/release/cellsurf
+          run "webgl" timeout 90 target/release/cellsurf --webgl
+          run "webgl traced" timeout 90 strace -f -qq -o /tmp/st.txt target/release/cellsurf --webgl
+          python3 -I tools/zz_refused.py /tmp/st.txt | head -90
+          Z=$(grep -m1 -E 'execve\(.*"--type=zygote", "--no-zygote-sandbox' /tmp/st.txt | awk '{print $1}')
+          echo "zygote=$Z"
+          grep -E "^$Z " /tmp/st.txt | tail -40
+          echo "== signals and exits"; grep -E "\+\+\+|SIGTRAP|SIGSEGV|SIGSYS|SIGILL|SIGABRT" /tmp/st.txt | grep -v "exited with 0" | head -40
       - name: End-to-end tests, the Chromium ones included
         run: cargo test -p cellsurf --release --test e2e
         env:
