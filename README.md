@@ -143,6 +143,10 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 and exits, as `text`, `md` or `json`; add `--reader` for the article alone.
 [More](crates/cellsurf/README.md#scripts-and-pipes).
 
+**Watching pages:** `:watch` tells you when the page in front changes, and
+`cellsurf --watch URL` waits for a change.
+[More](crates/cellsurf/README.md#watching-pages).
+
 The editor gets a temporary copy, and on Linux it is held to the same rule as
 cellsurf: it can write only in `~/.cellsurf`, the download folder and `/tmp`.
 So it may complain that it can't keep its history, and "save as" elsewhere
@@ -176,6 +180,10 @@ hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
 Not yet: SVG filters and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
+
+**WebGL** 1 and 2 work in the native engine, drawn in software
+([`cs-gl`](crates/cs-gl/README.md)), without antialiasing or compressed
+textures. They are off in the Chromium engine, to keep its sandbox whole.
 
 ### JavaScript in the native engine
 

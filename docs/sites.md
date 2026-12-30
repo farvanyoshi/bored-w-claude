@@ -4,20 +4,18 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-27 (main 52373f7)
+## Run of 2026-12-29 (main 288617e, for 0.4.0)
 
-Both columns are from one run, three pages at a time, from a cloud datacenter
-with 4 cores. The native sites were run again after the last script engine
-changes (142b4bb), with nothing newly broken. "Looks wrong" means the page passes the check but the screenshot
-shows a fault.
+Both engines, three pages at a time, from a cloud datacenter with 4 cores. The
+native sites were also run with 0.3.0 at the same time of day, to compare.
 
 | Site | Native | Chromium |
 |---|---|---|
 | google | **bot check** | **bot check** |
 | bing | pass | pass |
-| duckduckgo | **bot check** | **bot check** |
+| duckduckgo | **bot check** | pass |
 | bbc | pass | pass |
-| apnews | pass, looks wrong | pass |
+| apnews | pass | **bot check** |
 | npr | pass | pass |
 | cnn | pass | pass |
 | youtube | **bot check** | **bot check** |
@@ -36,9 +34,9 @@ shows a fault.
 | hackernews | pass | pass |
 | lobsters | pass | pass |
 | reddit | pass | pass |
-| bluesky | pass; the small pictures beside posts are blank | pass |
+| bluesky | **fail**: nothing is drawn (worked in 0.3.0) | pass |
 | mastodon | pass | pass |
-| **Total pass** | **17** | **18** |
+| **Total pass** | **16** | **18** |
 
 ## Exceptions
 
@@ -69,21 +67,18 @@ Seconds until the screenshot is taken, with three pages loading at once and
 | Site | Time | Note |
 |---|---|---|
 | bbc, apnews | 30 | the screenshot's time limit |
-| twitch, cnn | 20 to 21 | |
-| npr | 19 | |
-| reddit, duckduckgo, bing | 16 to 18 | |
-| amazon, bluesky | 15 | |
+| npr | 25 | |
+| cnn, twitch | 20 | |
+| bing, reddit, amazon | 15 to 16 | |
 
 ## What we can fix (native engine)
 
 | Site | Problem |
 |---|---|
-| apnews | the logo covers the first label of the header's second row |
-| bluesky | the small pictures beside posts are blank |
-| cnn, bbc, apnews, twitch | load time |
-
-Fixed since the run of 2026-12-24: MDN's search, filter and theme controls and
-Reddit's Shadow DOM parts show, and Bing and Amazon look right.
+| bluesky | the page stays blank: its script runs past the 3 s limit ([issue 136](https://github.com/farvanyoshi/bored-w-claude/issues/136)) |
+| npr | scripts can run out of page memory (same issue) |
+| bluesky | when it does load, the small pictures beside posts can be blank |
+| cnn, bbc, apnews, npr, twitch | load time |
 
 Chromium refuses to run as root; run `tools/sites.py --engine cef` as an
 ordinary user.

@@ -97,15 +97,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
-            ## Since v0.2.0
+            ## Since v0.3.0
 
-            * **Safer:** on Linux and macOS the native engine runs web pages in a locked process that can't open your files, connect on its own or start programs. Pages ask before saving a file. Several security fixes.
-            * **Chromium** engine updated to 156.0.8078.149, with its security fixes. Run the installer again, or `cellsurf --install-chromium`, to get it.
-            * **Reader view:** `gr` shows only a page's article.
-            * **Your own keys:** `:bind gn next-tab`; `:keys` lists them all.
-            * **Your editor:** `e` opens a page's text in `$EDITOR`, `gc` its code, and `Ctrl+E` edits the focused text box there.
-            * **Password managers:** `gp` fills a login from pass, Bitwarden or 1Password.
-            * **Faster** scripts and heavy pages, and low-data mode over SSH sends only the toolbar rows that changed.
+            * **WebGL** 1 and 2 work in the native engine, drawn in software, so many 3D pages, such as most three.js demos, now draw. (They stay off in the Chromium engine.)
+            * **Watch a page:** `:watch` tells you when it changes, `gw` shows what did, and `cellsurf --watch URL` waits for it in a script.
+            * **For scripts and pipes:** `cellsurf --print md URL` writes a page to stdout as text, Markdown or JSON.
+            * **Layout:** YouTube pages draw below the header, flexbox and grid follow `min-height` and alignment more closely, XHTML pages are read as XML, and scripts can read every computed style.
+            * **Passkeys** still don't work, but in Chromium a site is now told at once, so it can offer a password instead of hanging.
+            * **Faster** pages with large forms, such as Amazon search results.
 
             ## Chromium
 
