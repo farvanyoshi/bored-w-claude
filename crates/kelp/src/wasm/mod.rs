@@ -6,6 +6,7 @@
 //! bounds-checked memory/table accesses, memory/call-depth/stack/step limits.
 
 pub mod decode;
+pub mod exec;
 pub mod types;
 pub mod validate;
 
