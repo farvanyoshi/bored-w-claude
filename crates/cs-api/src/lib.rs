@@ -404,7 +404,8 @@ pub trait Tab {
     /// The current rendering of the viewport (device pixels, RGBA). The
     /// guard must be dropped before the engine is pumped again.
     fn frame(&self) -> FrameGuard<'_>;
-    /// Rectangles of [`Tab::frame`] that changed since the last call.
+    /// Rectangles of [`Tab::frame`] that changed since the last call. It
+    /// and [`Tab::poll_events`] only report: [`Engine::pump`] does the work.
     fn take_damage(&mut self) -> Vec<Rect>;
     fn poll_events(&mut self) -> Vec<TabEvent>;
 
