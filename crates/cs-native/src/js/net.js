@@ -1120,6 +1120,26 @@ function installNet(N, G, D) {
     return N.blobUrl(blob[I].bin, blob[I].type);
   };
 
+  // WebAssembly.compileStreaming and instantiateStreaming take a fetch
+  // Response, or a promise of one. The response already passed the origin,
+  // CORS and CSP checks in fetch, so these add no request of their own.
+  if (typeof WebAssembly === "object") {
+    const wasmBytes = async (source, fn) => {
+      const r = await source;
+      if (!(r instanceof Response)) throw new TypeError("Failed to execute '" + fn + "' on 'WebAssembly': Argument 1 must be a Response");
+      if (!r.ok) throw new TypeError("Failed to execute '" + fn + "' on 'WebAssembly': Response has an unsuccessful status");
+      const type = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (type !== "application/wasm") throw new TypeError("Failed to execute '" + fn + "' on 'WebAssembly': Incorrect response MIME type. Expected 'application/wasm'.");
+      return r.arrayBuffer();
+    };
+    WebAssembly.compileStreaming = function compileStreaming(source) {
+      return wasmBytes(source, "compileStreaming").then((bytes) => WebAssembly.compile(bytes));
+    };
+    WebAssembly.instantiateStreaming = function instantiateStreaming(source, imports) {
+      return wasmBytes(source, "instantiateStreaming").then((bytes) => WebAssembly.compile(bytes)).then(async (module) => ({ module, instance: await WebAssembly.instantiate(module, imports) }));
+    };
+  }
+
   const classes = { Headers, Request, Response, Blob, File, FormData, FileReader, TextEncoder, TextDecoder, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload };
   for (const [name, C] of Object.entries(classes)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   return {
