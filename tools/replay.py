@@ -7,8 +7,8 @@
 `record` loads each URL with cellsurf through a proxy on this machine that
 keeps every answer in PAGES/NAME.zip, several times over, fetching only what
 it does not have yet. `time` loads those copies again, with
-nothing fetched from outside, and reports the wall and CPU seconds of each
-load. Builds take turns, so a change in the machine's load hits them all.
+nothing fetched from outside, and reports each load's wall and CPU seconds
+and peak memory (MiB). Builds take turns, so a change in the machine's load hits them all.
 
 Needs `openssl`. Saved pages hold other people's content and the cookies the
 sites set: keep PAGES out of the repository.
@@ -254,7 +254,8 @@ class Proxy(socketserver.ThreadingTCPServer):
 
 
 def load(proxy, binary, page, wait):
-    """Load `page` once: wall and CPU seconds, lines of text, console."""
+    """Load `page` once: wall and CPU seconds, the peak memory in MiB of its
+    largest process, the page's text and the console."""
     address = "http://127.0.0.1:%d" % proxy.server_address[1]
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
     env.update(HTTPS_PROXY=address, HTTP_PROXY=address, SSL_CERT_FILE=proxy.authority.ca)
@@ -271,11 +272,12 @@ def load(proxy, binary, page, wait):
         child.returncode = os.waitstatus_to_exitcode(status)
         out.seek(0)
         err.seek(0)
-        lines = out.read().count(b"\n")
+        text = out.read()
         console = err.read().decode("utf-8", "replace")
     if child.returncode:
         print("  %s exited with %d: %s" % (binary, child.returncode, console[-300:]), file=sys.stderr)
-    return wall, used.ru_utime + used.ru_stime, lines, console
+    peak = used.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
+    return wall, used.ru_utime + used.ru_stime, peak, text, console
 
 
 def main():
@@ -286,7 +288,7 @@ def main():
     args.add_argument("--bin", action="append", required=True, help="a cellsurf to run (repeatable)")
     args.add_argument("--runs", type=int, default=5)
     args.add_argument("--wait", type=int, default=1500, help="cellsurf's --wait, in ms")
-    args.add_argument("--log", help="time: keep each load's console output in this directory")
+    args.add_argument("--log", help="time: keep each load's page text and console in this directory")
     a = args.parse_intermixed_args()
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -300,9 +302,9 @@ def main():
                 # than over the network, and asks for more
                 for _ in range(4):
                     proxy.page.reset()
-                    wall, _, lines, _ = load(proxy, a.bin[0], proxy.page, a.wait)
+                    wall, _, _, text, _ = load(proxy, a.bin[0], proxy.page, a.wait)
                     print("%s: %.1f s, %d lines of text, %d answers"
-                          % (name, wall, lines, len(proxy.page.answers)))
+                          % (name, wall, text.count(b"\n"), len(proxy.page.answers)))
                 proxy.page.save(os.path.join(a.pages, name + ".zip"))
             return
         names = a.names or sorted(f[:-4] for f in os.listdir(a.pages) if f.endswith(".zip"))
@@ -313,18 +315,22 @@ def main():
             for run in range(a.runs):
                 for i, binary in enumerate(a.bin):
                     page.reset()
-                    wall, cpu, lines, console = load(proxy, binary, page, a.wait)
+                    wall, cpu, peak, text, console = load(proxy, binary, page, a.wait)
+                    lines = text.count(b"\n")
                     stopped = console.count(" stopped")
-                    results[i].append((wall, cpu))
-                    print("%s run %d [%d] wall %.2f cpu %.2f lines %d stopped %d saved %d near %d missing %d"
-                          % (name, run + 1, i, wall, cpu, lines, stopped,
+                    results[i].append((wall, cpu, peak))
+                    print("%s run %d [%d] wall %.2f cpu %.2f mem %.0f lines %d stopped %d saved %d near %d missing %d"
+                          % (name, run + 1, i, wall, cpu, peak, lines, stopped,
                              page.exact, page.near, len(page.missed)), flush=True)
                     if a.log:
                         os.makedirs(a.log, exist_ok=True)
-                        with open(os.path.join(a.log, "%s.%d.%d.log" % (name, i, run + 1)), "w") as f:
+                        base = os.path.join(a.log, "%s.%d.%d" % (name, i, run + 1))
+                        with open(base + ".log", "w") as f:
                             f.write(console + "".join("missing %s\n" % m for m in page.missed))
+                        with open(base + ".txt", "wb") as f:
+                            f.write(text)
             for i, binary in enumerate(a.bin):
-                for what, col in (("wall", 0), ("cpu", 1)):
+                for what, col in (("wall", 0), ("cpu", 1), ("mem", 2)):
                     v = [r[col] for r in results[i]]
                     print("%s [%d] %-4s median %.2f (%.2f to %.2f)  %s"
                           % (name, i, what, statistics.median(v), min(v), max(v), binary))
