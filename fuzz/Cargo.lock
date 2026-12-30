@@ -28,25 +28,25 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cs-api"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "cs-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "cs-block"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-net",
 ]
 
 [[package]]
 name = "cs-codec"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "cs-covfuzz"
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "cs-css"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-dom",
  "cs-mem",
@@ -68,14 +68,14 @@ dependencies = [
 
 [[package]]
 name = "cs-dom"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-mem",
 ]
 
 [[package]]
 name = "cs-font"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-codec",
  "cs-mem",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "cs-fuzz"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-api",
  "cs-block",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "cs-gfx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-api",
  "cs-font",
@@ -115,11 +115,11 @@ dependencies = [
 
 [[package]]
 name = "cs-gl"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "cs-html"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-dom",
  "cs-mem",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "cs-layout"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-css",
  "cs-dom",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "cs-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-codec",
  "cs-mem",
@@ -146,11 +146,11 @@ dependencies = [
 
 [[package]]
 name = "cs-mem"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "cs-native"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-api",
  "cs-audio",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "cs-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-codec",
  "cs-mem",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "cs-paint"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-api",
  "cs-css",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "cs-player"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-audio",
  "cs-media",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "cs-remote"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-api",
  "cs-audio",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "cs-term"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-api",
  "cs-codec",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "cs-video"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cs-codec",
 ]
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "kelp"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "libc"
