@@ -224,21 +224,17 @@ fn stamp(places: &Places) -> u64 {
 pub(crate) struct Area([[Option<f32>; 2]; 2]);
 
 impl Area {
-    /// Make `cb`, the padding box of the grid, the area, and `stat`, its
-    /// content box, the room of the static position.
-    pub(crate) fn apply(&self, cb: &mut Rect, stat: &mut Rect) {
-        let cut = |[start, end]: [Option<f32>; 2], cb: (f32, f32), stat: (f32, f32)| {
-            let s = start.map_or(cb.0, |v| stat.0 + v);
-            let e = end.map_or(cb.0 + cb.1, |v| stat.0 + v);
-            let area = (s, (e - s).max(0.0));
-            let auto = start.is_none() && end.is_none();
-            (area, if auto { stat } else { area })
+    /// The area, given the padding box and the content box of the grid.
+    pub(crate) fn of(&self, padding: Rect, content: Rect) -> Rect {
+        let cut = |[start, end]: [Option<f32>; 2], (lo, len): (f32, f32), at: f32| {
+            let s = start.map_or(lo, |v| at + v);
+            let e = end.map_or(lo + len, |v| at + v);
+            (s, (e - s).max(0.0))
         };
         let [across, down] = self.0;
-        let (c, s) = cut(across, (cb.x, cb.w), (stat.x, stat.w));
-        ((cb.x, cb.w), (stat.x, stat.w)) = (c, s);
-        let (c, s) = cut(down, (cb.y, cb.h), (stat.y, stat.h));
-        ((cb.y, cb.h), (stat.y, stat.h)) = (c, s);
+        let (x, w) = cut(across, (padding.x, padding.w), content.x);
+        let (y, h) = cut(down, (padding.y, padding.h), content.y);
+        Rect::new(x, y, w, h)
     }
 }
 

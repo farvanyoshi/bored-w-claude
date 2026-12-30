@@ -663,18 +663,19 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
         scan(root, false, &mut cbs, &mut statics);
         let mut done: HashMap<u32, (Fragment, bool)> = HashMap::new();
         for ab in &pending {
-            let (stat, in_fixed) = statics.get(&ab.id).copied().unwrap_or_default();
+            let (mut stat, in_fixed) = statics.get(&ab.id).copied().unwrap_or_default();
             let fixed = ab.b.style.position == cs_css::style::Position::Fixed && ab.cb.is_none();
             // an inline box without a line has no fragment
             let cb = ab.cb.and_then(|n| cbs.get(&n)).copied();
             let loose = cb.is_none();
             let mut cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
             let whole = cb;
-            let mut area_stat = stat;
+            let mut all = stat;
             if let Some(area) = &ab.area {
-                area.apply(&mut cb, &mut area_stat);
+                cb = area.of(cb, stat);
+                (stat, all) = (cb, whole);
             }
-            let mut f = block::layout_abs(ctx, ab.b, (cb, whole), (area_stat, stat), ab.at, ab.rtl);
+            let mut f = block::layout_abs(ctx, ab.b, (cb, whole), (stat, all), ab.at, ab.rtl);
             f.fixed = fixed && !in_fixed;
             done.insert(ab.id, (f, loose));
         }

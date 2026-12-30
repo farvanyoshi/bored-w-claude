@@ -1712,13 +1712,13 @@ pub(crate) fn layout_root<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Fragment {
 
 /// Lay out an absolutely positioned box against its containing block
 /// (`cb`, document coordinates: the padding box `whole` or a grid area in
-/// it); `at` is where in `stat` its
-/// static position is. Returns the fragment in document coordinates.
+/// it); `at` is where in `stat` its static position is (`all`: the room for
+/// that without a grid area). Returns the fragment in document coordinates.
 pub(crate) fn layout_abs<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
     (cb, whole): (Rect, Rect),
-    (stat, content): (Rect, Rect),
+    (stat, all): (Rect, Rect),
     at: AbsAt,
     rtl: bool,
 ) -> Fragment {
@@ -1853,10 +1853,9 @@ pub(crate) fn layout_abs<'a>(
         _ => (mt0, mb0),
     };
     // where the margin box starts in its static position; a safe one moves
-    // only if it doesn't fit in the containing block either
-    // (to the start of `content`, the static rectangle without a grid area)
+    // to the start of `all` if it doesn't fit in the containing block either
     let place = |i: usize, (pos, room): (f32, f32), size: f32, (lo, len): (f32, f32), start| {
-        let all = [(content.x, content.w), (content.y, content.h)][i];
+        let all = [(all.x, all.w), (all.y, all.h)][i];
         let (at, safe) = at[i];
         let free = room - size;
         let p = pos + free * at;
