@@ -303,4 +303,8 @@ fn main() {
 
     let intl_js = std::fs::read("src/intl.js").expect("read intl.js");
     write_z(out_dir, "intl_js.z", &lean_bytes(&intl_js));
+
+    println!("cargo::rerun-if-changed=src/prelude.js");
+    let prelude_js = std::fs::read("src/prelude.js").expect("read prelude.js");
+    write_z(out_dir, "prelude_js.z", &lean_bytes(&prelude_js));
 }
