@@ -1249,6 +1249,19 @@ impl Executor<'_> {
             Instr::I64ReinterpretF64 => Val::I64(self.pop().as_f64_bits() as i64),
             Instr::F32ReinterpretI32 => Val::F32(self.pop().as_i32() as u32),
             Instr::F64ReinterpretI64 => Val::F64(self.pop().as_i64() as u64),
+            Instr::I32Extend8S => Val::I32(self.pop().as_i32() as i8 as i32),
+            Instr::I32Extend16S => Val::I32(self.pop().as_i32() as i16 as i32),
+            Instr::I64Extend8S => Val::I64(self.pop().as_i64() as i8 as i64),
+            Instr::I64Extend16S => Val::I64(self.pop().as_i64() as i16 as i64),
+            Instr::I64Extend32S => Val::I64(self.pop().as_i64() as i32 as i64),
+            Instr::I32TruncSatF32S => Val::I32(self.pop().as_f32() as i32),
+            Instr::I32TruncSatF32U => Val::I32(self.pop().as_f32() as u32 as i32),
+            Instr::I32TruncSatF64S => Val::I32(self.pop().as_f64() as i32),
+            Instr::I32TruncSatF64U => Val::I32(self.pop().as_f64() as u32 as i32),
+            Instr::I64TruncSatF32S => Val::I64(self.pop().as_f32() as i64),
+            Instr::I64TruncSatF32U => Val::I64(self.pop().as_f32() as u64 as i64),
+            Instr::I64TruncSatF64S => Val::I64(self.pop().as_f64() as i64),
+            Instr::I64TruncSatF64U => Val::I64(self.pop().as_f64() as u64 as i64),
             _ => unreachable!("handled in run_body"),
         };
         self.push(out)
@@ -1483,5 +1496,129 @@ mod tests {
         );
         assert!(run_export(&div_m, "d", &[Val::I32(1), Val::I32(0)], MAX_STEPS).is_err());
         assert!(run_export(&div_m, "d", &[Val::I32(i32::MIN), Val::I32(-1)], MAX_STEPS).is_err());
+    }
+
+    fn one_fn_module(params: &[u8], results: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut m = header();
+        let mut ty = vec![1, 0x60, params.len() as u8];
+        ty.extend_from_slice(params);
+        ty.push(results.len() as u8);
+        ty.extend_from_slice(results);
+        m.extend(section(1, &ty));
+        m.extend(section(3, &[1, 0]));
+        m.extend(section(7, &[1, 1, b'f', 0, 0]));
+        let mut code = vec![1, (body.len() + 2) as u8, 0];
+        code.extend_from_slice(body);
+        code.push(0x0B);
+        m.extend(section(10, &code));
+        m
+    }
+
+    #[test]
+    fn sign_ext_trunc_sat_and_padded_call_indirect() {
+        // Sign-extension ops
+        let m = one_fn_module(&[0x7F], &[0x7F], &[0x20, 0, 0xC0]);
+        assert_eq!(
+            run_export(&m, "f", &[Val::I32(0xFF)], MAX_STEPS),
+            Ok(Some(Val::I32(-1)))
+        );
+        let m = one_fn_module(&[0x7F], &[0x7F], &[0x20, 0, 0xC1]);
+        assert_eq!(
+            run_export(&m, "f", &[Val::I32(0x8000)], MAX_STEPS),
+            Ok(Some(Val::I32(-32768)))
+        );
+        let m = one_fn_module(&[0x7E], &[0x7E], &[0x20, 0, 0xC2]);
+        assert_eq!(
+            run_export(&m, "f", &[Val::I64(0x80)], MAX_STEPS),
+            Ok(Some(Val::I64(-128)))
+        );
+        let m = one_fn_module(&[0x7E], &[0x7E], &[0x20, 0, 0xC3]);
+        assert_eq!(
+            run_export(&m, "f", &[Val::I64(0xFFFF)], MAX_STEPS),
+            Ok(Some(Val::I64(-1)))
+        );
+        let m = one_fn_module(&[0x7E], &[0x7E], &[0x20, 0, 0xC4]);
+        assert_eq!(
+            run_export(&m, "f", &[Val::I64(0x8000_0000)], MAX_STEPS),
+            Ok(Some(Val::I64(-2_147_483_648)))
+        );
+
+        // Saturating float-to-int (NaN -> 0, +/-inf -> MIN/MAX, -0.5 -> 0)
+        let f32_s = one_fn_module(&[0x7D], &[0x7F], &[0x20, 0, 0xFC, 0x00]);
+        assert_eq!(
+            run_export(&f32_s, "f", &[Val::F32(f32::NAN.to_bits())], MAX_STEPS),
+            Ok(Some(Val::I32(0)))
+        );
+        assert_eq!(
+            run_export(&f32_s, "f", &[Val::F32(f32::INFINITY.to_bits())], MAX_STEPS),
+            Ok(Some(Val::I32(i32::MAX)))
+        );
+        assert_eq!(
+            run_export(
+                &f32_s,
+                "f",
+                &[Val::F32(f32::NEG_INFINITY.to_bits())],
+                MAX_STEPS
+            ),
+            Ok(Some(Val::I32(i32::MIN)))
+        );
+        let f32_u = one_fn_module(&[0x7D], &[0x7F], &[0x20, 0, 0xFC, 0x01]);
+        assert_eq!(
+            run_export(&f32_u, "f", &[Val::F32((-1.0_f32).to_bits())], MAX_STEPS),
+            Ok(Some(Val::I32(0)))
+        );
+        assert_eq!(
+            run_export(&f32_u, "f", &[Val::F32(f32::INFINITY.to_bits())], MAX_STEPS),
+            Ok(Some(Val::I32(u32::MAX as i32)))
+        );
+        let f64_u = one_fn_module(&[0x7C], &[0x7E], &[0x20, 0, 0xFC, 0x07]);
+        assert_eq!(
+            run_export(&f64_u, "f", &[Val::F64(f64::NAN.to_bits())], MAX_STEPS),
+            Ok(Some(Val::I64(0)))
+        );
+        assert_eq!(
+            run_export(&f64_u, "f", &[Val::F64(f64::INFINITY.to_bits())], MAX_STEPS),
+            Ok(Some(Val::I64(u64::MAX as i64)))
+        );
+        let f64_s = one_fn_module(&[0x7C], &[0x7E], &[0x20, 0, 0xFC, 0x06]);
+        assert_eq!(
+            run_export(
+                &f64_s,
+                "f",
+                &[Val::F64(f64::NEG_INFINITY.to_bits())],
+                MAX_STEPS
+            ),
+            Ok(Some(Val::I64(i64::MIN)))
+        );
+
+        // Unknown 0xFC sub-opcode rejected
+        let bad_fc = one_fn_module(&[], &[], &[0xFC, 0x7F]);
+        assert!(parse_and_validate(&bad_fc).is_err());
+
+        // Overlong 0xFC LEB128 sub-opcode rejected
+        let overlong_fc = one_fn_module(&[], &[], &[0xFC, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]);
+        assert!(parse_and_validate(&overlong_fc).is_err());
+
+        // Padded LEB128 table index 0 (0x80, 0x00) accepted in call_indirect
+        let mut ci = header();
+        ci.extend(section(1, &[1, 0x60, 0, 1, 0x7F]));
+        ci.extend(section(3, &[1, 0]));
+        ci.extend(section(4, &[1, 0x70, 0, 1]));
+        let body = [0, 0x41, 0, 0x11, 0, 0x80, 0x00, 0x0B];
+        let mut code = vec![1, body.len() as u8];
+        code.extend_from_slice(&body);
+        ci.extend(section(10, &code));
+        assert!(parse_and_validate(&ci).is_ok());
+
+        // Non-zero table index rejected in call_indirect
+        let mut ci_bad = header();
+        ci_bad.extend(section(1, &[1, 0x60, 0, 1, 0x7F]));
+        ci_bad.extend(section(3, &[1, 0]));
+        ci_bad.extend(section(4, &[1, 0x70, 0, 1]));
+        let body = [0, 0x41, 0, 0x11, 0, 0x81, 0x00, 0x0B];
+        let mut code = vec![1, body.len() as u8];
+        code.extend_from_slice(&body);
+        ci_bad.extend(section(10, &code));
+        assert!(parse_and_validate(&ci_bad).is_err());
     }
 }
