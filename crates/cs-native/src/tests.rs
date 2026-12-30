@@ -909,7 +909,9 @@ fn form_named_properties() {
     // and one made after that, either way
     h.js("var d = document.createElement('x-c'); d.setAttribute('name', 'dd'); f.appendChild(d)");
     assert_eq!(h.js("f.length + ' ' + (f.dd === d)"), "9 true");
-    h.js("var e = new (customElements.get('x-c'))(); e.setAttribute('name', 'ee'); f.appendChild(e)");
+    h.js(
+        "var e = new (customElements.get('x-c'))(); e.setAttribute('name', 'ee'); f.appendChild(e)",
+    );
     assert_eq!(h.js("f.length + ' ' + (f.ee === e)"), "10 true");
 }
 
