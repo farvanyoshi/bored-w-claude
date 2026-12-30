@@ -100,11 +100,13 @@ pub fn validate(m: &mut Module) -> Result<(), WasmError> {
 
     // Validate element segments.
     for el in &m.elems {
-        if el.table_idx != 0 || el.table_idx as usize >= total_tables {
-            return Err(WasmError::compile("unknown table in element segment"));
-        }
-        if validate_const_expr(el.offset, &imported_globals)? != ValType::I32 {
-            return Err(WasmError::compile("element offset must be i32"));
+        if let ElemMode::Active { table_idx, offset } = el.mode {
+            if table_idx != 0 || table_idx as usize >= total_tables {
+                return Err(WasmError::compile("unknown table in element segment"));
+            }
+            if validate_const_expr(offset, &imported_globals)? != ValType::I32 {
+                return Err(WasmError::compile("element offset must be i32"));
+            }
         }
         for &fi in &el.func_idxs {
             if fi as usize >= total_funcs {
@@ -115,11 +117,13 @@ pub fn validate(m: &mut Module) -> Result<(), WasmError> {
 
     // Validate data segments.
     for d in &m.data {
-        if d.mem_idx != 0 || d.mem_idx as usize >= total_memories {
-            return Err(WasmError::compile("unknown memory in data segment"));
-        }
-        if validate_const_expr(d.offset, &imported_globals)? != ValType::I32 {
-            return Err(WasmError::compile("data offset must be i32"));
+        if let DataMode::Active { mem_idx, offset } = d.mode {
+            if mem_idx != 0 || mem_idx as usize >= total_memories {
+                return Err(WasmError::compile("unknown memory in data segment"));
+            }
+            if validate_const_expr(offset, &imported_globals)? != ValType::I32 {
+                return Err(WasmError::compile("data offset must be i32"));
+            }
         }
     }
 
@@ -151,6 +155,8 @@ pub fn validate(m: &mut Module) -> Result<(), WasmError> {
         globals: &all_globals,
         has_mem,
         has_table,
+        data_count: m.data_count,
+        num_elems: m.elems.len(),
     };
 
     for (idx, body) in m.codes.iter_mut().enumerate() {
@@ -204,6 +210,8 @@ struct Ctx<'a> {
     globals: &'a [GlobalType],
     has_mem: bool,
     has_table: bool,
+    data_count: Option<u32>,
+    num_elems: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -701,6 +709,60 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
             }
             Instr::I64TruncSatF64S | Instr::I64TruncSatF64U => {
                 unop(&mut v, ValType::F64, ValType::I64)?
+            }
+            Instr::MemoryInit(di) => {
+                if !ctx.has_mem {
+                    return Err(WasmError::compile("unknown memory"));
+                }
+                let dc = ctx
+                    .data_count
+                    .ok_or_else(|| WasmError::compile("data count section required"))?;
+                if *di >= dc {
+                    return Err(WasmError::compile("unknown data segment"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
+            Instr::DataDrop(di) => {
+                let dc = ctx
+                    .data_count
+                    .ok_or_else(|| WasmError::compile("data count section required"))?;
+                if *di >= dc {
+                    return Err(WasmError::compile("unknown data segment"));
+                }
+            }
+            Instr::MemoryCopy | Instr::MemoryFill => {
+                if !ctx.has_mem {
+                    return Err(WasmError::compile("unknown memory"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
+            Instr::TableInit(ei) => {
+                if !ctx.has_table {
+                    return Err(WasmError::compile("unknown table"));
+                }
+                if (*ei as usize) >= ctx.num_elems {
+                    return Err(WasmError::compile("unknown elem segment"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
+            Instr::ElemDrop(ei) => {
+                if (*ei as usize) >= ctx.num_elems {
+                    return Err(WasmError::compile("unknown elem segment"));
+                }
+            }
+            Instr::TableCopy => {
+                if !ctx.has_table {
+                    return Err(WasmError::compile("unknown table"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
             }
         }
     }

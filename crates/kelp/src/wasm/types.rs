@@ -107,17 +107,28 @@ pub struct GlobalDef {
     pub init: ConstExpr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ElemMode {
+    Active { table_idx: u32, offset: ConstExpr },
+    Passive,
+    Declarative,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElemSegment {
-    pub table_idx: u32,
-    pub offset: ConstExpr,
+    pub mode: ElemMode,
     pub func_idxs: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DataMode {
+    Active { mem_idx: u32, offset: ConstExpr },
+    Passive,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataSegment {
-    pub mem_idx: u32,
-    pub offset: ConstExpr,
+    pub mode: DataMode,
     pub data: Vec<u8>,
 }
 
@@ -415,6 +426,14 @@ pub enum Instr {
     I64TruncSatF32U,
     I64TruncSatF64S,
     I64TruncSatF64U,
+    // Bulk memory & table ops (0xFC 0x08..=0x0E)
+    MemoryInit(u32),
+    DataDrop(u32),
+    MemoryCopy,
+    MemoryFill,
+    TableInit(u32),
+    ElemDrop(u32),
+    TableCopy,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -429,6 +448,7 @@ pub struct Module {
     pub exports: Vec<Export>,
     pub start: Option<u32>,
     pub elems: Vec<ElemSegment>,
+    pub data_count: Option<u32>,
     pub codes: Vec<FuncBody>,
     pub data: Vec<DataSegment>,
     /// Total imported counts cached for fast index lookup.
