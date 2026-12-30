@@ -351,3 +351,44 @@ test("#x in respects relational precedence and no_in", () => {
     eq(ok, true, bad);
   }
 });
+
+test("default derived constructor does not invoke Array.prototype[Symbol.iterator]", () => {
+  let iterCalls = 0;
+  const orig = Array.prototype[Symbol.iterator];
+  Array.prototype[Symbol.iterator] = function () { iterCalls++; return orig.call(this); };
+  try {
+    let got;
+    class Base { constructor(a, b) { got = [a, b]; } }
+    class Sub extends Base {}
+    new Sub(1, 2);
+    eq(iterCalls, 0);
+    eq(got[0], 1);
+    eq(got[1], 2);
+  } finally {
+    Array.prototype[Symbol.iterator] = orig;
+  }
+});
+
+test("class static blocks have isolated var scopes", () => {
+  let seen;
+  class C {
+    static a = 1;
+    static { var x = 10; }
+    static b = (() => { seen = typeof x; return 2; })();
+    static { let x = 20; if (x !== 20) throw new Error("static block let"); }
+  }
+  eq(C.a, 1);
+  eq(C.b, 2);
+  eq(seen, "undefined");
+});
+
+test("class static block still rejects duplicate let/var declarations", () => {
+  for (const bad of [
+    "class C { static { let x = 1; var x = 2; } }",
+    "class C { static { let x = 1; let x = 2; } }",
+  ]) {
+    let ok = false;
+    try { eval(bad); } catch (e) { ok = e instanceof SyntaxError; }
+    eq(ok, true, bad);
+  }
+});

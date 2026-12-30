@@ -1022,9 +1022,10 @@ pub fn install(vm: &mut Vm) {
     let tp = vm.sym.to_primitive.clone();
     let f = vm.method_sym(dp, tp.clone(), "[Symbol.toPrimitive]", 1, to_primitive);
     let _ = f;
-    if let Some(p) = vm.heap.get_mut(dp).props.get_mut(&PropKey::Sym(tp)) {
-        p.flags = CONFIGURABLE;
-    }
+    vm.heap
+        .get_mut(dp)
+        .props
+        .update_flags(&PropKey::Sym(tp), |_, _| CONFIGURABLE);
     let g = vm.global;
     vm.hidden(g, "Date", Value::Obj(ctor));
 }

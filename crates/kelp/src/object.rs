@@ -72,9 +72,8 @@ pub struct Closure {
     /// Class constructors: the instance field initializer. On that
     /// initializer: the object holding the class's private methods.
     pub fields: Option<ObjRef>,
-    /// Arrow functions: lexical `this` and `new.target`.
-    pub this_val: Option<Value>,
-    pub new_target: Option<Value>,
+    /// Arrow functions: lexical `(this, new.target)`.
+    pub arrow: Option<Box<(Value, Value)>>,
 }
 
 pub struct Native {
@@ -441,6 +440,9 @@ pub struct Object {
     pub len_ro: bool,
     /// Functions: `name`/`length`/`prototype` not yet materialized.
     pub lazy: bool,
+    /// Unmapped `arguments`: leading `0..n` slots in `props` that are intact
+    /// own data properties for O(1) indexed reads (fills 4-byte struct padding).
+    pub args_dense: u32,
 }
 
 impl Object {
@@ -453,6 +455,7 @@ impl Object {
             elem_flags: WEC,
             len_ro: false,
             lazy: false,
+            args_dense: 0,
         }
     }
 
@@ -488,11 +491,9 @@ impl Object {
                 out.extend(c.env);
                 out.extend(c.home);
                 out.extend(c.fields);
-                if let Some(t) = &c.this_val {
-                    v(t, out);
-                }
-                if let Some(t) = &c.new_target {
-                    v(t, out);
+                if let Some(a) = &c.arrow {
+                    v(&a.0, out);
+                    v(&a.1, out);
                 }
             }
             Kind::Native(n) => v(&n.data, out),

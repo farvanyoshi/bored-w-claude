@@ -108,6 +108,7 @@ you when it starts to pass.
 ## Not covered
 
 Anything that needs a window, a network or a real font stack: painting to
-a terminal, TLS, the CEF backend. Mutation is blind to coverage. Timing
+a terminal, TLS, the CEF backend. Mutation is blind to coverage
+([`fuzz/`](../../fuzz/README.md) runs these targets coverage-guided). Timing
 and thread races are not explored, and the fuzzer finds only what its
 oracles can see.

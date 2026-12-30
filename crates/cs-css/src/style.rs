@@ -345,7 +345,14 @@ pub enum Justify {
     Normal,
     Start,
     End,
+    FlexStart,
+    FlexEnd,
+    Left,
+    Right,
     Center,
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
     SpaceBetween,
     SpaceAround,
     SpaceEvenly,
@@ -359,7 +366,17 @@ pub enum Align {
     Stretch,
     Start,
     End,
+    FlexStart,
+    FlexEnd,
+    SelfStart,
+    SelfEnd,
+    /// Only from `justify-self` and `justify-items`.
+    Left,
+    Right,
     Center,
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
     Baseline,
     /// Only from `justify-self`.
     LastBaseline,
@@ -1149,9 +1166,16 @@ fn overflow(s: &str) -> Option<Overflow> {
 fn justify(s: &str) -> Option<Justify> {
     Some(match s {
         "normal" => Justify::Normal,
-        "start" | "flex-start" | "left" | "self-start" => Justify::Start,
-        "end" | "flex-end" | "right" | "self-end" => Justify::End,
+        "start" => Justify::Start,
+        "end" => Justify::End,
+        "flex-start" | "flow-start" => Justify::FlexStart,
+        "flex-end" | "flow-end" => Justify::FlexEnd,
+        "left" => Justify::Left,
+        "right" => Justify::Right,
         "center" => Justify::Center,
+        "safe center" => Justify::SafeCenter,
+        "safe end" => Justify::SafeEnd,
+        "safe flex-end" => Justify::SafeFlexEnd,
         "space-between" => Justify::SpaceBetween,
         "space-around" => Justify::SpaceAround,
         "space-evenly" => Justify::SpaceEvenly,
@@ -1165,12 +1189,39 @@ fn align(s: &str) -> Option<Align> {
         "auto" => Align::Auto,
         "normal" => Align::Normal,
         "stretch" => Align::Stretch,
-        "start" | "flex-start" | "self-start" => Align::Start,
-        "end" | "flex-end" | "self-end" => Align::End,
+        "start" => Align::Start,
+        "end" => Align::End,
+        "flex-start" | "flow-start" => Align::FlexStart,
+        "flex-end" | "flow-end" => Align::FlexEnd,
+        "self-start" => Align::SelfStart,
+        "self-end" => Align::SelfEnd,
         "center" => Align::Center,
+        "safe center" => Align::SafeCenter,
+        "safe end" => Align::SafeEnd,
+        "safe flex-end" => Align::SafeFlexEnd,
         "baseline" | "first" | "last" => Align::Baseline,
         _ => return None,
     })
+}
+
+/// The keyword of an alignment property. `safe` is kept where it matters.
+fn align_kw(items: &[&Cv]) -> Option<String> {
+    let k = items
+        .iter()
+        .rev()
+        .find_map(|c| kw(c).filter(|k| k != "legacy"))?;
+    let safe = matches!(k.as_str(), "center" | "end" | "flex-end")
+        && items.first().and_then(|c| kw(c)).as_deref() == Some("safe");
+    Some(if safe { format!("safe {k}") } else { k })
+}
+
+/// The same for `justify-items` and `justify-self`.
+fn align_x(s: &str) -> Option<Align> {
+    match s {
+        "left" => Some(Align::Left),
+        "right" => Some(Align::Right),
+        s => align(s),
+    }
 }
 
 /// `-width`, `-style` or `-color` (after a side name).
@@ -3297,49 +3348,31 @@ impl ComputedStyle {
                 true
             }
             "justify-content" | "-webkit-justify-content" => {
-                let k = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .rfind(|k| k != "safe" && k != "unsafe");
+                let k = align_kw(&items);
                 set!(k
                     .and_then(|k| justify(&k))
                     .map(|j| self.justify_content = j))
             }
             "align-content" => {
-                let k = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .rfind(|k| k != "safe" && k != "unsafe");
+                let k = align_kw(&items);
                 set!(k.and_then(|k| justify(&k)).map(|j| self.align_content = j))
             }
             "align-items" | "-webkit-align-items" => {
-                let k = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .rfind(|k| k != "safe" && k != "unsafe");
+                let k = align_kw(&items);
                 set!(k.and_then(|k| align(&k)).map(|a| self.align_items = a))
             }
             "align-self" => {
-                let k = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .rfind(|k| k != "safe" && k != "unsafe");
+                let k = align_kw(&items);
                 set!(k.and_then(|k| align(&k)).map(|a| self.align_self = a))
             }
             "justify-items" => {
-                let k = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .rfind(|k| !matches!(k.as_str(), "safe" | "unsafe" | "legacy"));
-                set!(k.and_then(|k| align(&k)).map(|a| self.justify_items = a))
+                let k = align_kw(&items);
+                set!(k.and_then(|k| align_x(&k)).map(|a| self.justify_items = a))
             }
             "justify-self" => {
                 let last = k0 == Some("last");
-                let k = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .rfind(|k| k != "safe" && k != "unsafe");
-                let a = k.and_then(|k| align(&k));
+                let k = align_kw(&items);
+                let a = k.and_then(|k| align_x(&k));
                 set!(a.map(|a| self.justify_self = if last { Align::LastBaseline } else { a }))
             }
             "place-items" | "place-self" => {
@@ -3351,7 +3384,7 @@ impl ComputedStyle {
                 if ks.is_empty() || ks.len() > 2 || ks.len() != items.len() {
                     return false;
                 }
-                let (Some(a), Some(j)) = (align(&ks[0]), align(ks.last().unwrap())) else {
+                let (Some(a), Some(j)) = (align(&ks[0]), align_x(ks.last().unwrap())) else {
                     return false;
                 };
                 if name == "place-items" {

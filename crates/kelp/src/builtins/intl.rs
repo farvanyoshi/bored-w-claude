@@ -218,9 +218,112 @@ fn keys(s: &[u16], numeric: bool, ignore_punctuation: bool, lang: &str) -> Keys 
     k
 }
 
+#[inline]
+fn ascii_weight(u: u16) -> (u8, u8, bool) {
+    let b = u as u8;
+    if b.is_ascii_alphabetic() {
+        (2, b.to_ascii_lowercase(), b.is_ascii_uppercase())
+    } else if b.is_ascii_digit() {
+        (1, b, false)
+    } else {
+        (0, b, false)
+    }
+}
+
+/// Zero-allocation fast path for ASCII strings (and early exit on an ASCII
+/// primary difference when `lang` has no tailoring). Returns `None` if a
+/// non-ASCII unit appears before the order is determined.
+fn collate_ascii(
+    a: &[u16],
+    b: &[u16],
+    level: u8,
+    ignore_punctuation: bool,
+    upper_first: bool,
+    has_tailoring: bool,
+) -> Option<Ordering> {
+    let (mut ia, mut ib) = (0, 0);
+    let mut case_diff: Option<Ordering> = None;
+    loop {
+        while ia < a.len() && a[ia] < 128 && ignore_punctuation && ascii_weight(a[ia]).0 == 0 {
+            ia += 1;
+        }
+        while ib < b.len() && b[ib] < 128 && ignore_punctuation && ascii_weight(b[ib]).0 == 0 {
+            ib += 1;
+        }
+        match (a.get(ia), b.get(ib)) {
+            (Some(&ua), Some(&ub)) if ua < 128 && ub < 128 => {
+                let (ga, la, up_a) = ascii_weight(ua);
+                let (gb, lb, up_b) = ascii_weight(ub);
+                let p = (ga, la).cmp(&(gb, lb));
+                if p != Ordering::Equal {
+                    if has_tailoring
+                        && !(a[ia + 1..].iter().all(|&u| u < 128)
+                            && b[ib + 1..].iter().all(|&u| u < 128))
+                    {
+                        return None;
+                    }
+                    return Some(p);
+                }
+                if case_diff.is_none() && up_a != up_b {
+                    case_diff = Some(up_a.cmp(&up_b));
+                }
+                ia += 1;
+                ib += 1;
+            }
+            (None, None) => {
+                if level >= 2 {
+                    let c = case_diff.unwrap_or(Ordering::Equal);
+                    return Some(if upper_first { c.reverse() } else { c });
+                }
+                return Some(Ordering::Equal);
+            }
+            (Some(&ua), None) if ua < 128 => {
+                if has_tailoring && !a[ia + 1..].iter().all(|&u| u < 128) {
+                    return None;
+                }
+                return Some(Ordering::Greater);
+            }
+            (None, Some(&ub)) if ub < 128 => {
+                if has_tailoring && !b[ib + 1..].iter().all(|&u| u < 128) {
+                    return None;
+                }
+                return Some(Ordering::Less);
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Approximate collation: root order plus `lang`'s own letters. `level` is
 /// the sensitivity: 0 base, 1 accent, 2 case, 3 variant.
 pub fn collate(
+    a: &[u16],
+    b: &[u16],
+    numeric: bool,
+    level: u8,
+    ignore_punctuation: bool,
+    upper_first: bool,
+    lang: &str,
+) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    if !numeric && lang != "tr" {
+        if let Some(ord) = collate_ascii(
+            a,
+            b,
+            level,
+            ignore_punctuation,
+            upper_first,
+            !tailoring(lang).is_empty(),
+        ) {
+            return ord;
+        }
+    }
+    collate_slow(a, b, numeric, level, ignore_punctuation, upper_first, lang)
+}
+
+fn collate_slow(
     a: &[u16],
     b: &[u16],
     numeric: bool,
@@ -276,4 +379,64 @@ fn data_native(vm: &mut Vm, c: &Call) -> JsResult {
         .lines()
         .find_map(|l| l.strip_prefix(tag.as_str())?.strip_prefix('\t'));
     Ok(line.map_or(Value::Undefined, |l| Value::Str(JsStr::new(l))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_fast_path_matches_slow_path() {
+        let samples = [
+            "",
+            "a",
+            "A",
+            "b",
+            "ab",
+            "aB",
+            "Ab",
+            "0",
+            "9",
+            "10",
+            "2",
+            "a-b",
+            "ab",
+            "a_b",
+            "a b",
+            "!",
+            "~",
+            "Hello, World!",
+            "hello, world!",
+            "a\u{0300}b",
+            "a\u{030a}b",
+            "ab\u{00e9}",
+            "ac\u{00e9}",
+            "caf\u{00e9}",
+            "cafe\u{0301}",
+            "I",
+            "i",
+            "\u{0131}",
+        ];
+        let u16s: Vec<Vec<u16>> = samples.iter().map(|s| s.encode_utf16().collect()).collect();
+        for lang in ["", "en", "sv", "da", "es", "pl", "tr"] {
+            for &ignore_p in &[false, true] {
+                for &upper_f in &[false, true] {
+                    for level in 0..=3 {
+                        for (i, a) in u16s.iter().enumerate() {
+                            for (j, b) in u16s.iter().enumerate() {
+                                let fast = collate(a, b, false, level, ignore_p, upper_f, lang);
+                                let slow =
+                                    collate_slow(a, b, false, level, ignore_p, upper_f, lang);
+                                assert_eq!(
+                                    fast, slow,
+                                    "mismatch for {:?} vs {:?} (lang={lang}, level={level}, ignore_p={ignore_p}, upper_f={upper_f})",
+                                    samples[i], samples[j]
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

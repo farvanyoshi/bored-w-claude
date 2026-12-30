@@ -527,6 +527,11 @@ fn set(vm: &mut Vm, c: &Call) -> JsResult {
                 let bytes = bytes_of(vm, &st, slen);
                 let at = tt.byte_offset + off * tt.kind.size();
                 vm.buf_mut(tt.buffer).data[at..at + bytes.len()].copy_from_slice(&bytes);
+            } else if st.buffer != tt.buffer {
+                for i in 0..slen {
+                    let v = vm.ta_read(*so, i).unwrap_or(Value::Num(0.0));
+                    vm.ta_write(target, off + i, &v);
+                }
             } else {
                 let vals: Vec<Value> = (0..slen)
                     .map(|i| vm.ta_read(*so, i).unwrap_or(Value::Num(0.0)))
@@ -773,7 +778,7 @@ pub fn install(vm: &mut Vm) {
     // toString is Array.prototype.toString
     let ts = vm.names.to_string.clone();
     let ap = vm.realm.array_proto;
-    if let Some(p) = vm.heap.get(ap).props.get(&ts).cloned() {
+    if let Some(p) = vm.heap.get(ap).props.get(&ts).map(|p| p.cloned()) {
         vm.heap.get_mut(tproto).props.insert(ts, p);
     }
 

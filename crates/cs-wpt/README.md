@@ -36,6 +36,18 @@ HTTP/2 or a worker global. Cross-origin tests use `127.0.0.1` and
 `localhost`, so those that need subdomains fail. There is no `testdriver`
 automation, so tests that need it fail.
 
+## Against Chrome, Firefox and Safari
+
+`compare.py` lists the tests that all three browsers pass in full
+([wpt.fyi](https://wpt.fyi)'s latest aligned stable runs) and we don't, the
+groups that most sites use first. The groups and their priority are a
+hand-kept table at the top of the script.
+
+```bash
+cargo run --release -p cs-wpt -- --write-baseline /tmp/passed.tsv --failures /tmp/failures.tsv
+crates/cs-wpt/compare.py /tmp/passed.tsv /tmp/failures.tsv > gaps.md
+```
+
 ## The baseline
 
 `baseline.tsv` has a line per test that passes anything, with the number of
@@ -63,3 +75,4 @@ baseline in the same commit.
 | `src/server.rs` | starting `wpt serve`; the report script it serves |
 | `src/report.rs` | the score table, the baseline and drops below it |
 | `fetch.sh` | the pinned, sparse checkout |
+| `compare.py` | what other browsers pass and we don't |

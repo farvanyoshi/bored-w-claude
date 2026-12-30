@@ -34,6 +34,8 @@ the full software stack. Inspired by
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
+> **AI agents working on this project:** read [`AGENTS.md`](AGENTS.md) first.
+
 > **Continuing development?** [`HANDOFF.md`](HANDOFF.md) has the project's
 > current state, how to set up an identical environment, and a step-by-step
 > plan for everything left to do.
@@ -443,6 +445,7 @@ Unicode placeholders) back into a virtual screen.
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | how the pieces fit together: the pipeline, crates, kelp's module model, JS in the native engine, terminal protocols |
 | [`HANDOFF.md`](HANDOFF.md) | continuing development: current state, rebuilding the environment, the rules, the step-by-step plan |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rules in short |
+| [`AGENTS.md`](AGENTS.md) | instructions for AI agents (`CLAUDE.md` and `GEMINI.md` load it) |
 | [`VERIFICATION.md`](VERIFICATION.md) | what the verification pass checked, what it found and fixed, and what is still open |
 | [`crates/cs-fuzz/README.md`](crates/cs-fuzz/README.md) | the fuzzer: targets, how to run a campaign, how to handle a finding, the regression corpus |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | the benchmarks: deterministic work counters (gated in `cargo test`), wall-time results, how to record and check |

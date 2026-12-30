@@ -224,7 +224,11 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
     if exotic {
         return Ok(vm.define_own(o, key, new));
     }
-    vm.heap.get_mut(o).props.insert(key, new);
+    let obj = vm.heap.get_mut(o);
+    if key.as_index().is_some() {
+        obj.args_dense = 0;
+    }
+    obj.props.insert(key, new);
     Ok(true)
 }
 
@@ -348,33 +352,51 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
             continue;
         }
         let s = vm.to_object(src)?;
-        let cloned = {
+        let fast = {
             let to = vm.heap.get(t);
-            let t_empty_plain = matches!(to.kind, Kind::Ordinary)
+            let t_plain = matches!(to.kind, Kind::Ordinary)
                 && !to.lazy
                 && to.extensible
-                && to.proto == Some(obj_proto)
-                && to.props.is_empty();
-            if t_empty_plain {
+                && to.proto == Some(obj_proto);
+            if t_plain {
                 let op = vm.heap.get(obj_proto);
+                let t_empty = to.props.is_empty();
                 vm.plain_props(s)
                     .filter(|ps| {
                         ps.iter().all(|(k, p)| {
                             p.flags == WEC
                                 && matches!(p.slot, Slot::Data(_))
                                 && !op.props.contains(k)
+                                && (t_empty
+                                    || to.props.get(k).is_none_or(|tp| {
+                                        tp.writable() && matches!(tp.slot, Slot::Data(_))
+                                    }))
                         })
                     })
-                    .cloned()
+                    .map(|ps| (t_empty, ps.clone()))
             } else {
                 None
             }
         };
-        if let Some(ps) = cloned {
+        if let Some((t_empty, ps)) = fast {
             for _ in 0..ps.len() {
                 vm.tick()?;
             }
-            vm.heap.get_mut(t).props = ps;
+            if t == s {
+                continue;
+            }
+            let tp = &mut vm.heap.get_mut(t).props;
+            if t_empty {
+                *tp = ps;
+            } else {
+                for (k, p) in ps.iter() {
+                    if let Some(i) = tp.position(k) {
+                        *tp.at_mut(i) = p.slot.clone();
+                    } else {
+                        tp.insert(k.clone(), p.cloned());
+                    }
+                }
+            }
             continue;
         }
         for k in vm.own_keys(s)? {
@@ -571,12 +593,13 @@ fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
         if is_array && (k.as_index().is_some() || k == vm.names.length) {
             continue;
         }
-        if let Some(p) = vm.heap.get_mut(o).props.get_mut(&k) {
-            p.flags &= !CONFIGURABLE;
-            if frozen && matches!(p.slot, Slot::Data(_)) {
-                p.flags &= !WRITABLE;
+        vm.heap.get_mut(o).props.update_flags(&k, |f, slot| {
+            let mut nf = f & !CONFIGURABLE;
+            if frozen && matches!(slot, Slot::Data(_)) {
+                nf &= !WRITABLE;
             }
-        }
+            nf
+        });
     }
     let ob = vm.heap.get_mut(o);
     ob.extensible = false;

@@ -14,6 +14,10 @@ on:
     branches: [main]
   pull_request:
 
+# the jobs only build and test what is checked out
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

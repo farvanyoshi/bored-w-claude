@@ -272,6 +272,8 @@ pub(crate) struct DocInit {
     pub base: Option<Url>,
     /// Never in quirks mode, whatever the doctype.
     pub standards: bool,
+    /// The document is XHTML, not HTML.
+    pub xhtml: bool,
 }
 
 impl DocInit {
@@ -283,6 +285,7 @@ impl DocInit {
             sandbox: Sandbox::default(),
             base: None,
             standards: url.scheme == "about" && url.path == "srcdoc",
+            xhtml: false,
         }
     }
 }
@@ -668,15 +671,17 @@ impl Page {
         dpr: f32,
         scripting: bool,
     ) -> Page {
-        let (doc, parser) = if scripting {
-            let mut parser = cs_html::Parser::new(html, true);
-            parser.standards = init.standards;
-            (Document::new(), Some(parser))
+        let mut parser = match init.xhtml {
+            true => cs_html::Parser::xhtml(html, scripting),
+            false => cs_html::Parser::new(html, scripting),
+        };
+        parser.standards = init.standards;
+        let mut doc = Document::new();
+        let parser = if scripting {
+            Some(parser)
         } else {
-            let mut doc = cs_html::parse_document(html, false);
-            doc.quirks &= !init.standards;
-            doc.limited_quirks &= !init.standards;
-            (doc, None)
+            while parser.run(&mut doc) != cs_html::Step::Done {}
+            None
         };
         let mut p = Page {
             base: init.base.unwrap_or_else(|| url.clone()),

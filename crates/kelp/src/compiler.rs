@@ -124,6 +124,73 @@ pub struct CompileError {
     pub line: u32,
 }
 
+/// Deferred ordinary `function`, compiled on its first call from `source`.
+#[derive(Debug)]
+pub struct LazyFn {
+    source: Rc<str>,
+    start: usize,
+    end: usize,
+    line: u32,
+    strict: bool,
+    named_expr: bool,
+    name_hint: Option<JsStr>,
+    file: Rc<str>,
+    outer: Rc<Vec<Scope>>,
+    compiled: std::cell::OnceCell<Rc<Code>>,
+}
+
+impl LazyFn {
+    pub fn realize(&self) -> R<Rc<Code>> {
+        if let Some(c) = self.compiled.get() {
+            return Ok(c.clone());
+        }
+        let _entry = crate::stack::Entry::new();
+        let slice = self
+            .source
+            .get(self.start..self.end)
+            .ok_or_else(|| CompileError {
+                msg: "Invalid lazy function source span".into(),
+                line: self.line,
+            })?;
+        let f = crate::parser::parse_lazy_function(slice, self.strict, self.named_expr, self.line)
+            .map_err(|e| CompileError {
+                msg: e.msg,
+                line: e.line,
+            })?;
+        let frozen = self.outer.len();
+        let mut r = Resolver {
+            scopes: (*self.outer).clone(),
+            refs: Vec::new(),
+            param_ctx: Vec::new(),
+            seq: 0,
+            strict_stack: vec![self.strict],
+            too_deep: false,
+            module: None,
+            annexb: crate::fxhash::map(),
+            has_with: false,
+            evals: Vec::new(),
+            frozen,
+            eval_vars: Vec::new(),
+        };
+        r.function(&f, frozen - 1);
+        if r.too_deep {
+            return Err(CompileError {
+                msg: crate::stack::MESSAGE.into(),
+                line: self.line,
+            });
+        }
+        r.finish();
+        let hint = self.name_hint.as_ref().map(|s| s.to_rust());
+        let mut code =
+            compile_function(&r, &f, Rc::from(slice), self.file.clone(), hint.as_deref())?;
+        if let Some(inner) = Rc::get_mut(&mut code) {
+            inner.source = Some((self.source.clone(), self.start, self.end));
+        }
+        let _ = self.compiled.set(code.clone());
+        Ok(code)
+    }
+}
+
 struct Resolver {
     scopes: Vec<Scope>,
     refs: Vec<(usize, Name, u32, Vec<usize>)>,
@@ -842,7 +909,7 @@ impl Resolver {
         for m in &c.members {
             self.function_at(&m.func, cs, Some(after));
         }
-        if let Some(si) = &c.static_init {
+        for si in &c.static_init {
             self.function_at(si, cs, Some(after));
         }
         self.strict_stack.pop();
@@ -933,6 +1000,7 @@ impl Resolver {
                 self.member_prop(prop, s);
             }
             Expr::SuperMember(p) => self.member_prop(p, s),
+            Expr::SuperCallForward(_) => {}
             Expr::SuperCall(args, _) => args.iter().for_each(|a| self.expr(&a.expr, s)),
             Expr::Seq(v) => v.iter().for_each(|x| self.expr(x, s)),
             Expr::Yield { arg, .. } => {
@@ -1047,11 +1115,11 @@ impl Resolver {
                         .get(&name)
                         .is_some_and(|&vi| !param_visible(self.scopes[c].vars[vi].kind));
                 if let Some(&vi) = self.scopes[c].names.get(&name).filter(|_| !hidden) {
-                    if self.scopes[c].func != ref_func {
+                    if c >= self.frozen && self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
                     }
                     let v = &mut self.scopes[c].vars[vi];
-                    if v.tdz_able {
+                    if c >= self.frozen && v.tdz_able {
                         let at = closure.unwrap_or(seq);
                         if !matches!(v.init_seq, Some(i) if i < at) {
                             v.tdz = true;
@@ -1216,6 +1284,12 @@ struct Gen<'a> {
     evals: Vec<Rc<EvalSite>>,
     /// Compiling direct eval code.
     is_eval: bool,
+    /// Cached outer scope snapshots keyed by parent scope index (`None` if ineligible).
+    outer_cache: crate::fxhash::FxHashMap<usize, Option<Rc<Vec<Scope>>>>,
+    /// Cached `self.source.is_ascii()` so `can_defer` is O(1).
+    source_ascii: bool,
+    /// Compile immediately-invoked function expressions eagerly.
+    eager_fn: bool,
 }
 
 type R<T> = Result<T, CompileError>;
@@ -1230,6 +1304,7 @@ impl<'a> Gen<'a> {
         _kind: FnKind,
     ) -> Gen<'a> {
         let nlocals = r.scopes[scope].nlocals;
+        let source_ascii = source.is_ascii();
         Gen {
             r,
             ops: Vec::new(),
@@ -1253,6 +1328,9 @@ impl<'a> Gen<'a> {
             errors: Vec::new(),
             evals: Vec::new(),
             is_eval: false,
+            outer_cache: crate::fxhash::map(),
+            source_ascii,
+            eager_fn: false,
         }
     }
 
@@ -1718,8 +1796,121 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn outer_for(&mut self, parent: usize) -> Option<Rc<Vec<Scope>>> {
+        if let Some(cached) = self.outer_cache.get(&parent) {
+            return cached.clone();
+        }
+        let mut ids = Vec::new();
+        let mut cur = Some(parent);
+        let mut ok = true;
+        while let Some(id) = cur {
+            let sc = &self.r.scopes[id];
+            if sc.dyn_obj.is_some()
+                || sc.eval_sloppy
+                || !sc.param_ctx.is_empty()
+                || sc.vars.iter().any(|v| v.kind == DeclKind::Private)
+            {
+                ok = false;
+                break;
+            }
+            ids.push(id);
+            cur = sc.parent;
+        }
+        if !ok {
+            self.outer_cache.insert(parent, None);
+            return None;
+        }
+        ids.reverse();
+        let mut remap = crate::fxhash::map();
+        for (new_i, &old_i) in ids.iter().enumerate() {
+            remap.insert(old_i, new_i);
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for &old_i in &ids {
+            let mut sc = self.r.scopes[old_i].clone();
+            sc.parent = sc.parent.map(|p| remap[&p]);
+            sc.func = remap.get(&sc.func).copied().unwrap_or(0);
+            for v in &mut sc.vars {
+                v.inited.set(false);
+            }
+            out.push(sc);
+        }
+        let rc = Rc::new(out);
+        self.outer_cache.insert(parent, Some(rc.clone()));
+        Some(rc)
+    }
+
+    fn try_defer(&mut self, f: &Function) -> Option<Rc<Vec<Scope>>> {
+        if self.eager_fn || self.is_eval || self.r.module.is_some() {
+            return None;
+        }
+        if f.kind != FnKind::Normal || f.is_async || f.is_gen {
+            return None;
+        }
+        if f.span.1 <= f.span.0 || f.span.1 - f.span.0 < 40 {
+            return None;
+        }
+        if !self.source_ascii
+            || !self
+                .source
+                .get(f.span.0..f.span.1)
+                .is_some_and(|s| s.starts_with("function"))
+        {
+            return None;
+        }
+        self.outer_for(self.scope)
+    }
+
     fn compile_fn(&mut self, f: &Function, name_hint: Option<&str>) -> R<u32> {
-        let code = compile_function(self.r, f, self.source.clone(), self.file.clone(), name_hint)?;
+        let code = if let Some(outer) = self.try_defer(f) {
+            let name = f
+                .name
+                .as_deref()
+                .filter(|n| !n.is_empty())
+                .or(name_hint)
+                .unwrap_or("");
+            let name = if name == "*default*" { "default" } else { name };
+            let nparams = f.params.len() as u32;
+            let length = f.params.iter().take_while(|p| p.default.is_none()).count() as u32;
+            let lazy = Box::new(LazyFn {
+                source: self.source.clone(),
+                start: f.span.0,
+                end: f.span.1,
+                line: f.line,
+                strict: f.strict,
+                named_expr: f.named_expr,
+                name_hint: name_hint.map(JsStr::new),
+                file: self.file.clone(),
+                outer,
+                compiled: std::cell::OnceCell::new(),
+            });
+            Rc::new(Code {
+                name: JsStr::new(name),
+                ops: Vec::new(),
+                consts: Vec::new(),
+                funcs: Vec::new(),
+                templates: Vec::new(),
+                lines: Vec::new(),
+                nparams,
+                length,
+                nlocals: 0,
+                kind: FnKind::Normal,
+                is_async: false,
+                is_gen: false,
+                strict: f.strict,
+                needs_args: true,
+                is_script: false,
+                source: Some((self.source.clone(), f.span.0, f.span.1)),
+                file: self.file.clone(),
+                caches: std::cell::OnceCell::new(),
+                module: None,
+                evals: Vec::new(),
+                is_eval: false,
+                lazy: Some(lazy),
+            })
+        } else {
+            compile_function(self.r, f, self.source.clone(), self.file.clone(), name_hint)?
+        };
         self.funcs.push(code);
         Ok(self.funcs.len() as u32 - 1)
     }
@@ -2678,6 +2869,16 @@ impl<'a> Gen<'a> {
                         Pattern::Member(e) if !is_call_target(e) => Some((e, self.member_ref(e)?)),
                         _ => None,
                     };
+                    let with_ref = match &pp.target {
+                        Pattern::Ident(n, _) if !init => {
+                            let ws = self.with_scopes(n);
+                            (!ws.is_empty()).then(|| {
+                                let t = self.with_ref_temp(n, &ws);
+                                (n, ws, t)
+                            })
+                        }
+                        _ => None,
+                    };
                     match &pp.key {
                         PropName::Computed(_) => {
                             self.emit(Op::GetElem);
@@ -2695,12 +2896,23 @@ impl<'a> Gen<'a> {
                         }
                         self.patch(j);
                     }
-                    match member {
-                        Some((e, r)) => self.member_put(e, r)?,
-                        None => self.destructure(&pp.target, init)?,
+                    match (member, with_ref) {
+                        (Some((e, r)), _) => self.member_put(e, r)?,
+                        (_, Some((n, ws, t))) => self.with_store(n, &ws, Some(t)),
+                        _ => self.destructure(&pp.target, init)?,
                     }
                 }
                 if let Some(r) = rest {
+                    let with_ref = match &**r {
+                        Pattern::Ident(n, _) if !init => {
+                            let ws = self.with_scopes(n);
+                            (!ws.is_empty()).then(|| {
+                                let t = self.with_ref_temp(n, &ws);
+                                (n, ws, t)
+                            })
+                        }
+                        _ => None,
+                    };
                     let mut n = 0;
                     let mut ti = 0;
                     for pp in props {
@@ -2717,7 +2929,10 @@ impl<'a> Gen<'a> {
                         n += 1;
                     }
                     self.emit(Op::ObjectRest(n));
-                    self.destructure(r, init)?;
+                    match with_ref {
+                        Some((name, ws, t)) => self.with_store(name, &ws, Some(t)),
+                        None => self.destructure(r, init)?,
+                    }
                 } else {
                     self.emit(Op::Pop);
                 }
@@ -2764,6 +2979,16 @@ impl<'a> Gen<'a> {
             Pattern::Member(e) => Some((e, self.member_ref(e)?)),
             _ => None,
         };
+        let with_ref = match target {
+            Pattern::Ident(n, _) if !init => {
+                let ws = self.with_scopes(n);
+                (!ws.is_empty()).then(|| {
+                    let t = self.with_ref_temp(n, &ws);
+                    (n, ws, t)
+                })
+            }
+            _ => None,
+        };
         self.emit(if rest { Op::IterRest } else { Op::IterValue });
         if let Some(d) = default {
             let j = self.emit(Op::JumpIfNotUndefKeep(0));
@@ -2773,9 +2998,13 @@ impl<'a> Gen<'a> {
             }
             self.patch(j);
         }
-        match member {
-            Some((e, r)) => self.member_put(e, r),
-            None => self.destructure(target, init),
+        match (member, with_ref) {
+            (Some((e, r)), _) => self.member_put(e, r),
+            (_, Some((n, ws, t))) => {
+                self.with_store(n, &ws, Some(t));
+                Ok(())
+            }
+            _ => self.destructure(target, init),
         }
     }
 
@@ -2943,6 +3172,17 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         match inner_opt.unwrap_or(callee) {
+            Expr::Function(f) => {
+                let prev = self.eager_fn;
+                self.eager_fn = true;
+                let idx = self.compile_fn(f, None);
+                self.eager_fn = prev;
+                self.emit(Op::Closure(idx?));
+                if optional {
+                    self.opt_jump(0);
+                }
+                self.emit(Op::Undef);
+            }
             Expr::Member {
                 obj,
                 prop,
@@ -3450,6 +3690,10 @@ impl<'a> Gen<'a> {
                 }
             }
             Expr::SuperMember(p) => self.super_get(p)?,
+            Expr::SuperCallForward(line) => {
+                self.mark_line(*line);
+                self.emit(Op::SuperCallForward);
+            }
             Expr::SuperCall(args, line) => {
                 self.mark_line(*line);
                 match self.args(args)? {
@@ -3995,7 +4239,17 @@ impl<'a> Gen<'a> {
     }
 
     fn object(&mut self, props: &'a [ObjProp]) -> R<()> {
-        self.emit(Op::NewObject);
+        let cap = props
+            .iter()
+            .filter(|p| match p.kind {
+                PropKind::Spread => false,
+                PropKind::Init => {
+                    matches!(p.key, PropName::Computed(_)) || static_key(&p.key) != "__proto__"
+                }
+                _ => true,
+            })
+            .count();
+        self.emit(Op::NewObject(cap.min(u32::MAX as usize) as u32));
         for p in props {
             match p.kind {
                 PropKind::Spread => {
@@ -4169,7 +4423,7 @@ impl<'a> Gen<'a> {
             self.emit(Op::Over);
             self.store_var(n, true);
         }
-        if let Some(si) = &c.static_init {
+        for si in &c.static_init {
             let idx = self.class_fn(cs, c, si, Some("<static>"))?;
             self.emit(Op::Closure(idx));
             self.emit(Op::RunStaticInit);
@@ -4201,7 +4455,6 @@ impl<'a> Gen<'a> {
             ),
             None => (FnKind::Normal, false, false, None),
         };
-        let nconsts = self.consts.len();
         let mut lines = self.lines;
         Ok(Rc::new(Code {
             name,
@@ -4221,13 +4474,11 @@ impl<'a> Gen<'a> {
             is_script,
             source,
             file: self.file,
-            gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
-            sites: vec![Default::default(); nconsts],
-            paths: (0..nconsts).map(|_| Default::default()).collect(),
-            steps: (0..nconsts).map(|_| Default::default()).collect(),
+            caches: std::cell::OnceCell::new(),
             module: self.r.module,
             evals: self.evals,
             is_eval: self.is_eval,
+            lazy: None,
         }))
     }
 }
@@ -4287,7 +4538,11 @@ fn compile_function(
     // parameters
     let simple = f.simple_params();
     // The arguments object exists before parameter defaults run.
-    let mut needs_args = f.rest.is_some();
+    let mut needs_args = f.rest.is_some()
+        || matches!(
+            f.body.as_slice(),
+            [Stmt::Expr(Expr::SuperCallForward(_), _)]
+        );
     for key in ["arguments", "%arguments"] {
         if let Some(&vi) = r.scopes[fs].names.get(key) {
             if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {

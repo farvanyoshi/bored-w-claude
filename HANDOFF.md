@@ -170,6 +170,19 @@ What each group is for:
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
+**rust-analyzer** (optional; the pinned toolchain leaves it out). Once per
+machine, inside the repository so that it goes to the pinned toolchain:
+
+```bash
+rustup component add rust-analyzer rust-src
+```
+
+Without it, `rust-analyzer` (and Claude Code's `rust-analyzer-lsp` plugin)
+fails with "Unknown binary". On a 4-core cloud machine it takes about a
+minute to index the workspace and uses about 2 GB of memory. It is worth it
+to find the uses of a common name (`new`, `decompress`); for a unique name
+`grep` finds the same.
+
 ### 1.4 The repository
 
 ```bash
@@ -1335,9 +1348,13 @@ Then update the README kelp table.
 
 An independent audit of the repository recommended four things. Each is
 one pull request. The constraints are the usual ones: no outside crates
-(so the harnesses are ours: no cargo-fuzz, criterion or proptest), and no
+(so the harnesses are ours: no criterion or proptest), and no
 CEF download in CI (so Chromium's results are recorded locally and
-committed as reference files).
+committed as reference files). The one exception, added 2026-12-29 at the
+owner's request, is coverage-guided fuzzing with cargo-fuzz in
+[`fuzz/`](fuzz/README.md): a workspace of its own that runs cs-fuzz's
+targets, is not built by the main workspace or CI, and adds nothing to the
+program or its `Cargo.lock`.
 
 | # | What | Where it lives | Gate |
 |---|---|---|---|

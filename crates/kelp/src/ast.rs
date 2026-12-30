@@ -303,6 +303,8 @@ pub enum Expr {
     OptChain(Box<Expr>),
     SuperMember(MemberProp),
     SuperCall(Vec<ArrElem>, u32),
+    /// Default derived constructor `super(...args)` forwarding raw args without `@@iterator`.
+    SuperCallForward(u32),
     Seq(Vec<Expr>),
     Yield {
         arg: Option<Box<Expr>>,
@@ -389,7 +391,7 @@ pub struct Class {
     pub ctor: Rc<Function>,
     pub members: Vec<ClassMember>,
     /// Static fields and static blocks, in order (runs with this = class).
-    pub static_init: Option<Rc<Function>>,
+    pub static_init: Vec<Rc<Function>>,
     /// Private names declared by the class body.
     pub privates: Vec<Name>,
     /// Computed field keys, evaluated once at class definition time (in
