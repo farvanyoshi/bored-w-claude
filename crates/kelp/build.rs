@@ -132,6 +132,110 @@ fn encode_string_props(body: &str) -> Vec<u8> {
     out
 }
 
+fn encode_triples_u32_u32_u8(body: &str, delta_second: bool) -> Vec<u8> {
+    let mut rows = Vec::new();
+    let mut pos = 0;
+    while let Some(p1) = body[pos..].find('(') {
+        let s = pos + p1 + 1;
+        let c1 = body[s..].find(',').expect("c1") + s;
+        let c2 = body[c1 + 1..].find(',').expect("c2") + c1 + 1;
+        let p2 = body[c2 + 1..].find(')').expect("p2") + c2 + 1;
+        let a = parse_u32(&body[s..c1]);
+        let b = parse_u32(&body[c1 + 1..c2]);
+        let c = parse_u32(&body[c2 + 1..p2]) as u8;
+        rows.push((a, b, c));
+        pos = p2 + 1;
+    }
+    let mut out = Vec::new();
+    put_uleb(&mut out, rows.len() as u64);
+    let (mut pa, mut pb) = (0u32, 0i64);
+    for (a, b, c) in rows {
+        assert!(a >= pa, "unsorted triple");
+        put_uleb(&mut out, (a - pa) as u64);
+        if delta_second {
+            put_zleb(&mut out, b as i64 - pb);
+            pb = b as i64;
+        } else {
+            put_uleb(&mut out, (b - a) as u64);
+        }
+        out.push(c);
+        pa = a;
+    }
+    out
+}
+
+fn encode_u32_slice(body: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let vals: Vec<u32> = body
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_u32)
+        .collect();
+    put_uleb(&mut out, vals.len() as u64);
+    let mut prev = 0i64;
+    for v in vals {
+        put_zleb(&mut out, v as i64 - prev);
+        prev = v as i64;
+    }
+    out
+}
+
+fn encode_compose(body: &str) -> Vec<u8> {
+    let mut rows = Vec::new();
+    let mut pos = 0;
+    while let Some(p1) = body[pos..].find('(') {
+        let s = pos + p1 + 1;
+        let c1 = body[s..].find(',').expect("c1") + s;
+        let c2 = body[c1 + 1..].find(',').expect("c2") + c1 + 1;
+        let p2 = body[c2 + 1..].find(')').expect("p2") + c2 + 1;
+        rows.push((
+            parse_u32(&body[s..c1]),
+            parse_u32(&body[c1 + 1..c2]),
+            parse_u32(&body[c2 + 1..p2]),
+        ));
+        pos = p2 + 1;
+    }
+    let mut out = Vec::new();
+    put_uleb(&mut out, rows.len() as u64);
+    let (mut pa, mut pb, mut pc) = (0u32, 0i64, 0i64);
+    for (a, b, c) in rows {
+        assert!(a >= pa, "unsorted compose");
+        put_uleb(&mut out, (a - pa) as u64);
+        put_zleb(&mut out, b as i64 - pb);
+        put_zleb(&mut out, c as i64 - pc);
+        pa = a;
+        pb = b as i64;
+        pc = c as i64;
+    }
+    out
+}
+
+/// Same stripping as `src/lean.rs`, preserving line numbers.
+fn lean_bytes(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut at = 0;
+    while at < src.len() {
+        let mut from = at;
+        while from < src.len() && (src[from] == b' ' || src[from] == b'\t') {
+            from += 1;
+        }
+        let mut to = from;
+        while to < src.len() && src[to] != b'\n' {
+            to += 1;
+        }
+        let comment = from + 1 < src.len() && src[from] == b'/' && src[from + 1] == b'/';
+        if !comment {
+            out.extend_from_slice(&src[from..to]);
+        }
+        if to < src.len() {
+            out.push(b'\n');
+        }
+        at = to + 1;
+    }
+    out
+}
+
 fn write_z(out_dir: &Path, name: &str, raw: &[u8]) {
     let packed = cs_codec::zlib::compress(raw, 9);
     std::fs::write(out_dir.join(name), packed).expect("write compressed table");
@@ -140,6 +244,9 @@ fn write_z(out_dir: &Path, name: &str, raw: &[u8]) {
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/unicode_data.raw");
+    println!("cargo::rerun-if-changed=src/normalize_data.raw");
+    println!("cargo::rerun-if-changed=src/intl_data.txt");
+    println!("cargo::rerun-if-changed=src/intl.js");
 
     let out_dir_os = std::env::var_os("OUT_DIR").expect("OUT_DIR");
     let out_dir = Path::new(&out_dir_os);
@@ -175,4 +282,25 @@ fn main() {
         "uc_str.z",
         &encode_string_props(section_body(&src, "STRING_PROPERTIES")),
     );
+
+    let norm = std::fs::read_to_string("src/normalize_data.raw").expect("read normalize_data.raw");
+    let mut norm_raw = Vec::new();
+    norm_raw.extend(encode_triples_u32_u32_u8(section_body(&norm, "CCC"), false));
+    norm_raw.extend(encode_triples_u32_u32_u8(
+        section_body(&norm, "CANON"),
+        true,
+    ));
+    norm_raw.extend(encode_triples_u32_u32_u8(
+        section_body(&norm, "COMPAT"),
+        true,
+    ));
+    norm_raw.extend(encode_u32_slice(section_body(&norm, "MAPPINGS")));
+    norm_raw.extend(encode_compose(section_body(&norm, "COMPOSE")));
+    write_z(out_dir, "norm.z", &norm_raw);
+
+    let intl_data = std::fs::read("src/intl_data.txt").expect("read intl_data.txt");
+    write_z(out_dir, "intl_data.z", &intl_data);
+
+    let intl_js = std::fs::read("src/intl.js").expect("read intl.js");
+    write_z(out_dir, "intl_js.z", &lean_bytes(&intl_js));
 }

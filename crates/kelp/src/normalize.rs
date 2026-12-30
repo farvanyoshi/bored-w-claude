@@ -27,7 +27,7 @@ impl Form {
     }
 }
 
-use crate::normalize_data::{CANON, CCC, COMPAT, COMPOSE, MAPPINGS};
+use crate::normalize_data::tables;
 
 // Hangul syllables are composed and decomposed by arithmetic (UAX #15, 3.12).
 const SBASE: u32 = 0xAC00;
@@ -95,18 +95,19 @@ fn encode(cps: &[u32]) -> Vec<u16> {
 
 /// The canonical combining class of `cp` (0 for a starter).
 fn ccc(cp: u32) -> u8 {
-    let i = CCC.partition_point(|&(_, hi, _)| hi < cp);
-    match CCC.get(i) {
+    let t = &tables().ccc;
+    let i = t.partition_point(|&(_, hi, _)| hi < cp);
+    match t.get(i) {
         Some(&(lo, _, class)) if lo <= cp => class,
         _ => 0,
     }
 }
 
 /// The decomposition mapping of `cp` in `table`, if it has one.
-fn mapping(table: &'static [(u32, u32, u8)], cp: u32) -> Option<&'static [u32]> {
+fn mapping(table: &[(u32, u32, u8)], cp: u32) -> Option<&'static [u32]> {
     let i = table.binary_search_by_key(&cp, |&(c, _, _)| c).ok()?;
     let (_, off, len) = table[i];
-    Some(&MAPPINGS[off as usize..off as usize + len as usize])
+    Some(&tables().mappings[off as usize..off as usize + len as usize])
 }
 
 /// Appends the full decomposition of `cp`: canonical only, or canonical
@@ -122,7 +123,8 @@ fn decompose(cp: u32, compat: bool, out: &mut Vec<u32>) {
         }
         return;
     }
-    let seq = mapping(CANON, cp).or_else(|| if compat { mapping(COMPAT, cp) } else { None });
+    let t = tables();
+    let seq = mapping(&t.canon, cp).or_else(|| if compat { mapping(&t.compat, cp) } else { None });
     match seq {
         Some(seq) => {
             for &c in seq {
@@ -161,10 +163,9 @@ fn compose_pair(a: u32, b: u32) -> Option<u32> {
     {
         return Some(a + (b - TBASE));
     }
-    let i = COMPOSE
-        .binary_search_by(|&(x, y, _)| (x, y).cmp(&(a, b)))
-        .ok()?;
-    Some(COMPOSE[i].2)
+    let t = &tables().compose;
+    let i = t.binary_search_by(|&(x, y, _)| (x, y).cmp(&(a, b))).ok()?;
+    Some(t[i].2)
 }
 
 /// Canonical composition of a canonically ordered sequence. A character

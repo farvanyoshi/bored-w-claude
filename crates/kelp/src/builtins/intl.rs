@@ -22,7 +22,13 @@ fn compiled() -> Rc<Code> {
     CODE.with(|c| {
         c.borrow_mut()
             .get_or_insert_with(|| {
-                let prog = crate::parser::parse(crate::lean_js!("../intl.js"))
+                let bytes = cs_codec::zlib::decompress_limit(
+                    include_bytes!(concat!(env!("OUT_DIR"), "/intl_js.z")),
+                    1 << 20,
+                )
+                .expect("intl.js zlib");
+                let text = std::str::from_utf8(&bytes).expect("intl.js utf-8");
+                let prog = crate::parser::parse(text)
                     .unwrap_or_else(|e| panic!("kelp intl: {}:{}: {}", e.line, e.col, e.msg));
                 // The prelude's file name: these print as native code.
                 crate::compiler::compile_program(&prog, crate::prelude::FILE, true)
@@ -373,9 +379,14 @@ fn zone_native(vm: &mut Vm, c: &Call) -> JsResult {
 
 /// A locale's line of `intl_data.txt`: JSON, or undefined.
 fn data_native(vm: &mut Vm, c: &Call) -> JsResult {
-    const DATA: &str = include_str!("../intl_data.txt");
+    let bytes = cs_codec::zlib::decompress_limit(
+        include_bytes!(concat!(env!("OUT_DIR"), "/intl_data.z")),
+        1 << 20,
+    )
+    .expect("intl_data zlib");
+    let data = std::str::from_utf8(&bytes).expect("intl_data utf-8");
     let tag = vm.to_string(&c.arg(0))?.to_rust();
-    let line = DATA
+    let line = data
         .lines()
         .find_map(|l| l.strip_prefix(tag.as_str())?.strip_prefix('\t'));
     Ok(line.map_or(Value::Undefined, |l| Value::Str(JsStr::new(l))))
