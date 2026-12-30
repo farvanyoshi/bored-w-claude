@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::effects::Filter;
+use crate::grid::{Breadth, TrackList, TrackSize};
 use crate::style::{BgSize, BoxShadow, ComputedStyle, LineHeight, SvgPaint, TextShadow};
 use crate::transform::TfOp;
 use crate::values::{CColor, Calc, Color, Lp, LpAuto};
@@ -51,6 +52,9 @@ pub enum Prop {
     FlexGrow,
     FlexShrink,
     FlexBasis,
+    /// `grid-template-columns` and `-rows`.
+    GridColumns,
+    GridRows,
     Order,
     ZIndex,
     BoxShadow,
@@ -120,7 +124,7 @@ impl Prop {
 
     /// Every property, for `transition: all`.
     pub fn all() -> impl Iterator<Item = Prop> {
-        const ONE: [P; 46] = [
+        const ONE: [P; 48] = [
             P::Opacity,
             P::Visibility,
             P::Color,
@@ -153,6 +157,8 @@ impl Prop {
             P::FlexGrow,
             P::FlexShrink,
             P::FlexBasis,
+            P::GridColumns,
+            P::GridRows,
             P::Order,
             P::ZIndex,
             P::BoxShadow,
@@ -269,6 +275,9 @@ pub fn props_of(name: &str) -> &'static [Prop] {
         "flex-shrink" => one!(P::FlexShrink),
         "flex-basis" => one!(P::FlexBasis),
         "flex" => one!(P::FlexGrow, P::FlexShrink, P::FlexBasis),
+        // (`grid-template` also sets the areas, which are discrete)
+        "grid-template-columns" => one!(P::GridColumns),
+        "grid-template-rows" => one!(P::GridRows),
         "order" => one!(P::Order),
         "z-index" => one!(P::ZIndex),
         "box-shadow" => one!(P::BoxShadow),
@@ -340,22 +349,116 @@ fn lp(a: &Lp, b: &Lp, t: f32) -> Lp {
         (Lp::Pct(a), Lp::Pct(b)) => Lp::Pct(mix(*a, *b, t)),
         (Lp::Px(z), Lp::Pct(p)) if *z == 0.0 => Lp::Pct(mix(0.0, *p, t)),
         (Lp::Pct(p), Lp::Px(z)) if *z == 0.0 => Lp::Pct(mix(*p, 0.0, t)),
-        // a mix of lengths and percentages. Ends that are sums already
-        // are not nested any further (a transition restarted over and
-        // over would grow them without end).
         _ => {
-            let calc = |v: &Lp| match v {
-                Lp::Px(v) => Some(Calc::Px(*v)),
-                Lp::Pct(v) => Some(Calc::Pct(*v)),
-                Lp::Calc(_) => None,
-            };
-            let part = |c: Calc, w: f32| Box::new(Calc::Mul(Box::new(c), Box::new(Calc::Num(w))));
-            match (calc(a), calc(b)) {
-                (Some(x), Some(y)) => Lp::Calc(Arc::new(Calc::Add(part(x, 1.0 - t), part(y, t)))),
-                _ => step(a, b, t),
+            if let (Some((ax, ap, low)), Some((bx, bp, low2))) = (linear(a), linear(b)) {
+                let (px, pct) = (mix(ax, bx, t), mix(ap, bp, t));
+                let sum = Calc::Add(Box::new(Calc::Pct(pct)), Box::new(Calc::Px(px)));
+                return Lp::Calc(Arc::new(if low || low2 {
+                    Calc::Max(vec![sum, Calc::Px(0.0)])
+                } else {
+                    sum
+                }));
             }
+            // `min()` and the like stay as they are in a sum. A transition
+            // restarted over and over would let that grow without end.
+            let calc = |v: &Lp| match v {
+                Lp::Px(v) => Calc::Px(*v),
+                Lp::Pct(v) => Calc::Pct(*v),
+                Lp::Calc(c) => (**c).clone(),
+            };
+            let (x, y) = (calc(a), calc(b));
+            if x.size() + y.size() > 64 {
+                return step(a, b, t);
+            }
+            let part = |c: Calc, w: f32| Box::new(Calc::Mul(Box::new(c), Box::new(Calc::Num(w))));
+            Lp::Calc(Arc::new(Calc::Add(part(x, 1.0 - t), part(y, t))))
         }
     }
+}
+
+/// The pixels and percent that `v` is the sum of, if it is one, and whether
+/// it is kept from being negative (as `width: calc()` is).
+fn linear(v: &Lp) -> Option<(f32, f32, bool)> {
+    let (c, low) = match v {
+        Lp::Px(v) => return Some((*v, 0.0, false)),
+        Lp::Pct(v) => return Some((0.0, *v, false)),
+        Lp::Calc(c) => match &**c {
+            Calc::Max(v) => match &v[..] {
+                [c, Calc::Px(0.0)] => (c, true),
+                _ => return None,
+            },
+            c => (c, false),
+        },
+    };
+    c.linear().map(|(px, pct)| (px, pct, low))
+}
+
+/// The same for what can't be negative, which easing that overshoots asks for.
+fn size(a: &Lp, b: &Lp, t: f32) -> Lp {
+    match lp(a, b, t) {
+        Lp::Px(v) => Lp::Px(v.max(0.0)),
+        Lp::Pct(v) => Lp::Pct(v.max(0.0)),
+        v => v,
+    }
+}
+
+fn size_auto(a: &LpAuto, b: &LpAuto, t: f32) -> LpAuto {
+    match (a, b) {
+        (LpAuto::Lp(a), LpAuto::Lp(b)) => LpAuto::Lp(size(a, b, t)),
+        _ => step(a, b, t),
+    }
+}
+
+fn breadth(a: &Breadth, b: &Breadth, t: f32) -> Breadth {
+    match (a, b) {
+        (Breadth::Lp(a), Breadth::Lp(b)) => Breadth::Lp(size(a, b, t)),
+        (Breadth::FitContent(a), Breadth::FitContent(b)) => Breadth::FitContent(size(a, b, t)),
+        (Breadth::Fr(a), Breadth::Fr(b)) => Breadth::Fr(mix(*a, *b, t).max(0.0)),
+        _ => step(a, b, t),
+    }
+}
+
+type Tracks = Option<Arc<TrackList>>;
+
+/// Do the lists have the same number of tracks, whatever the grid's size?
+fn same_tracks(a: &Tracks, b: &Tracks) -> bool {
+    let count = |l: &Tracks| {
+        let l = l.as_ref()?;
+        (l.auto.is_none() && l.subgrid.is_none()).then_some(l.tracks.len())
+    };
+    count(a).is_some() && count(a) == count(b)
+}
+
+/// Track by track, where both lists have the same number of them.
+fn tracks(from: &Tracks, to: &Tracks, t: f32) -> Tracks {
+    let (Some(a), Some(b)) = (from, to) else {
+        return step(from, to, t);
+    };
+    if !same_tracks(from, to) {
+        return step(from, to, t);
+    }
+    // the ends of two `minmax()` mix each on its own; anything else is one
+    // value, with its other end implied
+    let minmax = |t: &TrackSize| {
+        t.min != t.max && !matches!(t.max, Breadth::Fr(_) | Breadth::FitContent(_))
+            || !matches!(t.min, Breadth::Auto)
+                && matches!(t.max, Breadth::Fr(_) | Breadth::FitContent(_))
+    };
+    let kind = std::mem::discriminant::<Breadth>;
+    let mixed = a.tracks.iter().zip(&b.tracks).map(|(a, b)| {
+        let same = kind(&a.min) == kind(&b.min) && kind(&a.max) == kind(&b.max);
+        if !same && !(minmax(a) && minmax(b)) {
+            return step(a, b, t);
+        }
+        TrackSize {
+            min: breadth(&a.min, &b.min, t),
+            max: breadth(&a.max, &b.max, t),
+        }
+    });
+    Some(Arc::new(TrackList {
+        tracks: mixed.collect(),
+        ..TrackList::clone(if t < 0.5 { a } else { b })
+    }))
 }
 
 fn step<T: Clone>(a: &T, b: &T, t: f32) -> T {
@@ -375,7 +478,7 @@ fn lp_auto(a: &LpAuto, b: &LpAuto, t: f32) -> LpAuto {
 
 fn opt_lp(a: &Option<Lp>, b: &Option<Lp>, t: f32) -> Option<Lp> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(lp(a, b, t)),
+        (Some(a), Some(b)) => Some(size(a, b, t)),
         _ => step(a, b, t),
     }
 }
@@ -601,7 +704,7 @@ pub fn interpolate(
         P::BackgroundSize => {
             out.background_size = match (&a.background_size, &b.background_size) {
                 (BgSize::Explicit(w, h), BgSize::Explicit(x, y)) => {
-                    BgSize::Explicit(lp_auto(w, x, t), lp_auto(h, y, t))
+                    BgSize::Explicit(size_auto(w, x, t), size_auto(h, y, t))
                 }
                 (x, y) => step(x, y, t),
             }
@@ -645,14 +748,14 @@ pub fn interpolate(
                 P::Width => set!(width, |x, y| if keywords {
                     step(x, y, t)
                 } else {
-                    lp_auto(x, y, t)
+                    size_auto(x, y, t)
                 }),
-                P::MinWidth => set!(min_width, |x, y| lp_auto(x, y, t)),
+                P::MinWidth => set!(min_width, |x, y| size_auto(x, y, t)),
                 _ => set!(max_width, |x, y| opt_lp(x, y, t)),
             }
         }
-        P::Height => set!(height, |x, y| lp_auto(x, y, t)),
-        P::MinHeight => set!(min_height, |x, y| lp_auto(x, y, t)),
+        P::Height => set!(height, |x, y| size_auto(x, y, t)),
+        P::MinHeight => set!(min_height, |x, y| size_auto(x, y, t)),
         P::MaxHeight => set!(max_height, |x, y| opt_lp(x, y, t)),
         P::Inset(i) => set!(inset, |x: &[LpAuto; 4], y: &[LpAuto; 4]| {
             let mut v = out.inset.clone();
@@ -665,7 +768,7 @@ pub fn interpolate(
         }
         P::Padding(i) => {
             let i = i as usize;
-            out.padding[i] = lp(&a.padding[i], &b.padding[i], t);
+            out.padding[i] = size(&a.padding[i], &b.padding[i], t);
         }
         P::BorderWidth(i) => {
             let i = i as usize;
@@ -677,8 +780,8 @@ pub fn interpolate(
         }
         P::BorderRadius(i) => {
             let i = i as usize;
-            out.border_radius[i] = lp(&a.border_radius[i], &b.border_radius[i], t);
-            out.border_radius_y[i] = lp(&a.border_radius_y[i], &b.border_radius_y[i], t);
+            out.border_radius[i] = size(&a.border_radius[i], &b.border_radius[i], t);
+            out.border_radius_y[i] = size(&a.border_radius_y[i], &b.border_radius_y[i], t);
         }
         P::FontSize => out.font_size = positive(a.font_size, b.font_size),
         P::FontWeight => {
@@ -691,16 +794,29 @@ pub fn interpolate(
         P::WordSpacing => out.word_spacing = num(a.word_spacing, b.word_spacing),
         P::TextIndent => set!(text_indent, |x, y| lp(x, y, t)),
         P::RowGap => {
-            set!(row_gap, |x, y| lp(x, y, t));
+            set!(row_gap, |x, y| size(x, y, t));
             out.row_gap_normal = a.row_gap_normal && b.row_gap_normal;
         }
         P::ColumnGap => {
-            set!(column_gap, |x, y| lp(x, y, t));
+            set!(column_gap, |x, y| size(x, y, t));
             out.column_gap_normal = a.column_gap_normal && b.column_gap_normal;
         }
         P::FlexGrow => out.flex_grow = positive(a.flex_grow, b.flex_grow),
         P::FlexShrink => out.flex_shrink = positive(a.flex_shrink, b.flex_shrink),
-        P::FlexBasis => set!(flex_basis, |x, y| lp_auto(x, y, t)),
+        P::FlexBasis => set!(flex_basis, |x, y| size_auto(x, y, t)),
+        P::GridColumns => {
+            let (x, y) = (a.grid_style(), b.grid_style());
+            if x.template_columns != y.template_columns {
+                out.grid_mut().template_columns =
+                    tracks(&x.template_columns, &y.template_columns, t);
+            }
+        }
+        P::GridRows => {
+            let (x, y) = (a.grid_style(), b.grid_style());
+            if x.template_rows != y.template_rows {
+                out.grid_mut().template_rows = tracks(&x.template_rows, &y.template_rows, t);
+            }
+        }
         P::Order => out.order = int(a.order, b.order),
         P::ZIndex => {
             out.z_index = match (a.z_index, b.z_index) {
@@ -814,6 +930,8 @@ pub fn differs(a: &ComputedStyle, b: &ComputedStyle, prop: Prop) -> bool {
         P::FlexGrow => a.flex_grow != b.flex_grow,
         P::FlexShrink => a.flex_shrink != b.flex_shrink,
         P::FlexBasis => a.flex_basis != b.flex_basis,
+        P::GridColumns => a.grid_style().template_columns != b.grid_style().template_columns,
+        P::GridRows => a.grid_style().template_rows != b.grid_style().template_rows,
         P::Order => a.order != b.order,
         P::ZIndex => a.z_index != b.z_index,
         P::BoxShadow => a.box_shadow != b.box_shadow,
@@ -830,5 +948,111 @@ pub fn differs(a: &ComputedStyle, b: &ComputedStyle, prop: Prop) -> bool {
         P::StrokeDasharray => a.stroke_dasharray != b.stroke_dasharray,
         P::StopColor => a.stop_color != b.stop_color,
         P::StopOpacity => a.stop_opacity != b.stop_opacity,
+    }
+}
+
+/// Is there anything between the values of `prop` in `a` and `b`, which
+/// differ? If not (`auto` and a length, two keywords), a transition of it
+/// does not start.
+pub fn smooth(a: &ComputedStyle, b: &ComputedStyle, prop: Prop) -> bool {
+    // Lists of different functions would mix as matrices, which is not done
+    // here: half way is nearer to that than at once.
+    if matches!(prop, P::Transform | P::Visibility) {
+        return true;
+    }
+    // tracks that don't mix still switch half way, next to those that do
+    let (x, y) = (a.grid_style(), b.grid_style());
+    match prop {
+        P::GridColumns => return same_tracks(&x.template_columns, &y.template_columns),
+        P::GridRows => return same_tracks(&x.template_rows, &y.template_rows),
+        _ => {}
+    }
+    // What only switches half way shows an end everywhere else. The mix of
+    // two numbers that are close is an end after rounding too, but not well
+    // outside of them.
+    let mut v = a.clone();
+    [(-1.0, a), (0.25, a), (2.0, b)]
+        .into_iter()
+        .any(|(t, end)| {
+            interpolate(&mut v, a, b, prop, t);
+            differs(&v, end, prop)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn styles(a: &str, b: &str) -> [ComputedStyle; 2] {
+        let (root, u) = (ComputedStyle::default(), Default::default());
+        [a, b].map(|css| {
+            let mut s = root.clone();
+            for d in crate::parser::parse_inline_style(css) {
+                s.apply(&d.name, &d.value, &root, &u);
+            }
+            s
+        })
+    }
+
+    fn is_smooth(a: &str, b: &str) -> bool {
+        let [a, b] = styles(a, b);
+        let mut all = Prop::all().filter(|&p| differs(&a, &b, p));
+        all.next().is_some_and(|p| smooth(&a, &b, p))
+    }
+
+    #[test]
+    fn values_with_nothing_between_them_are_not_smooth() {
+        for (a, b) in [
+            ("height: 0", "height: auto"),
+            ("max-height: none", "max-height: 10px"),
+            ("z-index: auto", "z-index: 5"),
+            ("line-height: normal", "line-height: 2"),
+            ("grid-template-rows: 0fr", "grid-template-rows: 0fr 1fr"),
+            ("grid-template-rows: 0fr", "grid-template-rows: none"),
+            ("box-shadow: 0 0 1px red", "box-shadow: inset 0 0 1px red"),
+        ] {
+            assert!(!is_smooth(a, b), "{a} {b}");
+            assert!(!is_smooth(b, a), "{b} {a}");
+        }
+        for (a, b) in [
+            ("height: 0", "height: 50%"),
+            ("height: 0", "height: 0.5px"),
+            ("z-index: 0", "z-index: 1"),
+            ("order: 0", "order: 1"),
+            ("color: #000000", "color: #000001"),
+            ("opacity: 0", "opacity: 1"),
+            ("visibility: hidden", "visibility: visible"),
+            ("width: 100%", "width: calc(100% - 20px)"),
+            ("width: 100%", "width: min(50%, 20px)"),
+            ("grid-template-rows: 0fr", "grid-template-rows: 1fr"),
+            ("grid-template-rows: 0fr", "grid-template-rows: auto"),
+        ] {
+            assert!(is_smooth(a, b), "{a} {b}");
+            assert!(is_smooth(b, a), "{b} {a}");
+        }
+    }
+
+    #[test]
+    fn sums_stay_sums() {
+        let [a, b] = styles("width: calc(100% - 20px)", "width: calc((50% + 10px) * 2)");
+        let mut v = a.clone();
+        interpolate(&mut v, &a, &b, P::Width, 0.5);
+        let [want, _] = styles("width: calc(100% + 0px)", "");
+        assert_eq!(v.width, want.width);
+    }
+
+    #[test]
+    fn grid_tracks_mix_one_by_one() {
+        let [a, b] = styles(
+            "grid-template-columns: 10px 0fr minmax(10px, 1fr) auto",
+            "grid-template-columns: 20px 1fr minmax(20px, 3fr) 9px",
+        );
+        let mut v = a.clone();
+        interpolate(&mut v, &a, &b, P::GridColumns, 0.25);
+        let [want, _] = styles(
+            "grid-template-columns: 12.5px 0.25fr minmax(12.5px, 1.5fr) auto",
+            "",
+        );
+        assert_eq!(v.grid_style(), want.grid_style());
     }
 }

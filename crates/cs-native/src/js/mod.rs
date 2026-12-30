@@ -19,6 +19,7 @@
 mod asking;
 pub(crate) mod canvas;
 pub(crate) mod clone;
+mod computed;
 mod custom;
 mod forms;
 mod frames;

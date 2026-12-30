@@ -1116,6 +1116,8 @@ struct Grid<'a> {
     items: Vec<Item<'a>>,
     rows: Vec<Track>,
     cols: Vec<Track>,
+    /// How many rows and columns come before the explicit grid.
+    before: (usize, usize),
     /// Set when this grid is itself a subgrid.
     sub: Sub,
 }
@@ -1276,6 +1278,7 @@ fn build<'a>(ctx: &Ctx, b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a>
         })
         .collect();
     Grid {
+        before: (-r_lo as usize, -c_lo as usize),
         items,
         rows,
         cols,
@@ -1788,6 +1791,11 @@ fn place_down<'a>(
         Some(_) => block::height_for(&b.style, ch, rows_total),
         None => rows_total.min(limits.1).max(limits.0),
     };
+    let used = |tracks: &[Track], before| (tracks.iter().map(|t| t.base).collect(), before);
+    out.grid = Some(Box::new([
+        used(&g.cols, g.before.1),
+        used(&g.rows, g.before.0),
+    ]));
     abs.merge_into(&mut out.children, (cw, h));
     out.height = rows_total;
     out.first_baseline = first_baseline.map(|v| v.2);

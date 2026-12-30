@@ -418,3 +418,47 @@ fn keyframes_that_come_later_start_and_go() {
     m.at(100);
     assert_eq!(m.style("a", "opacity"), "1");
 }
+
+#[test]
+fn a_panel_slides_open_with_grid_rows() {
+    let mut m = M::open(
+        "<style>#a { display: grid; grid-template-rows: 0fr; height: auto;
+                     transition: grid-template-rows 1s linear }
+         #a > div { height: auto; overflow: hidden } #a.open { grid-template-rows: 1fr }
+         p { margin: 0; height: 80px }</style>
+         <div id=a><div id=in><p></p></div></div>",
+    );
+    let height = "in.offsetHeight";
+    let height = height.replace("in.", "document.getElementById('in').");
+    assert_eq!(m.js(&height), "0");
+    m.js("a.className = 'open'; a.offsetHeight");
+    m.at(500);
+    assert_eq!(m.js(&height), "40");
+    m.at(600);
+    assert_eq!(m.js(&height), "80");
+    assert!(m.sleeping());
+}
+
+#[test]
+fn what_has_nothing_between_changes_at_once() {
+    let mut m = M::open(
+        "<style>div { transition: all 1s linear } #a, #b { height: 10px }
+         .on { height: auto !important; opacity: 0 }
+         #b { transition-behavior: allow-discrete }
+         #c { width: 100% } .side { width: calc(100% - 200px) !important }</style>
+         <div id=a></div><div id=b></div><div id=c></div>",
+    );
+    m.js("window.log = []; document.addEventListener('transitionrun', e => log.push(e.target.id + ' ' + e.propertyName));
+          a.className = b.className = 'on'; c.className = 'side'; a.offsetHeight");
+    m.at(250);
+    assert_eq!(m.style("a", "height"), "0px");
+    assert_eq!(m.style("b", "height"), "10px");
+    assert_eq!(m.style("a", "opacity"), "0.75");
+    assert_eq!(m.style("c", "width"), "750px");
+    m.at(500);
+    assert_eq!(m.style("b", "height"), "0px");
+    assert_eq!(
+        m.js("log.sort().join()"),
+        "a opacity,b height,b opacity,c width"
+    );
+}

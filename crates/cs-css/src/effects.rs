@@ -344,19 +344,19 @@ impl Default for Transition {
 /// values. One shared record (`ComputedStyle::motion`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Motion {
-    names: Vec<Option<Arc<str>>>,
-    durations: Vec<f32>,
-    delays: Vec<f32>,
-    easings: Vec<Easing>,
-    iterations: Vec<f32>,
-    directions: Vec<Direction>,
-    fills: Vec<FillMode>,
-    paused: Vec<bool>,
-    t_properties: Vec<TransitionProperty>,
-    t_durations: Vec<f32>,
-    t_delays: Vec<f32>,
-    t_easings: Vec<Easing>,
-    t_discrete: Vec<bool>,
+    pub names: Vec<Option<Arc<str>>>,
+    pub durations: Vec<f32>,
+    pub delays: Vec<f32>,
+    pub easings: Vec<Easing>,
+    pub iterations: Vec<f32>,
+    pub directions: Vec<Direction>,
+    pub fills: Vec<FillMode>,
+    pub paused: Vec<bool>,
+    pub t_properties: Vec<TransitionProperty>,
+    pub t_durations: Vec<f32>,
+    pub t_delays: Vec<f32>,
+    pub t_easings: Vec<Easing>,
+    pub t_discrete: Vec<bool>,
 }
 
 fn cycle<T: Clone>(v: &[T], i: usize, initial: T) -> T {

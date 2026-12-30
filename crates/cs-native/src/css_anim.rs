@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use cs_css::cascade::{Cascade, Effects, Frames, Sample, StyleMap, Target, Transit};
 use cs_css::effects::{Animation as CssAnimation, Direction, Easing, FillMode, TransitionProperty};
-use cs_css::interpolate::{differs, props_of, Prop};
+use cs_css::interpolate::{differs, props_of, smooth, Prop};
 use cs_css::selector::PseudoElement;
 use cs_css::style::ComputedStyle;
 use cs_dom::{Document, NodeId};
@@ -411,6 +411,8 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::FlexGrow => "flex-grow",
         Prop::FlexShrink => "flex-shrink",
         Prop::FlexBasis => "flex-basis",
+        Prop::GridColumns => "grid-template-columns",
+        Prop::GridRows => "grid-template-rows",
         Prop::Order => "order",
         Prop::ZIndex => "z-index",
         Prop::BoxShadow => "box-shadow",
@@ -692,6 +694,7 @@ impl Motion {
             let (duration, delay) = (x.duration as f64 * 1000.0, x.delay as f64 * 1000.0);
             if duration + delay <= 0.0
                 || !differs(current, target, p)
+                || !(x.allow_discrete || smooth(current, target, p))
                 || self.moved_above(doc, t, p)
             {
                 continue;

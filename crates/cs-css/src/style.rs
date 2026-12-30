@@ -1939,7 +1939,7 @@ impl ComputedStyle {
         )
     }
 
-    fn grid_mut(&mut self) -> &mut GridStyle {
+    pub(crate) fn grid_mut(&mut self) -> &mut GridStyle {
         Arc::make_mut(
             self.grid
                 .get_or_insert_with(|| Arc::new(GRID_INITIAL.clone())),
