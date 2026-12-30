@@ -43,6 +43,9 @@ pub struct Args {
     #[cfg(feature = "cef")]
     pub install_chromium: bool,
     pub no_sandbox: bool,
+    /// `--webgl`: WebGL in the Chromium engine.
+    #[cfg(feature = "cef")]
+    pub webgl: bool,
     /// From the config file.
     pub location: Option<(f64, f64)>,
     pub file_access: bool,
@@ -81,6 +84,9 @@ usage: cellsurf [OPTIONS] [URL]
   --install-chromium         download the Chromium engine and exit (nothing else
                              downloads it)
   --no-sandbox               run unconfined (only for pages you trust)
+  --webgl                    WebGL in the Chromium engine (Linux; its drawing
+                             process is then held less tightly; the native
+                             engine always has WebGL)
   --file-access              let pages opened from disk read the files next to them
                              (native engine; for developing one)
   --print text|md|json       write the page to stdout and exit, for scripts
@@ -141,6 +147,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         #[cfg(feature = "cef")]
         install_chromium: false,
         no_sandbox: false,
+        #[cfg(feature = "cef")]
+        webgl: false,
         location: None,
         file_access: false,
     };
@@ -219,6 +227,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--install-chromium" => a.install_chromium = true,
             "--no-js" => a.no_js = true,
             "--no-sandbox" => a.no_sandbox = true,
+            #[cfg(feature = "cef")]
+            "--webgl" => a.webgl = true,
             "--file-access" => a.file_access = true,
             "--profile" => a.profile = Some(val("--profile")?),
             "--headless" => a.headless = Some(true),

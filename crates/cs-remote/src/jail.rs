@@ -7,6 +7,8 @@
 //!   the user's other programs run at their next start (`~/.bashrc`).
 //! * [`lock_up`]: the page process opens nothing but a few directories, and
 //!   may make only the system calls it needs.
+//! * [`lock_up_drawing`]: the same for the Chromium process that draws WebGL,
+//!   which Chromium's sandbox can't hold.
 //!
 //! Files are Landlock's part (Linux 5.13 and later), system calls seccomp's.
 //! Both hold for the thread that asks and all it starts from then on, and
@@ -15,7 +17,7 @@
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const EXECUTE: u64 = 1;
 const WRITE_FILE: u64 = 1 << 1;
@@ -60,12 +62,17 @@ fn landlock(call: libc::c_long, args: [usize; 4]) -> i32 {
     unsafe { libc::syscall(call, args[0], args[1], args[2], args[3]) as i32 }
 }
 
+/// The version of Landlock that the kernel has, below 1 if none.
+fn landlock_version() -> i32 {
+    const VERSION: usize = 1;
+    landlock(libc::SYS_landlock_create_ruleset, [0, 0, VERSION, 0])
+}
+
 /// Refuse `rights` to files, except for those given for each path and what
 /// is below it; with `alone`, connections and signals too. Returns whether
 /// the kernel can do that; where it can't, nothing changes.
 fn restrict(rights: u64, allowed: &[(PathBuf, u64)], alone: bool) -> bool {
-    const VERSION: usize = 1;
-    let version = landlock(libc::SYS_landlock_create_ruleset, [0, 0, VERSION, 0]);
+    let version = landlock_version();
     if version < 1 {
         return false;
     }
@@ -152,6 +159,48 @@ pub(crate) fn lock_up(files: &[(PathBuf, u64)]) -> (bool, bool) {
     (files, calls)
 }
 
+/// Make this the process that draws WebGL for the Chromium engine, or the one
+/// it is forked from: from now on it reads Chromium in `chromium`, this
+/// program, the system's libraries and `/proc`, writes no file, and makes only
+/// the system calls that drawing takes. Returns whether all of it holds;
+/// if not, the process must not go on. To be called before there are other
+/// threads.
+///
+/// Chromium draws WebGL in software with SwiftShader, which turns pages'
+/// shaders into machine code and starts threads before Chromium's own sandbox
+/// is set up, so that Chromium leaves it out.
+pub fn lock_up_drawing(chromium: &Path) -> bool {
+    // a display is out of reach from here, and with these set SwiftShader's
+    // host library (ANGLE) tries to reach one
+    std::env::remove_var("DISPLAY");
+    std::env::remove_var("WAYLAND_DISPLAY");
+    let every = IOCTL_DEVICE | (IOCTL_DEVICE - 1);
+    let mut files: Vec<(PathBuf, u64)> = [
+        "/usr/lib",
+        "/usr/lib64",
+        "/usr/local/lib",
+        "/lib",
+        "/lib64",
+        "/etc/ld.so.cache",
+        "/proc",
+        "/sys/devices/system/cpu",
+        "/dev/urandom",
+    ]
+    .map(|p| (p.into(), READ))
+    .into();
+    files.push((chromium.into(), READ));
+    files.extend(std::env::current_exe().map(|exe| (exe, READ)));
+    can_lock_up_drawing()
+        && restrict(every, &files, true)
+        && no_new_rights()
+        && install(&drawing_program())
+}
+
+/// Does this kernel have what [`lock_up_drawing`] needs?
+pub fn can_lock_up_drawing() -> bool {
+    ARCH.is_some() && landlock_version() >= 1
+}
+
 // ------------------------------------------------------------- seccomp
 
 #[cfg(target_arch = "x86_64")]
@@ -177,6 +226,8 @@ enum Test {
     OneOf(&'static [u32]),
     /// No pointer: all 64 bits are zero.
     Null,
+    /// Not all of these bits at once.
+    NotAll(u32),
 }
 
 /// Calls that are allowed whatever their arguments: memory, threads, time,
@@ -310,8 +361,123 @@ fn judged() -> Vec<(libc::c_long, u32, Test)> {
     ]
 }
 
-/// The filter, as a program for the kernel (`struct sock_filter`).
+/// What drawing with Chromium takes on top of [`CALLS`], whatever the
+/// arguments: found by tracing it on real 3D sites.
+const DRAWING_CALLS: &[libc::c_long] = &[
+    libc::SYS_capset,
+    libc::SYS_chdir,
+    libc::SYS_dup,
+    libc::SYS_epoll_create1,
+    libc::SYS_epoll_ctl,
+    libc::SYS_epoll_pwait,
+    libc::SYS_eventfd2,
+    libc::SYS_faccessat,
+    libc::SYS_getcwd,
+    libc::SYS_geteuid,
+    libc::SYS_memfd_create,
+    libc::SYS_pipe2,
+    libc::SYS_pkey_alloc,
+    libc::SYS_readlinkat,
+    libc::SYS_statfs,
+    libc::SYS_sysinfo,
+    libc::SYS_uname,
+    // the zygote waits for the processes it forked
+    libc::SYS_wait4,
+    libc::SYS_waitid,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_access,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_epoll_wait,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_readlink,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_stat,
+];
+
+/// The calls of the drawing process that depend on their arguments.
+fn drawing_judged() -> Vec<(libc::c_long, u32, Test)> {
+    // SwiftShader writes code and then runs it, never both at once
+    let changeable = || Test::NotAll((libc::PROT_WRITE | libc::PROT_EXEC) as u32);
+    const NAMESPACES: i32 = libc::CLONE_NEWNS
+        | libc::CLONE_NEWCGROUP
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUSER
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET
+        | 0x80; // CLONE_NEWTIME
+    vec![
+        (libc::SYS_mmap, 2, changeable()),
+        (libc::SYS_mprotect, 2, changeable()),
+        (libc::SYS_pkey_mprotect, 2, changeable()),
+        // threads, and the zygote's children
+        (libc::SYS_clone, 0, Test::Only(!NAMESPACES as u32)),
+        (libc::SYS_ioctl, 1, Test::OneOf(&[libc::FIONBIO as u32])),
+        // not who is to get signals about a file
+        (
+            libc::SYS_fcntl,
+            1,
+            Test::OneOf(&[
+                libc::F_GETFD as u32,
+                libc::F_SETFD as u32,
+                libc::F_GETFL as u32,
+                libc::F_SETFL as u32,
+                libc::F_DUPFD as u32,
+                libc::F_DUPFD_CLOEXEC as u32,
+                libc::F_ADD_SEALS as u32,
+                libc::F_GET_SEALS as u32,
+            ]),
+        ),
+        // connected pairs only, as in `judged`
+        (
+            libc::SYS_socketpair,
+            0,
+            Test::OneOf(&[libc::AF_UNIX as u32]),
+        ),
+        (
+            libc::SYS_socketpair,
+            1,
+            Test::OneOf(&[
+                libc::SOCK_STREAM as u32,
+                (libc::SOCK_STREAM | libc::SOCK_CLOEXEC) as u32,
+                libc::SOCK_SEQPACKET as u32,
+                (libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC) as u32,
+            ]),
+        ),
+        (
+            libc::SYS_setsockopt,
+            2,
+            Test::OneOf(&[libc::SO_PASSCRED as u32]),
+        ),
+        (
+            libc::SYS_prctl,
+            0,
+            Test::OneOf(&[
+                libc::PR_SET_NAME as u32,
+                libc::PR_GET_NAME as u32,
+                libc::PR_SET_VMA as u32,
+            ]),
+        ),
+        // its own limits
+        (libc::SYS_prlimit64, 0, Test::OneOf(&[0])),
+    ]
+}
+
 fn program() -> Vec<libc::sock_filter> {
+    filter(&[CALLS], &judged())
+}
+
+fn drawing_program() -> Vec<libc::sock_filter> {
+    filter(&[CALLS, DRAWING_CALLS], &drawing_judged())
+}
+
+/// The filter, as a program for the kernel (`struct sock_filter`): the calls
+/// in `calls` and those of `judged` that pass their tests are made, any other
+/// is refused.
+fn filter(
+    calls: &[&[libc::c_long]],
+    judged: &[(libc::c_long, u32, Test)],
+) -> Vec<libc::sock_filter> {
     let Some(arch) = ARCH else { return Vec::new() };
     let op = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: code as u16,
@@ -327,10 +493,9 @@ fn program() -> Vec<libc::sock_filter> {
         |test: u32, k: u32, jt: u8, jf: u8| op(libc::BPF_JMP | test | libc::BPF_K, jt, jf, k);
     const EQ: u32 = libc::BPF_JEQ;
     let mut p = vec![load(4), jump(EQ, arch, 1, 0), answer(KILL), load(0)];
-    for &call in CALLS {
+    for &call in calls.iter().copied().flatten() {
         p.extend([jump(EQ, call as u32, 0, 1), answer(ALLOW)]);
     }
-    let judged = judged();
     for (i, (call, ..)) in judged.iter().enumerate() {
         if i > 0 && judged[i - 1].0 == *call {
             continue; // (part of the one before)
@@ -342,6 +507,10 @@ fn program() -> Vec<libc::sock_filter> {
             match test {
                 Test::Only(bits) => body.push(jump(libc::BPF_JSET, !bits, 0, 1)),
                 Test::Has(bits) => body.push(jump(libc::BPF_JSET, *bits, 1, 0)),
+                Test::NotAll(bits) => body.extend([
+                    op(libc::BPF_ALU | libc::BPF_AND | libc::BPF_K, 0, 0, *bits),
+                    jump(EQ, *bits, 0, 1),
+                ]),
                 Test::Null => {
                     body.extend([jump(EQ, 0, 0, 2), load(16 + 8 * arg + 4), jump(EQ, 0, 1, 0)])
                 }
@@ -513,6 +682,73 @@ mod tests {
         }
         drop(named);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The process that draws WebGL starts threads and forks, but reaches
+    /// no further than the one that runs pages.
+    #[test]
+    fn what_draws_webgl_can_do_little() {
+        let home = std::env::temp_dir().join(format!("cs-remote-draws-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("x"), "mine").unwrap();
+        let chromium = home.join("chromium");
+        fs::create_dir_all(&chromium).unwrap();
+        fs::write(chromium.join("x"), "theirs").unwrap();
+        let (h, c) = (home.clone(), chromium.clone());
+        let locked = std::thread::spawn(move || {
+            assert!(can_lock_up_drawing(), "this kernel has Landlock");
+            assert!(lock_up_drawing(&c));
+            // what it needs
+            assert_eq!(fs::read(c.join("x")).unwrap(), b"theirs");
+            assert!(fs::read("/proc/self/status").is_ok());
+            assert_eq!(std::thread::spawn(|| 5).join().unwrap(), 5);
+            // files
+            for f in [h.join("x"), "/etc/passwd".into()] {
+                let e = File::open(&f).unwrap_err();
+                assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{f:?}");
+            }
+            assert!(fs::write(h.join("y"), "").is_err());
+            assert!(fs::write(c.join("x"), "").is_err());
+            assert!(fs::write("/dev/shm/cs-remote-draws", "").is_err());
+            // connections, programs, other processes, namespaces
+            assert!(std::net::TcpListener::bind("127.0.0.1:0").is_err());
+            assert!(std::os::unix::net::UnixDatagram::pair().is_err());
+            assert!(std::process::Command::new("/bin/true").status().is_err());
+            // SAFETY: calls that are refused, but for `fork`, whose child
+            // only exits.
+            unsafe {
+                let null = std::ptr::null_mut::<libc::c_void>();
+                assert_eq!(libc::syscall(libc::SYS_socket, 1, 1, 0), -1);
+                assert_eq!(libc::syscall(libc::SYS_execve, 0, 0, 0), -1);
+                assert_eq!(libc::kill(libc::getpid(), 0), -1);
+                assert_eq!(libc::syscall(libc::SYS_tgkill, 1, 1, 0), -1);
+                assert_eq!(libc::ptrace(libc::PTRACE_ATTACH, 1, null, null), -1);
+                assert_eq!(libc::unshare(libc::CLONE_NEWUSER), -1);
+                let flags = libc::CLONE_NEWUSER | libc::SIGCHLD;
+                assert_eq!(libc::syscall(libc::SYS_clone, flags, 0, 0, 0, 0), -1);
+                // code that can be changed
+                let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+                let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+                assert_eq!(libc::mmap(null, 4096, all, flags, -1, 0), libc::MAP_FAILED);
+                // SwiftShader writes code, then runs it
+                let page = libc::mmap(null, 4096, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0);
+                assert_ne!(page, libc::MAP_FAILED);
+                let run = libc::PROT_READ | libc::PROT_EXEC;
+                assert_eq!(libc::mprotect(page, 4096, run), 0);
+                assert_eq!(libc::mprotect(page, 4096, all), -1);
+                // the zygote forks it
+                let child = libc::fork();
+                if child == 0 {
+                    libc::_exit(0);
+                }
+                let mut status = 1;
+                assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                assert_eq!(status, 0);
+            }
+        });
+        let done = locked.join();
+        fs::remove_dir_all(&home).unwrap();
+        done.unwrap();
     }
 
     /// Nor does it reach the limits of the user's other programs, which could

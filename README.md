@@ -183,7 +183,11 @@ need these work in the Chromium engine — press `E` to compare.
 
 **WebGL** 1 and 2 work in the native engine, drawn in software
 ([`cs-gl`](crates/cs-gl/README.md)), without antialiasing or compressed
-textures. They are off in the Chromium engine, to keep its sandbox whole.
+textures. In the Chromium engine they are off unless you start cellsurf with
+`--webgl` (Linux only for now; Chromium then runs without a display, as it
+does over SSH). Chromium's own sandbox can't hold the process
+that then draws, so cellsurf confines it itself; what that does and doesn't
+stop is in [docs/SECURITY.md](docs/SECURITY.md).
 
 ### JavaScript in the native engine
 
@@ -426,7 +430,7 @@ key gn = next-tab     # a key of your own (:keys lists them)
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
          [--fps N] [--zoom F] [--low-data | --no-low-data] [--profile DIR | --temp-profile]
-         [--no-js] [--no-sandbox] [--file-access] [URL]
+         [--no-js] [--no-sandbox] [--webgl] [--file-access] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree

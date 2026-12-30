@@ -55,8 +55,20 @@ terminal emulator, and a hostile certificate authority.
 - **Chromium's processes are confined** by its own sandbox, or it doesn't
   start (`cs-cef/src/sandbox.rs`, on macOS `macos.rs`). On Linux the process
   that draws stops if its own sandbox can't be set up. `--no-sandbox` is the
-  user's call. WebGL is off in this engine: the setting for it stays off to
-  preserve the sandbox. The native engine draws WebGL itself.
+  user's call.
+- **WebGL in the Chromium engine is off** unless the user starts cellsurf with
+  `--webgl`, on Linux. Chromium then draws it with SwiftShader, which turns a
+  page's shaders into machine code in the process that draws, and Chromium's
+  own sandbox can't hold that process. cellsurf confines it instead
+  (`lock_up_drawing` in `cs-remote/src/jail.rs`), or it doesn't run: it reads
+  Chromium, the system's libraries and `/proc`, writes no file, and can't
+  connect (not to an X or Wayland display either), start programs, signal or
+  trace others. This is weaker than leaving
+  WebGL off. A page that took that process over would still be in the process
+  that puts every tab's picture together, so it could likely see what other
+  tabs show; it could read other programs' command lines in `/proc`; and it
+  still talks to Chromium's main process, which is not confined. The native
+  engine draws WebGL itself, in its page process.
 - **The native engine runs in a page process that may do next to nothing**
   (`cs-remote`): it can open the fonts, the certificates and its own cookies
   and storage, but not connect, start programs or signal others. On Linux

@@ -29,6 +29,8 @@ impl PumpState {
 pub struct AppConfig {
     /// Use Chromium's headless Ozone platform (no X11/Wayland needed).
     pub headless: bool,
+    /// Draw WebGL with SwiftShader.
+    pub webgl: bool,
     /// Extra `--switch[=value]` arguments for Chromium.
     pub extra_switches: Vec<(String, Option<String>)>,
 }
@@ -54,14 +56,20 @@ wrap_app! {
                 Some(v) => cl.append_switch_with_value(Some(&CefString::from(k)), Some(&CefString::from(v))),
                 None => cl.append_switch(Some(&CefString::from(k))),
             };
-            // Software output: every frame arrives through OnPaint. WebGL
-            // stays off with it: we keep `enable-unsafe-swiftshader` off to
-            // preserve the sandbox (`chromium_pages_run_in_a_sandbox`).
+            // Software output: every frame arrives through OnPaint.
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
-            // The process that draws stops if its sandbox can't be set up,
-            // instead of going on without one.
-            add("gpu-sandbox-failures-fatal", Some("yes"));
+            if self.config.webgl {
+                // SwiftShader draws WebGL. It starts threads before Chromium
+                // can confine the process, so cellsurf does that
+                // (`draws_webgl`).
+                add("use-angle", Some("swiftshader"));
+                add("enable-unsafe-swiftshader", None);
+            } else {
+                // The process that draws stops if its sandbox can't be set
+                // up, instead of going on without one.
+                add("gpu-sandbox-failures-fatal", Some("yes"));
+            }
             // The terminal can move what it shows by whole rows only.
             add("disable-smooth-scrolling", None);
             // No keyring prompts, and as little traffic the user did not ask

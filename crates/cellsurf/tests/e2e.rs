@@ -621,6 +621,99 @@ fn chromium_pages_run_in_a_sandbox() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// WebGL in the Chromium engine is off unless `--webgl` asks for it, and
+/// then what draws it is in the sandbox that cellsurf makes for it (needs CEF,
+/// like the test above).
+#[test]
+#[cfg(target_os = "linux")]
+fn chromium_draws_webgl_only_when_asked_and_confined() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") || is_root() {
+        eprintln!("skipped: needs CELLSURF_E2E_CEF=1 and a user other than root");
+        return;
+    }
+    // the title says what a green triangle reads back as
+    let page = "<!doctype html><title>wait</title><canvas></canvas><script>
+        const g = document.querySelector('canvas').getContext('webgl2');
+        if (!g) document.title = 'gl none';
+        else {
+            const program = g.createProgram();
+            for (const [kind, source] of [
+                [g.VERTEX_SHADER, 'attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }'],
+                [g.FRAGMENT_SHADER, 'void main() { gl_FragColor = vec4(0., 1., 0., 1.); }'],
+            ]) {
+                const shader = g.createShader(kind);
+                g.shaderSource(shader, source);
+                g.compileShader(shader);
+                g.attachShader(program, shader);
+            }
+            g.linkProgram(program);
+            g.useProgram(program);
+            g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer());
+            g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
+            g.enableVertexAttribArray(0);
+            g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+            g.drawArrays(g.TRIANGLES, 0, 3);
+            const pixel = new Uint8Array(4);
+            g.readPixels(1, 1, 1, 1, g.RGBA, g.UNSIGNED_BYTE, pixel);
+            document.title = 'gl ' + pixel.join(',');
+        }
+        </script>";
+    let port = serve(vec![("/", page.into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let shows = |flags: &[&str], env: &[(&str, &str)], title: &str| {
+        let home = temp_home("cef-webgl");
+        let mut args = vec!["--engine", "cef", "--temp-profile"];
+        args.extend(flags);
+        args.push(&url);
+        let mut t = Term::spawn_as(Profile::Xterm, &args, &home, env);
+        t.wait_for(title, Duration::from_secs(30), |s| {
+            s.row_text(0).contains(title)
+        });
+        (t, home)
+    };
+    let (t, home) = shows(&["--headless"], &[], "gl none");
+    drop(t);
+    let _ = std::fs::remove_dir_all(&home);
+    // (also for a user with a display, which the confined process can't reach:
+    // no X server listens at this one)
+    let (t, home) = shows(&["--webgl"], &[("DISPLAY", ":1987")], "gl 0,255,0,255");
+
+    // What draws is forked from the zygote that Chromium doesn't confine, and
+    // keeps its command line. Each of the two has to have a filter.
+    let us = t.child.id().to_string();
+    let parent = |pid: &str| -> String {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let line = status.lines().find_map(|l| l.strip_prefix("PPid:"));
+        line.unwrap_or("0").trim().to_string()
+    };
+    let is_ours = |mut pid: String| {
+        while pid != us && pid != "0" {
+            pid = parent(&pid);
+        }
+        pid == us
+    };
+    let unsandboxed = |pid: &str| {
+        let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        cmdline.contains("--no-zygote-sandbox")
+    };
+    let mut draws = 0;
+    for p in std::fs::read_dir("/proc").unwrap().flatten() {
+        let pid = p.file_name().into_string().unwrap();
+        if !unsandboxed(&pid) || !is_ours(pid.clone()) {
+            continue;
+        }
+        let status = std::fs::read_to_string(p.path().join("status")).unwrap_or_default();
+        let filtered = status
+            .lines()
+            .any(|l| l.split_whitespace().eq(["Seccomp:", "2"]));
+        assert!(filtered, "a filter: {status}");
+        draws += usize::from(unsandboxed(&parent(&pid)));
+    }
+    assert!(draws > 0, "no process that draws found");
+    drop(t);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[cfg(target_os = "macos")]
 extern "C" {
     // (of libSystem, and what Chromium itself asks)
