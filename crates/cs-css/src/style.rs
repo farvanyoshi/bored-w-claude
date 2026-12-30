@@ -607,12 +607,16 @@ pub struct WidthKw {
     pub max: Option<SizeKw>,
 }
 
+/// Custom properties by name. Names and values are shared between maps, so
+/// that an element that sets one of its own doesn't copy all the others.
+pub type CustomMap = HashMap<Arc<str>, Arc<[Cv]>>;
+
 /// The custom properties of an element, most often shared with its parent.
 #[derive(Clone, Debug, Default)]
-pub struct Customs(pub Arc<HashMap<String, Vec<Cv>>>);
+pub struct Customs(pub Arc<CustomMap>);
 
 impl std::ops::Deref for Customs {
-    type Target = HashMap<String, Vec<Cv>>;
+    type Target = CustomMap;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -621,7 +625,13 @@ impl std::ops::Deref for Customs {
 impl PartialEq for Customs {
     // (an `Arc` compares what it holds even with itself)
     fn eq(&self, other: &Customs) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        let same = |(name, v): (&Arc<str>, &Arc<[Cv]>)| {
+            other
+                .0
+                .get(name)
+                .is_some_and(|o| Arc::ptr_eq(v, o) || v == o)
+        };
+        Arc::ptr_eq(&self.0, &other.0) || self.0.len() == other.0.len() && self.0.iter().all(same)
     }
 }
 

@@ -968,6 +968,8 @@ impl Page {
     pub(crate) fn tick_media(&mut self, tools: &Tools, active: bool, scale: f32, vw: f32, vh: f32) {
         self.tick_recorders(Instant::now());
         if self.media.elements.is_empty() {
+            // (a flag left standing would keep the tab awake for good)
+            self.media.fresh = false;
             return;
         }
         let mut nodes: Vec<NodeId> = self.media.elements.keys().copied().collect();
