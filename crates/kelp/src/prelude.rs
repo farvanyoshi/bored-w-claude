@@ -18,7 +18,6 @@ use crate::value::*;
 use crate::vm::{Call, JsResult, Vm};
 
 pub const FILE: &str = "<prelude>";
-const SOURCE: &str = crate::lean_js!("prelude.js");
 
 thread_local! {
     /// Compiled once per thread and shared by every Vm on it.
@@ -29,7 +28,13 @@ fn compiled() -> Rc<Code> {
     CODE.with(|c| {
         c.borrow_mut()
             .get_or_insert_with(|| {
-                let prog = crate::parser::parse(SOURCE)
+                let bytes = cs_codec::zlib::decompress_limit(
+                    include_bytes!(concat!(env!("OUT_DIR"), "/prelude_js.z")),
+                    1 << 20,
+                )
+                .expect("prelude.js zlib");
+                let text = std::str::from_utf8(&bytes).expect("prelude.js utf-8");
+                let prog = crate::parser::parse(text)
                     .unwrap_or_else(|e| panic!("kelp prelude: {}:{}: {}", e.line, e.col, e.msg));
                 crate::compiler::compile_program(&prog, FILE, true)
                     .unwrap_or_else(|e| panic!("kelp prelude: line {}: {}", e.line, e.msg))
