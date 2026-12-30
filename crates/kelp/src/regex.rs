@@ -154,7 +154,7 @@ impl CharSet {
         base.normalize();
         let mut remove = CharSet::default();
         let mut add = CharSet::default();
-        for &(from, to) in crate::unicode_data::SIMPLE_CASE_FOLDING {
+        for &(from, to) in crate::unicode_data::simple_case_folding() {
             if base.contains(from) {
                 remove.add(from, from);
                 add.add(to, to);
@@ -174,7 +174,7 @@ impl CharSet {
             return c;
         }
         let mut keys = CharSet::default();
-        for &(from, _) in crate::unicode_data::SIMPLE_CASE_FOLDING {
+        for &(from, _) in crate::unicode_data::simple_case_folding() {
             keys.add(from, from);
         }
         keys.normalize();
@@ -342,7 +342,7 @@ pub fn simple_fold(c: u32) -> u32 {
             c
         };
     }
-    let t = crate::unicode_data::SIMPLE_CASE_FOLDING;
+    let t = crate::unicode_data::simple_case_folding();
     match t.binary_search_by_key(&c, |&(a, _)| a) {
         Ok(i) => t[i].1,
         Err(_) => c,
@@ -351,7 +351,7 @@ pub fn simple_fold(c: u32) -> u32 {
 
 /// The strings of a property of strings (`\p{RGI_Emoji}`…).
 fn string_property(name: &str) -> Option<Vec<Vec<u32>>> {
-    let table = crate::unicode_data::STRING_PROPERTIES;
+    let table = crate::unicode_data::string_properties();
     let parse = |text: &str| -> Vec<Vec<u32>> {
         text.split(' ')
             .map(|seq| {
@@ -370,7 +370,7 @@ fn string_property(name: &str) -> Option<Vec<Vec<u32>>> {
     }
     table
         .iter()
-        .find(|(n, _)| *n == name)
+        .find(|(n, _)| &**n == name)
         .map(|(_, text)| parse(text))
 }
 
@@ -1438,22 +1438,22 @@ thread_local! {
 /// names) with a value. Names are matched exactly, as the specification
 /// requires. The tables are generated: see `unicode_data.rs`.
 fn property_set(name: &str) -> Option<CharSet> {
-    use crate::unicode_data::{Prop, BINARY, GENERAL_CATEGORY, SCRIPT, SCRIPT_EXTENSIONS};
+    use crate::unicode_data::{binary, general_category, script, script_extensions, Prop};
     if let Some(s) = PROPS.with(|p| p.borrow().get(name).cloned()) {
         return Some((*s).clone());
     }
     let find = |table: &'static [Prop], value: &str| {
         table
             .iter()
-            .find(|p| p.names.contains(&value))
-            .map(|p| p.ranges)
+            .find(|p| p.names.iter().any(|n| &**n == value))
+            .map(|p| &*p.ranges)
     };
     let ranges = match name.split_once('=') {
-        Some(("General_Category" | "gc", v)) => find(GENERAL_CATEGORY, v)?,
-        Some(("Script" | "sc", v)) => find(SCRIPT, v)?,
-        Some(("Script_Extensions" | "scx", v)) => find(SCRIPT_EXTENSIONS, v)?,
+        Some(("General_Category" | "gc", v)) => find(general_category(), v)?,
+        Some(("Script" | "sc", v)) => find(script(), v)?,
+        Some(("Script_Extensions" | "scx", v)) => find(script_extensions(), v)?,
         Some(_) => return None,
-        None => find(GENERAL_CATEGORY, name).or_else(|| find(BINARY, name))?,
+        None => find(general_category(), name).or_else(|| find(binary(), name))?,
     };
     let mut set = CharSet::default();
     for &(lo, hi) in ranges {
