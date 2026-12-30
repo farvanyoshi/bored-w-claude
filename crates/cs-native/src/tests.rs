@@ -20,6 +20,7 @@ mod asking;
 mod canvas;
 mod components;
 mod computed;
+mod events;
 mod forms;
 mod frames;
 mod idb;

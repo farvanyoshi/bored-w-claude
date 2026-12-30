@@ -108,6 +108,7 @@
     trusted: false,
     passive: false,
     dispatching: false,
+    ready: true,
     path: null,
     time: N.now(),
   });
@@ -145,13 +146,19 @@
       return s.closed ? s.path.filter((n) => !N.closedTo(n, s.current)) : s.path.slice();
     }
     initEvent(type, bubbles, cancelable) {
-      const s = this[I];
-      if (s.dispatching) return;
-      s.type = String(type);
-      s.bubbles = !!bubbles;
-      s.cancelable = !!cancelable;
-      s.canceled = false;
+      need(arguments, 1, "initEvent", "Event");
+      initEvent(this, type, bubbles, cancelable);
     }
+  }
+  const need = (args, n, what, of) => {
+    if (args.length < n) throw new TypeError("Failed to execute '" + what + "' on '" + of + "': " + n + " argument" + (n > 1 ? "s" : "") + " required, but only " + args.length + " present.");
+  };
+  // what the old `init…Event()` methods do: nothing while the event is on
+  // its way
+  function initEvent(ev, type, bubbles, cancelable, more) {
+    const s = ev[I];
+    if (s.dispatching) return;
+    Object.assign(s, { type: String(type), bubbles: !!bubbles, cancelable: !!cancelable, ready: true, stop: false, stopNow: false, canceled: false, trusted: false, target: null }, more);
   }
   for (const [k, v] of [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]]) {
     Event[k] = v;
@@ -164,21 +171,27 @@
       this[I].detail = init && init.detail !== undefined ? init.detail : null;
     }
     get detail() { return this[I].detail; }
-    initCustomEvent(type, bubbles, cancelable, detail) {
-      this.initEvent(type, bubbles, cancelable);
-      this[I].detail = detail;
+    initCustomEvent(type, bubbles, cancelable, detail = null) {
+      need(arguments, 1, "initCustomEvent", "CustomEvent");
+      initEvent(this, type, bubbles, cancelable, { detail });
     }
   }
 
   class UIEvent extends Event {
     constructor(type, init) {
       super(type, init);
-      this[I].view = (init && init.view) || null;
+      const view = (init && init.view) || null;
+      if (view && !view.window) throw new TypeError("Failed to construct 'UIEvent': member view is not of type Window.");
+      this[I].view = view;
       this[I].detail = (init && init.detail) | 0;
     }
     get view() { return this[I].view; }
     get detail() { return this[I].detail; }
     get which() { return 0; }
+    initUIEvent(type, bubbles, cancelable, view = null, detail = 0) {
+      need(arguments, 1, "initUIEvent", "UIEvent");
+      initEvent(this, type, bubbles, cancelable, { view, detail: detail | 0 });
+    }
   }
 
   const MODS = ["shiftKey", "ctrlKey", "altKey", "metaKey"];
@@ -228,6 +241,13 @@
     get metaKey() { return this[I].metaKey; }
     get which() { return this[I].button + 1; }
     getModifierState(k) { return modifierState(this[I], k); }
+    initMouseEvent(type, bubbles, cancelable, view = null, detail = 0, screenX = 0, screenY = 0, clientX = 0, clientY = 0, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false, button = 0, related = null) {
+      need(arguments, 1, "initMouseEvent", "MouseEvent");
+      initEvent(this, type, bubbles, cancelable, {
+        view, detail: detail | 0, screenX: +screenX, screenY: +screenY, clientX: +clientX, clientY: +clientY,
+        ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, metaKey: !!metaKey, button: button | 0, related,
+      });
+    }
   }
 
   class PointerEvent extends MouseEvent {
@@ -249,6 +269,14 @@
     get tiltX() { return 0; }
     get tiltY() { return 0; }
     getCoalescedEvents() { return [this]; }
+  }
+
+  class DragEvent extends MouseEvent {
+    constructor(type, init) {
+      super(type, init);
+      this[I].data = (init && init.dataTransfer) || null;
+    }
+    get dataTransfer() { return this[I].data; }
   }
 
   class WheelEvent extends MouseEvent {
@@ -313,6 +341,11 @@
     get altKey() { return this[I].altKey; }
     get metaKey() { return this[I].metaKey; }
     getModifierState(k) { return modifierState(this[I], k); }
+    initKeyboardEvent(type, bubbles, cancelable, view = null, key = "", location = 0, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false) {
+      need(arguments, 1, "initKeyboardEvent", "KeyboardEvent");
+      key = String(key);
+      initEvent(this, type, bubbles, cancelable, { view, key, keyCode: keyCodeOf(key), location: location | 0, ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, metaKey: !!metaKey });
+    }
   }
   for (const [k, v] of [["DOM_KEY_LOCATION_STANDARD", 0], ["DOM_KEY_LOCATION_LEFT", 1], ["DOM_KEY_LOCATION_RIGHT", 2], ["DOM_KEY_LOCATION_NUMPAD", 3]]) KeyboardEvent[k] = v;
 
@@ -338,6 +371,26 @@
     get isComposing() { return this[I].composing; }
     get dataTransfer() { return this[I].dataTransfer; }
     getTargetRanges() { return this[I].dispatching ? [...this[I].ranges] : []; }
+  }
+
+  class CompositionEvent extends UIEvent {
+    constructor(type, init) {
+      super(type, init);
+      this[I].data = str(init && init.data);
+    }
+    get data() { return this[I].data; }
+    initCompositionEvent(type, bubbles, cancelable, view = null, data = "") {
+      need(arguments, 1, "initCompositionEvent", "CompositionEvent");
+      initEvent(this, type, bubbles, cancelable, { view, data: String(data) });
+    }
+  }
+
+  // (`document.createEvent()` makes one; what a page's listeners say about
+  // leaving isn't asked)
+  class BeforeUnloadEvent extends Event {
+    constructor() { super(""); illegal(); }
+    get returnValue() { return str(this[I].answer); }
+    set returnValue(v) { this[I].answer = String(v); }
   }
 
   class SubmitEvent extends Event {
@@ -468,7 +521,7 @@
   // What an event says is enumerable, as in every browser: libraries copy
   // events with `for in` (video.js loses every media event otherwise).
   // Events declared in other files do the same there.
-  for (const C of [Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent, MediaQueryListEvent]) {
+  for (const C of [Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, DragEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, BeforeUnloadEvent, SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent, MediaQueryListEvent]) {
     for (const k of Object.getOwnPropertyNames(C.prototype)) if (k !== "constructor") Object.defineProperty(C.prototype, k, { enumerable: true });
   }
 
@@ -476,47 +529,68 @@
 
   const isNode = (v) => v instanceof Node;
 
+  // The old names of these events still have listeners in old scripts, and
+  // `on…` attributes: one gets the event where nothing listens to the new name.
+  const OLD_NAMES = { animationstart: "webkitAnimationStart", animationiteration: "webkitAnimationIteration", animationend: "webkitAnimationEnd", transitionend: "webkitTransitionEnd" };
+  const NEW_NAMES = Object.fromEntries(Object.entries(OLD_NAMES).map(([k, v]) => [v, k]));
+  const want = (type, n) => N.want(NEW_NAMES[type] || type, n);
+  const captures = (opts) => !!(opts !== null && (typeof opts === "object" || typeof opts === "function") ? opts.capture : opts);
+  // Scrolling doesn't wait for listeners up here, unless they say
+  // `passive: false`.
+  const SCROLLING = new Set(["touchstart", "touchmove", "wheel", "mousewheel"]);
+  const passiveHere = (t, type) => {
+    if (!SCROLLING.has(type)) return false;
+    const doc = N.document();
+    return t === G || t === doc || (doc && (t === doc.documentElement || t === doc.body));
+  };
+  // stands in the list for the handler set with `on…`
+  const HANDLER = Symbol("handler");
+  const listenersOf = (t, type) => {
+    let map = t[LISTENERS];
+    if (!map) hidden(t, LISTENERS, (map = new Map()));
+    let list = map.get(type);
+    if (!list) map.set(type, (list = []));
+    return list;
+  };
+
   class EventTarget {
     addEventListener(type, cb, opts) {
       if (this == null) return G.addEventListener(type, cb, opts);
+      const capture = captures(opts);
+      const { once, passive, signal } = opts && typeof opts === "object" ? opts : {};
+      if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': member signal is not of type AbortSignal.");
       if (cb == null) return;
-      const capture = typeof opts === "boolean" ? opts : !!(opts && opts.capture);
-      const o = opts && typeof opts === "object" ? opts : {};
-      if (o.signal && o.signal.aborted) return;
-      let map = this[LISTENERS];
-      if (!map) {
-        map = new Map();
-        hidden(this, LISTENERS, map);
-      }
+      if (typeof cb !== "function" && typeof cb !== "object") throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
+      if (signal && signal.aborted) return;
       type = String(type);
-      let list = map.get(type);
-      if (!list) map.set(type, (list = []));
+      const list = listenersOf(this, type);
       if (list.some((l) => l.cb === cb && l.capture === capture)) return;
-      list.push({ cb, capture, once: !!o.once, passive: !!o.passive, removed: false });
-      N.want(type, 1);
-      if (o.signal && typeof o.signal.addEventListener === "function") {
-        o.signal.addEventListener("abort", () => this.removeEventListener(type, cb, capture));
-      }
+      list.push({ cb, capture, once: !!once, passive: passive === undefined ? passiveHere(this, type) : !!passive, removed: false });
+      want(type, 1);
+      if (signal) signal.addEventListener("abort", () => this.removeEventListener(type, cb, capture));
     }
     removeEventListener(type, cb, opts) {
       if (this == null) return G.removeEventListener(type, cb, opts);
-      const capture = typeof opts === "boolean" ? opts : !!(opts && opts.capture);
-      const list = this[LISTENERS] && this[LISTENERS].get(String(type));
-      if (!list) return;
-      const i = list.findIndex((l) => l.cb === cb && l.capture === capture);
-      if (i >= 0) {
-        list[i].removed = true;
-        list.splice(i, 1);
-        N.want(String(type), -1);
-      }
+      const capture = captures(opts);
+      type = String(type);
+      if (dropListener(this, type, cb, capture)) want(type, -1);
     }
     dispatchEvent(ev) {
       if (this == null) return G.dispatchEvent(ev);
       if (!(ev instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
-      if (ev[I].dispatching) throw domError("InvalidStateError", "The event is already being dispatched.");
-      ev[I].trusted = false;
-      return dispatch(this, ev);
+      const s = ev[I];
+      if (s.dispatching || !s.ready) throw domError("InvalidStateError", s.ready ? "The event is already being dispatched." : "The event provided is uninitialized.");
+      s.trusted = false;
+      return s.type === "click" && ev instanceof MouseEvent && this instanceof Element ? dispatchClick(this, ev) : dispatch(this, ev);
     }
+  }
+  function dropListener(t, type, cb, capture) {
+    const list = t[LISTENERS] && t[LISTENERS].get(type);
+    const i = list ? list.findIndex((l) => l.cb === cb && l.capture === capture) : -1;
+    if (i < 0) return false;
+    list[i].removed = true;
+    list.splice(i, 1);
+    return true;
   }
 
   // events on a document element reach window unless they're `load`
@@ -539,12 +613,13 @@
     const s = ev[I];
     s.dispatching = true;
     s.target = target;
-    s.stop = s.stopNow = s.closed = false;
+    s.closed = false;
     let path = [target];
     const seen = isNode(target) && N.hasShadows() ? shadowPath(target, ev) : null;
     if (seen) path = seen.path;
     else for (let p = parentTarget(target, ev); p; p = parentTarget(p, ev)) path.push(p);
     s.path = path;
+    s.shadows = !!seen;
     // what step `i` sees; a shadow host is "at the target" for events from
     // inside its tree
     const step = (i, phase) => {
@@ -564,7 +639,7 @@
         if (seen) step(0, 2);
         else s.phase = 2;
         invoke(path[0], ev, 1);
-        if (!s.stopNow) invoke(path[0], ev, 2);
+        if (!s.stop) invoke(path[0], ev, 2);
       }
       if (!seen) {
         if (s.bubbles) {
@@ -579,7 +654,7 @@
     } finally {
       s.phase = 0;
       s.current = null;
-      s.dispatching = false;
+      s.dispatching = s.stop = s.stopNow = false;
       // what was inside a shadow tree stays private
       if (seen && seen.forget) {
         s.target = null;
@@ -589,43 +664,79 @@
     return !s.canceled;
   }
 
-  // phase 1: capture listeners; 2: the handler and bubble listeners at the
-  // target; 3: the handler and bubble listeners
+  // `window.event`: what is being handled, but not in shadow trees
+  let current;
+
+  // phase 1: capture listeners; 2: the others at the target; 3: the others
   function invoke(node, ev, phase) {
     const s = ev[I];
     s.current = node;
-    if (phase !== 1) {
-      const h = handlerFor(node, s.type);
-      if (h) {
-        let r;
+    const before = current;
+    current = s.shadows && isNode(node) && N.root(node) instanceof ShadowRoot ? undefined : ev;
+    try {
+      if (callListeners(node, ev, phase) || !s.trusted) return;
+      const old = OLD_NAMES[s.type];
+      if (!old) return;
+      const type = s.type;
+      s.type = old;
+      callListeners(node, ev, phase);
+      s.type = type;
+    } finally {
+      current = before;
+    }
+  }
+
+  // were there any?
+  function callListeners(node, ev, phase) {
+    const s = ev[I], type = s.type;
+    const list = node[LISTENERS] && node[LISTENERS].get(type);
+    let found = false;
+    // an attribute's handler was there before any script's listener
+    if (phase !== 1 && !(list && list.some((l) => l.cb === HANDLER))) {
+      found = callHandler(node, ev);
+      if (s.stopNow) return true;
+    }
+    if (!list || !list.length) return found;
+    for (const l of list.slice()) {
+      if (l.removed || l.capture !== (phase === 1)) continue;
+      found = true;
+      if (l.cb === HANDLER) callHandler(node, ev);
+      else {
+        if (l.once) node.removeEventListener(type, l.cb, l.capture);
+        s.passive = l.passive;
         try {
-          // window.onerror gets five arguments, and `true` means handled
-          if (node === G && ev instanceof ErrorEvent && s.type === "error") r = h.call(node, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) !== true;
-          else r = h.call(node, ev);
+          if (typeof l.cb === "function") l.cb.call(node, ev);
+          else {
+            const f = l.cb.handleEvent;
+            if (typeof f !== "function") throw new TypeError("EventListener's 'handleEvent' is not a function");
+            f.call(l.cb, ev);
+          }
         } catch (e) {
           s.threw = true;
           reportError(e);
         }
-        if (r === false && s.type !== "mouseover") ev.preventDefault();
-        if (s.stopNow) return;
+        s.passive = false;
       }
-    }
-    const list = node[LISTENERS] && node[LISTENERS].get(s.type);
-    if (!list || !list.length) return;
-    for (const l of list.slice()) {
-      if (l.removed || l.capture !== (phase === 1)) continue;
-      if (l.once) node.removeEventListener(s.type, l.cb, l.capture);
-      s.passive = l.passive;
-      try {
-        if (typeof l.cb === "function") l.cb.call(node, ev);
-        else if (l.cb && typeof l.cb.handleEvent === "function") l.cb.handleEvent(ev);
-      } catch (e) {
-        s.threw = true;
-          reportError(e);
-      }
-      s.passive = false;
       if (s.stopNow) break;
     }
+    return found;
+  }
+
+  function callHandler(node, ev) {
+    const s = ev[I];
+    const h = handlerFor(node, s.type);
+    if (!h) return false;
+    let r;
+    try {
+      // window.onerror gets five arguments, and `true` means handled
+      if (node === G && ev instanceof ErrorEvent && s.type === "error") r = h.call(node, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) !== true;
+      else r = h.call(node, ev);
+    } catch (e) {
+      s.threw = true;
+      reportError(e);
+    }
+    if (r === false && s.type !== "mouseover") ev.preventDefault();
+    return true;
   }
 
   const fire = (target, ev, trusted = true) => {
@@ -642,7 +753,7 @@
     "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste",
     "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover",
     "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "selectstart", "submit", "toggle",
-    "touchcancel", "touchend", "touchmove", "touchstart", "wheel",
+    "wheel", ...Object.values(OLD_NAMES),
     "animationcancel", "animationend", "animationiteration", "animationstart", "transitioncancel", "transitionend", "transitionrun", "transitionstart",
     "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata", "pause", "play",
     "playing", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting",
@@ -673,7 +784,7 @@
     const hs = node[HANDLERS];
     if (hs && Object.prototype.hasOwnProperty.call(hs, type)) return hs[type];
     if (node instanceof Element) {
-      if (BODY_WINDOW.has(type) && (N.local(node) === "body" || N.local(node) === "frameset")) return null;
+      if (BODY_WINDOW.has(type) && isBody(node)) return null;
       const src = N.attr(node, "on" + type);
       return src == null ? null : compileAttr(node, type, src);
     }
@@ -688,21 +799,30 @@
     return null;
   }
 
+  // the window has some handlers of the body
+  const isBody = (t) => t instanceof Element && (N.local(t) === "body" || N.local(t) === "frameset");
+  const handled = (t, type) => (BODY_WINDOW.has(type) && isBody(t) ? G : t);
+
   function defineHandlers(proto, names) {
     for (const t of names) {
-      Object.defineProperty(proto, "on" + t, {
+      Object.defineProperty(proto, "on" + t.toLowerCase(), {
         configurable: true,
         enumerable: true,
         get() {
-          return handlerFor(this, t) || null;
+          return handlerFor(handled(this, t), t) || null;
         },
         set(v) {
-          let hs = this[HANDLERS];
-          if (!hs) hidden(this, HANDLERS, (hs = Object.create(null)));
+          const on = handled(this, t);
+          let hs = on[HANDLERS];
+          if (!hs) hidden(on, HANDLERS, (hs = Object.create(null)));
           const had = !!hs[t];
+          // where an attribute has a handler it stays in its place, first
+          const first = !had && handlerFor(on, t);
           hs[t] = typeof v === "function" ? v : null;
-          if (!had && hs[t]) N.want(t, 1);
-          else if (had && !hs[t]) N.want(t, -1);
+          if (had === !!hs[t]) return;
+          want(t, had ? -1 : 1);
+          if (had) dropListener(on, t, HANDLER, false);
+          else if (!first) listenersOf(on, t).push({ cb: HANDLER, capture: false, removed: false });
         },
       });
     }
@@ -1863,9 +1983,10 @@
     return null;
   };
 
-  // the default action of an unprevented click
+  // the default action of an unprevented click on `el`, or on what it is in
   function activate(el, ev) {
-    for (let n = el; n && N.type(n) === 1; n = N.parent(n)) {
+    for (const n of ev.bubbles ? ev[I].path : [el]) {
+      if (!isNode(n) || N.type(n) !== 1) continue;
       const tag = N.local(n);
       if ((tag === "a" || tag === "area") && N.attr(n, "href") !== null) {
         N.activate(n, modBits(ev));
@@ -1910,38 +2031,47 @@
   const modBits = (ev) => (ev ? (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0) : 0);
 
   let clicking = null;
-  // a click: legacy pre-activation (checkbox toggle), dispatch, then the
-  // default action unless prevented; `init` carries coordinates for
-  // clicks from the mouse
+  // a click by the user or `click()`; `init` carries coordinates for those
+  // from the mouse
   function clickElement(el, init, trusted = false) {
     if (clicking === el || disabled(el)) return true;
     const prevClicking = clicking;
     clicking = el;
     try {
-      const toggle = isCheckable(el);
-      let old;
-      if (toggle) {
-        old = N.checked(el);
-        N.setChecked(el, inputType(el) === "radio" ? true : !old);
-      }
       const ev = new PointerEvent("click", Object.assign({ bubbles: true, cancelable: true, composed: true, view: G, detail: 1, pointerId: trusted ? 1 : -1 }, init && !(init instanceof Event) ? init : {}));
-      const ok = fire(el, ev, trusted);
-      if (!ok) {
-        if (toggle) N.setChecked(el, old);
-        return false;
-      }
-      if (toggle) {
-        if (N.checked(el) !== old) {
-          fire(el, new Event("input", { bubbles: true, composed: true }));
-          fire(el, new Event("change", { bubbles: true }));
-        }
-        return true;
-      }
-      activate(el, ev);
-      return true;
+      ev[I].trusted = trusted;
+      return dispatchClick(el, ev);
     } finally {
       clicking = prevClicking;
     }
+  }
+  // the other radio button that is on in the group of `el`
+  const radioOn = (el) => {
+    const name = N.attr(el, "name");
+    return name ? N.byTag(N.root(el), "input").find((r) => r !== el && inputType(r) === "radio" && N.checked(r) && N.attr(r, "name") === name && formOf(r) === formOf(el)) : null;
+  };
+  // legacy pre-activation (checkbox toggle), dispatch, then the default
+  // action unless prevented
+  function dispatchClick(el, ev) {
+    const toggle = isCheckable(el);
+    let old, other;
+    if (toggle) {
+      const radio = inputType(el) === "radio";
+      old = N.checked(el);
+      if (radio && !old) other = radioOn(el);
+      N.setChecked(el, radio || !old);
+    }
+    if (!dispatch(el, ev)) {
+      if (toggle) N.setChecked(el, old);
+      if (other) N.setChecked(other, true);
+      return false;
+    }
+    if (!toggle) activate(el, ev);
+    else if (N.checked(el) !== old && N.connected(el)) {
+      fire(el, new Event("input", { bubbles: true, composed: true }));
+      fire(el, new Event("change", { bubbles: true }));
+    }
+    return true;
   }
 
   // the inputs a click opens a picker for
@@ -2563,6 +2693,7 @@
   html("HTMLTitleElement", ["title"], HTMLElement, (B) => class extends B { get text() { return N.text(this); } set text(v) { N.setText(this, str(v)); } });
   html("HTMLBodyElement", ["body"], HTMLElement, (B) => {
     const C = class extends B {};
+    defineHandlers(C.prototype, WINDOW_EVENTS);
     return C;
   });
   const Anchor = html("HTMLAnchorElement", ["a"], HTMLElement, (B) => class extends B {
@@ -3279,10 +3410,15 @@
     createDocumentFragment() { return N.createFragment(); }
     createAttribute(n) { return makeAttr(null, String(n).toLowerCase(), ""); }
     createEvent(kind) {
-      const C = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, mouseevent: MouseEvent, mouseevents: MouseEvent, uievent: UIEvent, uievents: UIEvent, keyboardevent: KeyboardEvent, keyboardevents: KeyboardEvent, focusevent: FocusEvent, messageevent: MessageEvent, popstateevent: PopStateEvent, hashchangeevent: HashChangeEvent }[String(kind).toLowerCase()];
+      const C = {
+        beforeunloadevent: BeforeUnloadEvent, compositionevent: CompositionEvent, customevent: CustomEvent, dragevent: DragEvent, event: Event, events: Event,
+        focusevent: FocusEvent, hashchangeevent: HashChangeEvent, htmlevents: Event, keyboardevent: KeyboardEvent, messageevent: MessageEvent,
+        mouseevent: MouseEvent, mouseevents: MouseEvent, storageevent: StorageEvent, svgevents: Event, uievent: UIEvent, uievents: UIEvent,
+      }[String(kind).toLowerCase()];
       if (!C) throw domError("NotSupportedError", "The provided event type ('" + kind + "') is invalid.");
-      const e = Object.create(C.prototype);
-      hidden(e, I, eventState("", null));
+      const e = C === BeforeUnloadEvent ? Object.create(C.prototype) : new C("");
+      if (C === BeforeUnloadEvent) hidden(e, I, eventState("", null));
+      e[I].ready = false;
       return e;
     }
     createTreeWalker(root, what, filter) { return new TreeWalker(root, what, filter); }
@@ -4558,7 +4694,7 @@
     screenLeft: { get: () => 0 },
     screenTop: { get: () => 0 },
     visualViewport: { get: () => ({ width: vp()[0], height: vp()[1], scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: vp()[3], pageTop: vp()[4], addEventListener() {}, removeEventListener() {} }) },
-    event: { get: () => undefined },
+    event: { get: () => current },
   };
   let winStatus = "";
   props.name = { get: () => N.winName(N.winSelf()), set: (v) => N.setWinName(String(v)) };
@@ -4625,7 +4761,7 @@
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
 
   const classes = {
-    DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
+    DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, DragEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent, BeforeUnloadEvent,
     SubmitEvent, FormDataEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, AnimationEvent, TransitionEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, ProcessingInstruction, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
