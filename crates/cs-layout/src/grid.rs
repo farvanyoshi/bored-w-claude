@@ -1993,7 +1993,13 @@ fn place_down<'a>(
         f.rect.y = y + y_in + dy;
         let own = (laid.first_baseline, laid.last_baseline);
         let ends = (Some(it.r.0) == first_row, Some(it.r.1) == last_row);
-        baselines.item((it.r.0, it.c.0), p.al, (y + y_in, h), own, ends);
+        baselines.item(
+            (it.r.0, it.c.0),
+            p.al,
+            (y + y_in, h),
+            own,
+            (ends, it.r.1 - it.r.0 == 1),
+        );
         out.children.push(f);
         out.empty = false;
     }

@@ -86,8 +86,9 @@ pub(crate) fn side(align: Align, own: bool, right: bool) -> Align {
 }
 
 /// The baselines of a container: the one that items in its first or last
-/// line or row are aligned to, else that of the first or last item with one,
-/// else the bottom of the first or last item.
+/// line or row are aligned to, else that of the first or last item in there
+/// with one, else the bottom of the first or last item (CSS Grid 2, section
+/// 11.6; CSS Flexbox 1, section 8.5).
 #[derive(Default)]
 pub(crate) struct Baselines {
     first: Option<(u8, (usize, usize), f32)>,
@@ -97,23 +98,33 @@ pub(crate) struct Baselines {
 impl Baselines {
     /// Note an item, `h` tall at `y`, with its first and last baseline.
     /// `order`: its line from the top and its place in it from the start;
-    /// `ends`: whether that is the first line, and the last.
+    /// `ends`: whether that is the first line, and the last (neither for a
+    /// column, where only the first and last item count); `one`: it is in
+    /// no other line.
     pub(crate) fn item(
         &mut self,
         order: (usize, usize),
         al: Align,
         (y, h): (f32, f32),
         (first, last): (Option<f32>, Option<f32>),
-        ends: (bool, bool),
+        (ends, one): ((bool, bool), bool),
     ) {
-        let rank = |shared: bool, own: bool| if shared { 2 } else { own.into() };
-        let r = rank(al == Align::Baseline && ends.0, first.is_some());
+        let rank = |there: bool, shared: Align, own: bool| match al {
+            _ if !there => 0,
+            al if al == shared => 3,
+            Align::Baseline | Align::LastBaseline if one => 2,
+            _ => own.into(),
+        };
+        let of = |r: u8, own: Option<f32>, other: Option<f32>| {
+            y + if r == 2 { other } else { own }.unwrap_or(h)
+        };
+        let r = rank(ends.0, Align::Baseline, first.is_some());
         if self.first.is_none_or(|(s, o, _)| (r, o) > (s, order)) {
-            self.first = Some((r, order, y + first.unwrap_or(h)));
+            self.first = Some((r, order, of(r, first, last)));
         }
-        let r = rank(al == Align::LastBaseline && ends.1, last.is_some());
+        let r = rank(ends.1, Align::LastBaseline, last.is_some());
         if self.last.is_none_or(|(s, o, _)| (r, order) > (s, o)) {
-            self.last = Some((r, order, y + last.unwrap_or(h)));
+            self.last = Some((r, order, of(r, last, first)));
         }
     }
 

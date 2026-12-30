@@ -618,7 +618,7 @@ fn layout_row<'a>(
                 align_of(s, it.b),
                 (y, it.cross),
                 (laid.first_baseline, laid.last_baseline),
-                (line == 0, line + 1 == lines.len()),
+                ((line == 0, line + 1 == lines.len()), true),
             );
             placed.push(f);
         }
@@ -853,7 +853,13 @@ fn layout_column<'a>(
             f.rect.y = y + dy;
             let own = (laid.first_baseline, laid.last_baseline);
             let order = ax.order(li, lines.len(), i);
-            baselines.item(order, Align::Normal, (y, f.rect.h), own, (true, true));
+            baselines.item(
+                order,
+                Align::Normal,
+                (y, f.rect.h),
+                own,
+                ((false, false), true),
+            );
             placed.push(f);
         }
         cross_pos += lc + cross_gap + cross_between;
