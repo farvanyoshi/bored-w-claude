@@ -2064,7 +2064,10 @@ fn gen_wasm(rng: &mut Rng) -> Vec<u8> {
         mutate(
             &mut d,
             rng,
-            &[b"\x00", b"\x01", b"\x03", b"\x05", b"\x07", b"\x0a", b"\x0b", b"\x41", b"\x60", b"\x7f"],
+            &[
+                b"\x00", b"\x01", b"\x03", b"\x05", b"\x07", b"\x0a", b"\x0b", b"\x41", b"\x60",
+                b"\x7f",
+            ],
             &[],
         );
     }
@@ -2101,7 +2104,12 @@ fn run_wasm(d: &[u8]) -> Result<(), String> {
         })
         .collect();
     for f in funcs {
-        let args: Vec<exec::Val> = f.ty().params.iter().map(|t| exec::Val::default_for(*t)).collect();
+        let args: Vec<exec::Val> = f
+            .ty()
+            .params
+            .iter()
+            .map(|t| exec::Val::default_for(*t))
+            .collect();
         let _ = exec::call_func_ref_with_limit(&f, &args, &mut NoHost, 100_000);
     }
     Ok(())
