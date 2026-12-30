@@ -604,7 +604,7 @@ impl Vm {
     pub fn ta_proto(&self, k: TaKind) -> ObjRef {
         let c = self.ta_ctor(k);
         match self.heap.get(c).props.get(&self.names.prototype) {
-            Some(Prop {
+            Some(crate::props_map::PropRef {
                 slot: Slot::Data(Value::Obj(p)),
                 ..
             }) => *p,

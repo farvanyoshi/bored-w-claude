@@ -226,3 +226,67 @@ test("arrow parameters with templates and regexps in their defaults", () => {
   eq(slash(), "1\\)`");
   eq((`)=>${1}`, (4) / 2 + 1), 3);
 });
+
+test("lazily compiled functions keep closures, TDZ, names, toString, and strictness", () => {
+  function outer(a, b = 2) {
+    let x = a + b;
+    function inner(c) {
+      const padding = "this keeps the function span over 40 chars";
+      return x + c + (padding.length > 0 ? 1 : 0);
+    }
+    const named = function selfRef(n) {
+      const padding = "this keeps the function span over 40 chars";
+      return n <= 0 ? (padding.length > 0 ? 0 : 1) : n + selfRef(n - 1);
+    };
+    const anon = function (k) {
+      const padding = "this keeps the function span over 40 chars";
+      return k * 2 + (padding.length > 0 ? 0 : 1);
+    };
+    x += 10;
+    return [inner(3), inner.name, inner.length, named(4), named.name, anon(5), anon.name];
+  }
+  eq(outer(1), [17, "inner", 1, 10, "selfRef", 10, "anon"]);
+
+  // outer TDZ check still fires inside lazily compiled function
+  function tdzOuter() {
+    function readLater() {
+      const padding = "this keeps the function span over 40 chars";
+      return later + (padding.length > 0 ? 0 : 1);
+    }
+    throws(ReferenceError, () => readLater());
+    const later = 7;
+    eq(readLater(), 7);
+  }
+  tdzOuter();
+
+  // strict mode inheritance from enclosing function
+  function strictOuter() {
+    "use strict";
+    function checkStrict() {
+      const padding = "this keeps the function span over 40 chars";
+      return this === undefined && padding.length > 0;
+    }
+    return checkStrict();
+  }
+  eq(strictOuter(), true);
+});
+
+test("paren_is_arrow handles nested IIFEs and all arrow parameter starts", () => {
+  const iife = (function () {
+    return (function () {
+      return (function () {
+        return 42;
+      })();
+    })();
+  })();
+  eq(iife, 42);
+  const f0 = () => 1;
+  const f1 = (a) => a + 1;
+  const f2 = (a, b = 2) => a + b;
+  const f3 = ([a, b]) => a + b;
+  const f4 = ({ a, b = 3 }) => a + b;
+  const f5 = (...xs) => xs.length;
+  const f6 = (a = /\)/) => a.source;
+  const f7 = (yield) => yield + 1;
+  eq([f0(), f1(1), f2(1), f3([1, 2]), f4({ a: 1 }), f5(1, 2, 3), f6(), f7(4)], [1, 2, 3, 3, 4, 3, "\\)", 5]);
+});

@@ -292,7 +292,7 @@ fn is_pristine(vm: &mut Vm, r: &Value) -> bool {
     if obj.props.contains(&ek) {
         return false;
     }
-    matches!(vm.heap.get(vm.realm.regexp_proto).props.get(&ek).map(|p| &p.slot), Some(Slot::Data(Value::Obj(f))) if *f == vm.realm.regexp_exec)
+    matches!(vm.heap.get(vm.realm.regexp_proto).props.get(&ek).map(|p| p.slot), Some(Slot::Data(Value::Obj(f))) if *f == vm.realm.regexp_exec)
 }
 
 /// RegExpExec: a user-defined `exec` if there is one.
@@ -744,7 +744,7 @@ fn flags_pristine(vm: &mut Vm, r: &Value) -> bool {
         if obj.props.contains(&k) {
             return false;
         }
-        let Some(Slot::Accessor(Some(g), _)) = proto.props.get(&k).map(|p| &p.slot) else {
+        let Some(Slot::Accessor(Some(g), _)) = proto.props.get(&k).map(|p| p.slot) else {
             return false;
         };
         let Kind::Native(nat) = &vm.heap.get(*g).kind else {
@@ -1081,7 +1081,7 @@ fn match_pristine(vm: &Vm, o: ObjRef) -> bool {
         .get(vm.realm.regexp_proto)
         .props
         .get(&mk)
-        .map(|p| &p.slot)
+        .map(|p| p.slot)
     else {
         return false;
     };

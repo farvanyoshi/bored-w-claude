@@ -888,7 +888,7 @@ impl Vm {
                 if !Self::finds_by_list(obj) {
                     return self.get(o, &Self::const_key(code, c));
                 }
-                let site = &code.sites[c as usize];
+                let site = &code.ic().sites[c as usize];
                 let at = match obj.props.seen(site.get()) {
                     Some(at) => at,
                     None => {
@@ -917,14 +917,14 @@ impl Vm {
             _ => return self.get(o, &Self::const_key(code, c)),
         };
         // the borrow ends here: a getter may run this read again
-        let found = Self::follow(&self.heap, up, &code.paths[c as usize].borrow());
+        let found = Self::follow(&self.heap, up, &code.ic().paths[c as usize].borrow());
         if let Some((r, i)) = found {
             return self.read_slot(r, i, o);
         }
         let k = Self::const_key(code, c);
         if Self::is_listed_name(&k) {
             if let Some(path) = self.path_to(up, &k) {
-                *code.paths[c as usize].borrow_mut() = path;
+                *code.ic().paths[c as usize].borrow_mut() = path;
             }
         }
         match (o, up) {
@@ -944,22 +944,23 @@ impl Vm {
         code: &Code,
         c: u32,
     ) -> Option<&'a Value> {
+        let ic = code.ic();
         let up = match o {
             Value::Obj(r) => {
                 let obj = heap.get(*r);
                 if !Self::finds_by_list(obj) {
                     return None;
                 }
-                match obj.props.seen(code.sites[c as usize].get())? {
-                    Some(i) => return obj.props.at(i).slot.data(),
+                match obj.props.seen(ic.sites[c as usize].get())? {
+                    Some(i) => return obj.props.at(i).data(),
                     None => obj.proto,
                 }
             }
             Value::Str(_) => Some(string_proto),
             _ => return None,
         };
-        let (r, i) = Self::follow(heap, up, &code.paths[c as usize].borrow())?;
-        heap.get(r).props.at(i).slot.data()
+        let (r, i) = Self::follow(heap, up, &ic.paths[c as usize].borrow())?;
+        heap.get(r).props.at(i).data()
     }
 
     /// `o.name` when that is the length of an array or a string.
@@ -995,7 +996,7 @@ impl Vm {
 
     fn arg_item<'a>(heap: &'a Heap, obj: &'a Object, i: usize) -> Option<&'a Value> {
         match &obj.kind {
-            Kind::Arguments(None) if i < obj.args_dense as usize => obj.props.at(i).slot.data(),
+            Kind::Arguments(None) if i < obj.args_dense as usize => obj.props.at(i).data(),
             Kind::Arguments(Some(m)) => {
                 let slot = (*m.slots.get(i)?)? as usize;
                 let Kind::Env(e) = &heap.get(m.env).kind else {
@@ -1009,7 +1010,7 @@ impl Vm {
 
     #[inline]
     fn read_slot(&mut self, holder: ObjRef, i: usize, receiver: &Value) -> JsResult {
-        match &self.heap.get(holder).props.at(i).slot {
+        match self.heap.get(holder).props.at(i) {
             Slot::Data(v) => Ok(v.clone()),
             Slot::Accessor(Some(g), _) => self.call(&Value::Obj(*g), receiver.clone(), &[]),
             Slot::Accessor(None, _) => Ok(Value::Undefined),
@@ -1058,7 +1059,7 @@ impl Vm {
         if !matches!(obj.kind, Kind::Ordinary) || obj.lazy {
             return false;
         }
-        let site = &code.sites[c as usize];
+        let site = &code.ic().sites[c as usize];
         let at = match obj.props.seen(site.get()) {
             Some(at) => at,
             None => {
@@ -1076,10 +1077,11 @@ impl Vm {
             }
         };
         let Some(i) = at else { return false };
-        let p = obj.props.at_mut(i);
-        let plain = p.writable() && matches!(p.slot, Slot::Data(_));
+        let writable = obj.props.flags_at(i) & WRITABLE != 0;
+        let slot = obj.props.at_mut(i);
+        let plain = writable && matches!(slot, Slot::Data(_));
         if plain {
-            p.slot = Slot::Data(v.clone());
+            *slot = Slot::Data(v.clone());
         }
         plain
     }
@@ -1123,7 +1125,7 @@ impl Vm {
     /// by the step an object with the same keys took here.
     #[inline]
     fn add_at(&mut self, o: ObjRef, code: &Code, c: u32, v: &Value, own: bool) -> bool {
-        let step = code.steps[c as usize].borrow();
+        let step = code.ic().steps[c as usize].borrow();
         let Some(step) = &*step else { return false };
         if !self.is_plain(o) || !self.heap.get(o).extensible {
             return false;
@@ -1142,7 +1144,7 @@ impl Vm {
         self.put(o, k, v.clone(), code.strict)?;
         if let Some((r, from, protos)) = before {
             if let Some(step) = self.heap.get(r).props.step_from(from, protos) {
-                *code.steps[c as usize].borrow_mut() = Some(Box::new(step));
+                *code.ic().steps[c as usize].borrow_mut() = Some(Box::new(step));
             }
         }
         Ok(())
@@ -1159,18 +1161,20 @@ impl Vm {
     fn make_closure(&mut self, code: &Rc<Code>, fi: usize) -> Value {
         let f = &self.frames[fi];
         let arrow = code.kind == FnKind::Arrow;
-        let (this_val, nt, home) = if arrow {
+        let (arrow_env, home) = if arrow {
             let home = f.func.and_then(|fo| match &self.heap.get(fo).kind {
                 Kind::Closure(c) => c.home,
                 _ => None,
             });
             (
-                Some(f.this.clone()),
-                Some(f.new_target.map(Value::Obj).unwrap_or(Value::Undefined)),
+                Some(Box::new((
+                    f.this.clone(),
+                    f.new_target.map(Value::Obj).unwrap_or(Value::Undefined),
+                ))),
                 home,
             )
         } else {
-            (None, None, None)
+            (None, None)
         };
         let proto = if code.is_async && code.is_gen {
             self.realm.async_generator_function_proto
@@ -1189,8 +1193,7 @@ impl Vm {
                 env,
                 home,
                 fields: None,
-                this_val,
-                new_target: nt,
+                arrow: arrow_env,
             })),
         );
         o.lazy = true;
@@ -1418,6 +1421,21 @@ impl Vm {
             unreachable!()
         };
         let (code, env) = (c.code.clone(), c.env);
+        let code = if let Some(lazy) = &code.lazy {
+            let real = match lazy.realize() {
+                Ok(c) => c,
+                Err(e) => {
+                    self.stack.truncate(fpos);
+                    return self.throw(ErrKind::Syntax, e.msg);
+                }
+            };
+            if let Kind::Closure(c) = &mut self.heap.get_mut(fo).kind {
+                c.code = real.clone();
+            }
+            real
+        } else {
+            code
+        };
         if !construct && matches!(code.kind, FnKind::ClassCtor | FnKind::DerivedCtor) {
             self.stack.truncate(fpos);
             let n = code.name.to_rust();
@@ -1444,11 +1462,17 @@ impl Vm {
             let Kind::Closure(c) = &self.heap.get(fo).kind else {
                 unreachable!()
             };
-            let nt = match c.new_target {
-                Some(Value::Obj(o)) => Some(o),
-                _ => None,
+            let (this, nt) = match &c.arrow {
+                Some(a) => (
+                    a.0.clone(),
+                    match a.1 {
+                        Value::Obj(o) => Some(o),
+                        _ => None,
+                    },
+                ),
+                None => (Value::Undefined, None),
             };
-            (c.this_val.clone().unwrap_or(Value::Undefined), nt)
+            (this, nt)
         } else {
             let t = std::mem::replace(&mut self.stack[fpos + 1], Value::Undefined);
             let t = if !code.strict && !construct {
@@ -2406,8 +2430,11 @@ impl Vm {
                             tri!(self.init_instance(ff, this));
                         }
                     }
-                    Op::NewObject => {
+                    Op::NewObject(cap) => {
                         let o = self.new_object();
+                        if cap > 0 {
+                            self.heap.get_mut(o).props.reserve_exact(cap as usize);
+                        }
                         self.stack.push(Value::Obj(o));
                     }
                     Op::NewArray(cap) => {
@@ -2552,7 +2579,7 @@ impl Vm {
                             self.define_own(o, Self::const_key(&code, c), Prop::data(v, WEC));
                             let props = &self.heap.get(o).props;
                             if let Some(step) = props.step_from(from, Protos::default()) {
-                                *code.steps[c as usize].borrow_mut() = Some(Box::new(step));
+                                *code.ic().steps[c as usize].borrow_mut() = Some(Box::new(step));
                             }
                         }
                     }
@@ -2904,16 +2931,17 @@ impl Vm {
                             Some(v) => self.stack.push(v),
                         }
                     }
-                    Op::SuperCall(_) | Op::SuperCallSpread => {
+                    Op::SuperCall(_) | Op::SuperCallSpread | Op::SuperCallForward => {
                         self.frames[fi].pc = pc;
                         let args: Vec<Value> = match op {
                             Op::SuperCall(n) => {
                                 self.stack.drain(self.stack.len() - n as usize..).collect()
                             }
-                            _ => {
+                            Op::SuperCallSpread => {
                                 let arr = pop!();
                                 self.array_items(&arr)
                             }
+                            _ => self.frames[fi].args.clone().unwrap_or_default(),
                         };
                         let func = self.frames[fi].func;
                         let nt = self.frames[fi].new_target;
@@ -3106,8 +3134,7 @@ impl Vm {
                                 env,
                                 home: Some(proto),
                                 fields: None,
-                                this_val: None,
-                                new_target: None,
+                                arrow: None,
                             })),
                         ));
                         let (lk, nk, pk, ck) = (
@@ -3973,7 +4000,7 @@ impl Vm {
         };
         if let (Some(t), Value::Obj(o)) = (methods, &this) {
             for k in self.heap.get(t).props.keys().to_vec() {
-                let p = self.heap.get(t).props.get(&k).cloned();
+                let p = self.heap.get(t).props.get(&k).map(|p| p.cloned());
                 let target = self.heap.get(*o);
                 if target.props.contains(&k) || !target.extensible {
                     return self.type_error("Cannot add private methods to this object");
@@ -4116,7 +4143,7 @@ impl Vm {
     /// The cached slot for global `c` of `code`: (is lexical, index).
     #[inline]
     fn ic_lookup(&self, code: &Code, c: u32) -> Option<(bool, usize)> {
-        let e = code.gcache[c as usize].get();
+        let e = code.ic().gcache[c as usize].get();
         if (e >> 48) as u16 != self.vm_id || ((e >> 32) & 0xffff) as u16 != self.global_epoch {
             return None;
         }
@@ -4142,7 +4169,7 @@ impl Vm {
                 v => Some(v.clone()),
             }
         } else {
-            match &self.heap.get(self.global).props.at(i).slot {
+            match self.heap.get(self.global).props.at(i) {
                 Slot::Data(v) => Some(v.clone()),
                 Slot::Accessor(..) => None,
             }
@@ -4164,11 +4191,13 @@ impl Vm {
             s.0 = v;
         } else {
             let g = self.global;
-            let p = self.heap.get_mut(g).props.at_mut(i);
-            if !matches!(p.slot, Slot::Data(_)) || !p.writable() {
+            let props = &mut self.heap.get_mut(g).props;
+            let writable = props.flags_at(i) & WRITABLE != 0;
+            let slot = props.at_mut(i);
+            if !matches!(slot, Slot::Data(_)) || !writable {
                 return Some(v);
             }
-            p.slot = Slot::Data(v);
+            *slot = Slot::Data(v);
         }
         None
     }
@@ -4188,7 +4217,7 @@ impl Vm {
                 _ => return,
             }
         };
-        code.gcache[c as usize].set(e);
+        code.ic().gcache[c as usize].set(e);
     }
 
     pub fn get_global(&mut self, name: &JsStr, throw: bool) -> JsResult {

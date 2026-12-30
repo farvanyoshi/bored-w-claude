@@ -5,7 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use crate::fxhash::FxHashMap;
-use crate::object::Prop;
+use crate::object::{Prop, Slot, CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::value::PropKey;
 
 /// From this many keys on, a list has an index.
@@ -16,6 +16,35 @@ const MAX_SHARED: usize = 64;
 /// maps makes a new one for each key; past this they are not shared.
 const MAX_NEXT: usize = 1024;
 
+/// A borrowed property slot paired with its descriptor flags.
+#[derive(Clone, Copy, Debug)]
+pub struct PropRef<'a> {
+    pub slot: &'a Slot,
+    pub flags: u8,
+}
+
+impl PropRef<'_> {
+    #[inline]
+    pub fn writable(self) -> bool {
+        self.flags & WRITABLE != 0
+    }
+    #[inline]
+    pub fn enumerable(self) -> bool {
+        self.flags & ENUMERABLE != 0
+    }
+    #[inline]
+    pub fn configurable(self) -> bool {
+        self.flags & CONFIGURABLE != 0
+    }
+    #[inline]
+    pub fn cloned(self) -> Prop {
+        Prop {
+            slot: self.slot.clone(),
+            flags: self.flags,
+        }
+    }
+}
+
 /// A key list that objects share. Never changes, so an access site can
 /// remember where in it a key is (see [`Site`]).
 #[derive(Debug)]
@@ -23,6 +52,8 @@ struct Shape {
     /// See [`PropMap::list_id`].
     id: u64,
     keys: Vec<PropKey>,
+    /// Empty when every property has `WEC` flags; otherwise parallel to `keys`.
+    flags: Vec<u8>,
     index: OnceCell<Index>,
     /// Keeps the shorter lists, which lead here, from being made again.
     parent: Option<Rc<Shape>>,
@@ -44,6 +75,18 @@ impl Shape {
         let ix = self.index.get_or_init(|| index_of(&self.keys));
         ix.get(k).map(|&i| i as usize)
     }
+    #[inline]
+    fn flags_at(&self, i: usize) -> u8 {
+        if self.flags.is_empty() {
+            WEC
+        } else {
+            self.flags[i]
+        }
+    }
+    #[inline]
+    fn last_flags(&self) -> u8 {
+        self.flags.last().copied().unwrap_or(WEC)
+    }
 }
 
 /// The lists with one more key.
@@ -51,7 +94,10 @@ impl Shape {
 struct Next {
     /// The one used last.
     last: Weak<Shape>,
+    /// Transitions adding a `WEC` property (the common case).
     all: FxHashMap<PropKey, Weak<Shape>>,
+    /// Transitions adding a property with non-`WEC` flags.
+    flagged: Option<Box<FxHashMap<(PropKey, u8), Weak<Shape>>>>,
     /// Look for dead entries after this many more lists.
     prune_in: usize,
 }
@@ -70,58 +116,85 @@ fn new_id() -> u64 {
 }
 
 impl Next {
-    fn find(&mut self, k: &PropKey) -> Option<Rc<Shape>> {
+    fn find(&mut self, k: &PropKey, flags: u8) -> Option<Rc<Shape>> {
         if let Some(s) = self.last.upgrade() {
-            if s.keys.last() == Some(k) {
+            if s.keys.last() == Some(k) && s.last_flags() == flags {
                 return Some(s);
             }
         }
-        let s = self.all.get(k)?.upgrade()?;
+        let s = if flags == WEC {
+            self.all.get(k)?.upgrade()?
+        } else {
+            self.flagged.as_ref()?.get(&(k.clone(), flags))?.upgrade()?
+        };
         self.last = Rc::downgrade(&s);
         Some(s)
     }
 
-    /// The list `parent` and then `k`; None when there are too many.
-    fn add(&mut self, parent: Option<&Rc<Shape>>, k: PropKey) -> Option<Rc<Shape>> {
+    /// The list `parent` and then `(k, flags)`; None when there are too many.
+    fn add(&mut self, parent: Option<&Rc<Shape>>, k: PropKey, flags: u8) -> Option<Rc<Shape>> {
         if self.prune_in == 0 {
             self.all.retain(|_, s| s.strong_count() > 0);
-            self.prune_in = self.all.len().max(8);
+            if let Some(m) = &mut self.flagged {
+                m.retain(|_, s| s.strong_count() > 0);
+            }
+            let total = self.all.len() + self.flagged.as_ref().map_or(0, |m| m.len());
+            self.prune_in = total.max(8);
         }
         self.prune_in -= 1;
-        if self.all.len() >= MAX_NEXT {
+        let total = self.all.len() + self.flagged.as_ref().map_or(0, |m| m.len());
+        if total >= MAX_NEXT {
             return None;
         }
         let before = parent.map_or(&[][..], |p| &p.keys);
         let mut keys = Vec::with_capacity(before.len() + 1);
         keys.extend_from_slice(before);
         keys.push(k.clone());
+        let mut flags_vec = parent.map_or_else(Vec::new, |p| p.flags.clone());
+        if flags != WEC || !flags_vec.is_empty() {
+            if flags_vec.is_empty() {
+                flags_vec.reserve(before.len() + 1);
+                flags_vec.resize(before.len(), WEC);
+            }
+            flags_vec.push(flags);
+        }
         let s = Rc::new(Shape {
             id: new_id(),
             keys,
+            flags: flags_vec,
             index: OnceCell::new(),
             parent: parent.cloned(),
             next: RefCell::default(),
         });
         self.last = Rc::downgrade(&s);
-        self.all.insert(k, self.last.clone());
+        if flags == WEC {
+            self.all.insert(k, self.last.clone());
+        } else {
+            self.flagged
+                .get_or_insert_with(Default::default)
+                .insert((k, flags), self.last.clone());
+        }
         Some(s)
     }
 }
 
 #[derive(Clone, Debug)]
 struct OwnKeys {
-    /// Changes when the keys do.
+    /// Changes when the keys or flags do.
     id: u64,
     keys: Vec<PropKey>,
+    /// Empty when every property has `WEC` flags; otherwise parallel to `keys`.
+    flags: Vec<u8>,
     /// From [`INDEX_AT`] keys on.
     index: Option<Index>,
 }
 
 impl OwnKeys {
-    fn new(keys: Vec<PropKey>) -> Box<OwnKeys> {
+    fn new(keys: Vec<PropKey>, flags: Vec<u8>) -> Box<OwnKeys> {
         let mut o = Box::new(OwnKeys {
             id: new_id(),
             keys,
+            flags,
             index: None,
         });
         o.set_index();
@@ -131,6 +204,36 @@ impl OwnKeys {
     fn set_index(&mut self) {
         self.id = new_id();
         self.index = (self.keys.len() >= INDEX_AT).then(|| index_of(&self.keys));
+    }
+    #[inline]
+    fn flags_at(&self, i: usize) -> u8 {
+        if self.flags.is_empty() {
+            WEC
+        } else {
+            self.flags[i]
+        }
+    }
+    fn set_flags_at(&mut self, i: usize, f: u8) -> bool {
+        if self.flags.is_empty() {
+            if f == WEC {
+                return false;
+            }
+            self.flags.resize(self.keys.len(), WEC);
+        }
+        if self.flags[i] == f {
+            return false;
+        }
+        self.flags[i] = f;
+        self.id = new_id();
+        true
+    }
+    fn push_flags(&mut self, f: u8) {
+        if f != WEC || !self.flags.is_empty() {
+            if self.flags.is_empty() {
+                self.flags.resize(self.keys.len(), WEC);
+            }
+            self.flags.push(f);
+        }
     }
 }
 
@@ -146,7 +249,7 @@ enum Keys {
 #[derive(Clone, Default, Debug)]
 pub struct PropMap {
     keys: Keys,
-    vals: Vec<Prop>,
+    vals: Vec<Slot>,
 }
 
 /// What an access site saw last: a key list, and where its key is
@@ -191,20 +294,23 @@ impl PropMap {
             Keys::Own(o) => o.id,
         }
     }
-    /// The step that led here, if it was one from list `from`.
+    /// The step that led here, if it was a `WEC` step from list `from`.
     pub fn step_from(&self, from: u64, protos: Protos) -> Option<Step> {
         let Keys::Shared(s) = &self.keys else {
             return None;
         };
-        (s.parent.as_ref().map_or(NO_KEYS, |p| p.id) == from).then(|| Step {
-            from,
-            to: Rc::downgrade(s),
-            protos,
+        (s.parent.as_ref().map_or(NO_KEYS, |p| p.id) == from && s.last_flags() == WEC).then(|| {
+            Step {
+                from,
+                to: Rc::downgrade(s),
+                protos,
+            }
         })
     }
-    /// Take `step` with value `p`, if this has the list it starts from.
+    /// Take `step` with value `p` (`WEC`), if this has the list it starts from.
     #[inline]
     pub fn take_step(&mut self, step: &Step, p: Prop) -> bool {
+        debug_assert_eq!(p.flags, WEC);
         if self.list_id() != step.from {
             return false;
         }
@@ -212,7 +318,7 @@ impl PropMap {
             return false;
         };
         self.keys = Keys::Shared(to);
-        self.vals.push(p);
+        self.vals.push(p.slot);
         true
     }
     pub fn len(&self) -> usize {
@@ -223,6 +329,52 @@ impl PropMap {
     }
     pub fn reserve(&mut self, n: usize) {
         self.vals.reserve(n);
+    }
+    #[inline]
+    pub fn all_wec(&self) -> bool {
+        match &self.keys {
+            Keys::None => true,
+            Keys::Shared(s) => s.flags.is_empty(),
+            Keys::Own(o) => o.flags.is_empty(),
+        }
+    }
+    #[inline]
+    pub fn flags_at(&self, i: usize) -> u8 {
+        match &self.keys {
+            Keys::None => WEC,
+            Keys::Shared(s) => s.flags_at(i),
+            Keys::Own(o) => o.flags_at(i),
+        }
+    }
+    pub fn set_flags_at(&mut self, i: usize, flags: u8) {
+        if self.flags_at(i) == flags {
+            return;
+        }
+        if let Keys::Own(o) = &mut self.keys {
+            o.set_flags_at(i, flags);
+            return;
+        }
+        let mut flags_vec = self.flags_vec();
+        if flags_vec.is_empty() {
+            flags_vec.resize(self.vals.len(), WEC);
+        }
+        flags_vec[i] = flags;
+        let keys = self.keys().to_vec();
+        self.keys = Keys::Own(OwnKeys::new(keys, flags_vec));
+    }
+    pub fn update_flags(&mut self, k: &PropKey, f: impl FnOnce(u8, &Slot) -> u8) -> bool {
+        let Some(i) = self.position(k) else {
+            return false;
+        };
+        let old = self.flags_at(i);
+        let new = f(old, &self.vals[i]);
+        if new != old {
+            self.set_flags_at(i, new);
+        }
+        true
+    }
+    pub fn reserve_exact(&mut self, n: usize) {
+        self.vals.reserve_exact(n);
     }
     pub fn position(&self, k: &PropKey) -> Option<usize> {
         match &self.keys {
@@ -249,51 +401,71 @@ impl PropMap {
             at: self.position(k).map_or(ABSENT, |i| i as u32),
         }
     }
-    pub fn get(&self, k: &PropKey) -> Option<&Prop> {
-        self.position(k).map(|i| &self.vals[i])
+    pub fn get(&self, k: &PropKey) -> Option<PropRef<'_>> {
+        let i = self.position(k)?;
+        Some(PropRef {
+            slot: &self.vals[i],
+            flags: self.flags_at(i),
+        })
     }
     pub fn key_at(&self, i: usize) -> Option<&PropKey> {
         self.keys().get(i)
     }
-    pub fn at_mut(&mut self, i: usize) -> &mut Prop {
+    #[inline]
+    pub fn at_mut(&mut self, i: usize) -> &mut Slot {
         &mut self.vals[i]
     }
-    pub fn at(&self, i: usize) -> &Prop {
+    #[inline]
+    pub fn at(&self, i: usize) -> &Slot {
         &self.vals[i]
     }
-    pub fn get_mut(&mut self, k: &PropKey) -> Option<&mut Prop> {
-        self.position(k).map(move |i| &mut self.vals[i])
+    pub fn set_at(&mut self, i: usize, p: Prop) {
+        self.vals[i] = p.slot;
+        self.set_flags_at(i, p.flags);
+    }
+    pub fn get_slot_mut(&mut self, k: &PropKey) -> Option<&mut Slot> {
+        let i = self.position(k)?;
+        Some(&mut self.vals[i])
     }
     pub fn contains(&self, k: &PropKey) -> bool {
         self.position(k).is_some()
     }
+    fn flags_vec(&self) -> Vec<u8> {
+        match &self.keys {
+            Keys::None => Vec::new(),
+            Keys::Shared(s) => s.flags.clone(),
+            Keys::Own(o) => o.flags.clone(),
+        }
+    }
     pub fn insert(&mut self, k: PropKey, p: Prop) {
-        // a list that some object continued with `k` has no `k` yet
+        // a list that some object continued with `(k, flags)` has no `k` yet
         let next = match &self.keys {
-            Keys::None => FIRST.with(|f| f.borrow_mut().find(&k)),
-            Keys::Shared(s) => s.next.borrow_mut().find(&k),
+            Keys::None => FIRST.with(|f| f.borrow_mut().find(&k, p.flags)),
+            Keys::Shared(s) => s.next.borrow_mut().find(&k, p.flags),
             Keys::Own(_) => None,
         };
         if let Some(s) = next {
             self.keys = Keys::Shared(s);
-            self.vals.push(p);
+            self.vals.push(p.slot);
             return;
         }
         if let Some(i) = self.position(&k) {
-            self.vals[i] = p;
+            self.vals[i] = p.slot;
+            self.set_flags_at(i, p.flags);
             return;
         }
-        self.vals.push(p);
+        self.vals.push(p.slot);
         let longer = match &mut self.keys {
-            Keys::None => FIRST.with(|f| f.borrow_mut().add(None, k.clone())),
+            Keys::None => FIRST.with(|f| f.borrow_mut().add(None, k.clone(), p.flags)),
             Keys::Shared(s) if s.keys.len() < MAX_SHARED => {
-                s.next.borrow_mut().add(Some(s), k.clone())
+                s.next.borrow_mut().add(Some(s), k.clone(), p.flags)
             }
             Keys::Shared(_) => None,
             Keys::Own(o) => {
                 if let Some(ix) = &mut o.index {
                     ix.insert(k.clone(), o.keys.len() as u32);
                 }
+                o.push_flags(p.flags);
                 o.keys.push(k);
                 o.id = new_id();
                 if o.index.is_none() && o.keys.len() >= INDEX_AT {
@@ -307,32 +479,58 @@ impl PropMap {
             None => {
                 let mut keys = self.keys().to_vec();
                 keys.push(k);
-                Keys::Own(OwnKeys::new(keys))
+                let mut flags = self.flags_vec();
+                if p.flags != WEC || !flags.is_empty() {
+                    if flags.is_empty() {
+                        flags.resize(keys.len() - 1, WEC);
+                    }
+                    flags.push(p.flags);
+                }
+                Keys::Own(OwnKeys::new(keys, flags))
             }
         };
     }
     pub fn remove(&mut self, k: &PropKey) -> Option<Prop> {
         let i = self.position(k)?;
+        let flags = self.flags_at(i);
         if let Keys::Own(o) = &mut self.keys {
             o.keys.remove(i);
+            if !o.flags.is_empty() {
+                o.flags.remove(i);
+            }
             o.set_index();
         } else {
             let mut keys = self.keys().to_vec();
             keys.remove(i);
-            self.keys = Keys::Own(OwnKeys::new(keys));
+            let mut flags_vec = self.flags_vec();
+            if !flags_vec.is_empty() {
+                flags_vec.remove(i);
+            }
+            self.keys = Keys::Own(OwnKeys::new(keys, flags_vec));
         }
-        Some(self.vals.remove(i))
+        Some(Prop {
+            slot: self.vals.remove(i),
+            flags,
+        })
     }
-    pub fn iter(&self) -> impl Iterator<Item = (&PropKey, &Prop)> {
-        self.keys().iter().zip(self.vals.iter())
-    }
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&PropKey, &mut Prop)> {
-        let keys = match &self.keys {
-            Keys::None => &[][..],
-            Keys::Shared(s) => &s.keys,
-            Keys::Own(o) => &o.keys,
+    pub fn iter(&self) -> impl Iterator<Item = (&PropKey, PropRef<'_>)> {
+        let (keys, flags): (&[PropKey], &[u8]) = match &self.keys {
+            Keys::None => (&[], &[]),
+            Keys::Shared(s) => (&s.keys, &s.flags),
+            Keys::Own(o) => (&o.keys, &o.flags),
         };
-        keys.iter().zip(self.vals.iter_mut())
+        keys.iter()
+            .zip(self.vals.iter())
+            .enumerate()
+            .map(move |(i, (k, slot))| {
+                (
+                    k,
+                    PropRef {
+                        slot,
+                        flags: if flags.is_empty() { WEC } else { flags[i] },
+                    },
+                )
+            })
     }
     pub fn keys(&self) -> &[PropKey] {
         match &self.keys {
@@ -420,5 +618,50 @@ mod tests {
             shared(&&m)
         });
         assert!(again);
+    }
+
+    #[test]
+    fn shape_flags_and_ic_invalidation() {
+        let k1 = PropKey::index(1);
+        let k2 = PropKey::index(2);
+        let k3 = PropKey::index(3);
+        let mut a = PropMap::default();
+        let mut b = PropMap::default();
+        a.insert(k1.clone(), Prop::data(Value::Num(1.0), WEC));
+        b.insert(k1.clone(), Prop::data(Value::Num(2.0), WEC));
+        assert!(a.all_wec() && b.all_wec());
+        assert_eq!(a.list_id(), b.list_id());
+        // Different flags produce distinct shapes and invalidate Site ICs.
+        let mut c = PropMap::default();
+        c.insert(k1.clone(), Prop::data(Value::Num(3.0), CONFIGURABLE));
+        assert!(!c.all_wec());
+        assert_ne!(a.list_id(), c.list_id());
+        let mut d = PropMap::default();
+        d.insert(k1.clone(), Prop::data(Value::Num(4.0), CONFIGURABLE));
+        assert_eq!(c.list_id(), d.list_id());
+        // Changing flags on an existing key updates id and preserves other keys' flags.
+        let old_id = a.list_id();
+        a.insert(k2.clone(), Prop::data(Value::Num(20.0), ENUMERABLE));
+        a.insert(k3.clone(), Prop::data(Value::Num(30.0), 0));
+        assert_eq!(a.get(&k1).unwrap().flags, WEC);
+        assert_eq!(a.get(&k2).unwrap().flags, ENUMERABLE);
+        assert_eq!(a.get(&k3).unwrap().flags, 0);
+        let id_before = a.list_id();
+        assert_ne!(old_id, id_before);
+        a.set_flags_at(0, WRITABLE);
+        assert_ne!(a.list_id(), id_before);
+        assert_eq!(a.get(&k1).unwrap().flags, WRITABLE);
+        assert_eq!(a.get(&k2).unwrap().flags, ENUMERABLE);
+        assert_eq!(a.get(&k3).unwrap().flags, 0);
+        // Removing middle key keeps remaining flags aligned.
+        let rem = a.remove(&k2).unwrap();
+        assert_eq!(rem.flags, ENUMERABLE);
+        assert_eq!(a.get(&k1).unwrap().flags, WRITABLE);
+        assert_eq!(a.get(&k3).unwrap().flags, 0);
+        // Overwriting an existing key with new flags updates id and flags.
+        let id_pre_ow = a.list_id();
+        a.insert(k1.clone(), Prop::data(Value::Num(99.0), 0));
+        assert_ne!(a.list_id(), id_pre_ow);
+        assert_eq!(a.get(&k1).unwrap().flags, 0);
     }
 }

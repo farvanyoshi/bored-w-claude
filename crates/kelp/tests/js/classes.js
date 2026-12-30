@@ -352,6 +352,23 @@ test("#x in respects relational precedence and no_in", () => {
   }
 });
 
+test("default derived constructor does not invoke Array.prototype[Symbol.iterator]", () => {
+  let iterCalls = 0;
+  const orig = Array.prototype[Symbol.iterator];
+  Array.prototype[Symbol.iterator] = function () { iterCalls++; return orig.call(this); };
+  try {
+    let got;
+    class Base { constructor(a, b) { got = [a, b]; } }
+    class Sub extends Base {}
+    new Sub(1, 2);
+    eq(iterCalls, 0);
+    eq(got[0], 1);
+    eq(got[1], 2);
+  } finally {
+    Array.prototype[Symbol.iterator] = orig;
+  }
+});
+
 test("class static blocks have isolated var scopes", () => {
   let seen;
   class C {

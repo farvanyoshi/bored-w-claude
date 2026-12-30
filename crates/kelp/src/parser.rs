@@ -1291,9 +1291,43 @@ impl Parser {
     /// Is the `(` at the current token the start of arrow parameters?
     fn paren_is_arrow(&mut self) -> R<bool> {
         let st = self.lex.state();
-        // one entry per open bracket: true for a template's `${`
-        let mut open = vec![false];
         let mut ok = false;
+        let first = match self.lex.next() {
+            Ok(t) => t,
+            Err(_) => {
+                self.lex.restore(st);
+                return Ok(false);
+            }
+        };
+        let need_scan = match &first.t {
+            T::P(")") => {
+                if let Ok(n) = self.lex.next() {
+                    ok = n.t == T::P("=>") && !n.nl;
+                }
+                false
+            }
+            T::P("...") | T::P("[") | T::P("{") => true,
+            T::Ident(_) => match self.lex.next() {
+                Ok(n) if n.t == T::P(")") => {
+                    if let Ok(a) = self.lex.next() {
+                        ok = a.t == T::P("=>") && !a.nl;
+                    }
+                    false
+                }
+                Ok(n) => matches!(n.t, T::P(",") | T::P("=")),
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        if !need_scan {
+            self.lex.restore(st);
+            return Ok(ok);
+        }
+        // one entry per open bracket: true for a template's `${`
+        let mut open = match first.t {
+            T::P("[") | T::P("{") => vec![false, false],
+            _ => vec![false],
+        };
         // whether a `/` here starts a regular expression, not a division
         let mut operand = true;
         while let Ok(mut t) = self.lex.next() {
@@ -1676,23 +1710,10 @@ impl Parser {
             Some(c) => c,
             None => {
                 if extends.is_some() {
-                    // constructor(...args) { super(...args); }
-                    let args: Name = "args".into();
-                    let mut f = synth(
-                        vec![Stmt::Expr(
-                            Expr::SuperCall(
-                                vec![ArrElem {
-                                    expr: Expr::Ident(args.clone(), line),
-                                    spread: true,
-                                }],
-                                line,
-                            ),
-                            line,
-                        )],
+                    synth(
+                        vec![Stmt::Expr(Expr::SuperCallForward(line), line)],
                         FnKind::DerivedCtor,
-                    );
-                    f.rest = Some(Pattern::Ident(args, line));
-                    f
+                    )
                 } else {
                     synth(Vec::new(), FnKind::ClassCtor)
                 }
@@ -3012,6 +3033,44 @@ pub fn parse(src: &str) -> Result<Program, SyntaxError> {
     let program = Parser::new(src)?.parse_program()?;
     crate::early::check_program(&program)?;
     Ok(program)
+}
+
+/// Re-parse a single ordinary `function` that was already validated by
+/// `parse` + `early::check_program` during script load.
+pub fn parse_lazy_function(
+    src: &str,
+    strict: bool,
+    named_expr: bool,
+    line: u32,
+) -> Result<Function, SyntaxError> {
+    let _entry = crate::stack::Entry::new();
+    let mut lex = Lexer::new(src);
+    lex.set_line(line);
+    let tok = lex.next()?;
+    let mut p = Parser {
+        lex,
+        tok,
+        prev_end: 0,
+        strict,
+        ctx: Ctx::default(),
+        no_in: false,
+        sites: 0,
+        source: src.into(),
+        module: false,
+        has_tla: false,
+        imports: Vec::new(),
+        exports: Vec::new(),
+        requests: Vec::new(),
+    };
+    if !p.eat_kw("function")? {
+        return Err(p.err("Expected 'function'"));
+    }
+    let mut f = p.function(false, 0, line, false)?;
+    f.named_expr = named_expr;
+    if p.tok.t != T::Eof {
+        return Err(p.unexpected());
+    }
+    Ok(f)
 }
 
 #[cfg(test)]

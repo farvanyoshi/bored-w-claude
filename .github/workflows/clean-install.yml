@@ -21,6 +21,10 @@ on:
     paths: *paths
   workflow_dispatch:
 
+# the jobs only build and test what is checked out
+permissions:
+  contents: read
+
 concurrency:
   group: clean-install-${{ github.ref }}
   cancel-in-progress: true

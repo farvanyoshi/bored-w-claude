@@ -583,8 +583,7 @@ impl Vm {
                 env: None,
                 home: None,
                 fields: None,
-                this_val: None,
-                new_target: None,
+                arrow: None,
             })),
         )));
         let mark = self.temp_roots.len();

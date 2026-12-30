@@ -160,6 +160,8 @@ fn inflate_block(
                 return Err(CodecError::TooLarge);
             }
             out.push(sym as u8);
+            // past the end the reader yields zeros, which may decode for ever
+            br.check()?;
             continue;
         }
         if sym == 256 {
@@ -198,6 +200,14 @@ fn inflate_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_short_stream_is_not_decoded_for_ever() {
+        // 114 bytes the fuzzer found: their zero-bit tail decodes to output
+        let data = include_bytes!("../../cs-fuzz/corpus/inflate/cut-short-stream.in");
+        let result = decompress_partial(data, 1 << 20);
+        assert!(matches!(result, Err(CodecError::Truncated)), "{result:?}");
+    }
     #[test]
     fn stored_and_fixed() {
         // "Hello" in a stored block
