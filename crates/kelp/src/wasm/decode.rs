@@ -131,14 +131,42 @@ impl<'a> Reader<'a> {
         ValType::from_byte(b).ok_or_else(|| WasmError::compile("invalid value type"))
     }
 
-    fn block_type(&mut self) -> Result<BlockType, WasmError> {
-        let b = self.byte()?;
-        if b == 0x40 {
-            return Ok(BlockType::Empty);
+    fn s33_leb(&mut self) -> Result<i64, WasmError> {
+        let mut res = 0i64;
+        let mut shift = 0u32;
+        for i in 0..5 {
+            let b = self.byte()?;
+            if i == 4 {
+                // 33 bits fit in 5 bytes (35 bits): bits 5..=6 must match sign bit 4.
+                let high = b & 0x60;
+                let sign = b & 0x10;
+                if (sign == 0 && high != 0) || (sign != 0 && high != 0x60) {
+                    return Err(WasmError::compile("integer too large"));
+                }
+            }
+            res |= i64::from(b & 0x7F) << shift;
+            shift += 7;
+            if b & 0x80 == 0 {
+                if shift < 64 && (b & 0x40) != 0 {
+                    res |= !0i64 << shift;
+                }
+                return Ok(res);
+            }
         }
-        ValType::from_byte(b)
-            .map(BlockType::Val)
-            .ok_or_else(|| WasmError::compile("invalid block type"))
+        Err(WasmError::compile("integer representation too long"))
+    }
+
+    fn block_type(&mut self) -> Result<BlockType, WasmError> {
+        let v = self.s33_leb()?;
+        match v {
+            -64 => Ok(BlockType::Empty),
+            -1 => Ok(BlockType::Val(ValType::I32)),
+            -2 => Ok(BlockType::Val(ValType::I64)),
+            -3 => Ok(BlockType::Val(ValType::F32)),
+            -4 => Ok(BlockType::Val(ValType::F64)),
+            0..=0xFFFF_FFFF => Ok(BlockType::TypeIdx(v as u32)),
+            _ => Err(WasmError::compile("invalid block type")),
+        }
     }
 
     fn limits(&mut self) -> Result<Limits, WasmError> {
@@ -325,8 +353,8 @@ fn decode_types(s: &mut Reader, m: &mut Module) -> Result<(), WasmError> {
         for _ in 0..np {
             params.push(s.val_type()?);
         }
-        let nr = s.count(1, "result")?;
-        let mut results = Vec::with_capacity(nr);
+        let nr = s.count(MAX_LOCALS, "result")?;
+        let mut results = Vec::with_capacity(nr.min(64));
         for _ in 0..nr {
             results.push(s.val_type()?);
         }
