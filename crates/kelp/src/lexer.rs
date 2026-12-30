@@ -2,7 +2,7 @@
 //! context dependent, so the parser asks for them explicitly with
 //! [`Lexer::rescan_regex`] and [`Lexer::rescan_template`].
 
-use crate::unicode_data::{Prop, BINARY};
+use crate::unicode_data::{binary, Prop};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -110,9 +110,9 @@ const PUNCTS: &[&str] = &[
 /// sorted, inclusive ranges).
 fn has_property(c: char, cache: &OnceLock<&'static Prop>, name: &str) -> bool {
     let p = cache.get_or_init(|| {
-        BINARY
+        binary()
             .iter()
-            .find(|p| p.names.contains(&name))
+            .find(|p| p.names.iter().any(|n| &**n == name))
             .expect("property table")
     });
     let c = c as u32;
