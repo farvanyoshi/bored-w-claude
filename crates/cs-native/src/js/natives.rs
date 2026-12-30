@@ -1390,14 +1390,36 @@ fn n_controls(vm: &mut Vm, c: &Call) -> JsResult {
         Value::Undefined => None,
         _ => Some(arg_str(vm, c, 1)?),
     };
-    let d = doc(vm);
+    let st = host(vm);
+    let d = &st.page.as_ref().expect("page lent to the VM").doc;
+    let kept = &mut st.form_controls;
+    let key = (d.version, d.nodes.len(), d.form.associated.len());
+    if kept.key != Some(key) {
+        kept.key = Some(key);
+        kept.forms.clear();
+    }
+    let all = kept
+        .forms
+        .entry(form)
+        .or_insert_with(|| d.form_controls(form, false));
     let named = |n: &NodeId| match name.as_deref() {
         Some(k) => !k.is_empty() && ["id", "name"].iter().any(|a| d.attr(*n, a) == Some(k)),
         None => true,
     };
-    let mut found = d.form_controls(form, false);
-    found.retain(named);
+    let found = all.iter().copied().filter(named).collect();
     Ok(wrap_all(vm, found))
+}
+
+/// The controls of each form asked about, kept until the document changes.
+/// A form's named controls come before its own properties, so reading even
+/// `form.nodeType` asks for them: without this, a walk of the document each
+/// time.
+#[derive(Default)]
+pub(crate) struct FormControls {
+    /// `doc.version`, node count and form-associated element count when
+    /// filled.
+    key: Option<(u64, usize, usize)>,
+    forms: HashMap<NodeId, Vec<NodeId>>,
 }
 
 /// The named properties of the Window object: HTML elements with an `id`,
