@@ -3201,7 +3201,13 @@ fn config_file_keys_take_effect() {
             Duration::from_secs(20),
             |s| tabs_show(s, "ramp page") && s.pixel(990, 300)[3] == 255,
         );
-        t.pump(Duration::from_millis(500));
+        // the rest of the picture, however slowly it arrives
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut had = 0;
+        while had < t.raw.len() && Instant::now() < until {
+            had = t.raw.len();
+            t.pump(Duration::from_millis(500));
+        }
         sizes.push(sixel_bytes(&t.raw));
         t.send(b"q");
         t.wait_exit(Duration::from_secs(10));
