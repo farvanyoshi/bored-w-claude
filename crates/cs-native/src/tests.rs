@@ -842,6 +842,19 @@ fn storage_named_properties_are_live() {
     );
 }
 
+/// Only [`Engine::pump`] runs the page. Asking a tab what is new ran it
+/// too, so its scripts got three turns for every one of the browser's.
+#[test]
+fn only_pump_runs_the_page() {
+    let mut h = H::open(&[("index.html", "<title>before</title>")]);
+    h.js("setTimeout(() => document.title = 'after', 200); 0");
+    std::thread::sleep(Duration::from_millis(300));
+    h.tab.poll_events();
+    h.tab.take_damage();
+    assert_eq!(h.tab.title(), "before");
+    h.wait("the timer", |h| h.tab.title() == "after");
+}
+
 #[test]
 fn form_named_properties() {
     let mut h = H::open(&[(
