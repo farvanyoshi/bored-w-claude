@@ -131,14 +131,42 @@ impl<'a> Reader<'a> {
         ValType::from_byte(b).ok_or_else(|| WasmError::compile("invalid value type"))
     }
 
-    fn block_type(&mut self) -> Result<BlockType, WasmError> {
-        let b = self.byte()?;
-        if b == 0x40 {
-            return Ok(BlockType::Empty);
+    fn s33_leb(&mut self) -> Result<i64, WasmError> {
+        let mut res = 0i64;
+        let mut shift = 0u32;
+        for i in 0..5 {
+            let b = self.byte()?;
+            if i == 4 {
+                // 33 bits fit in 5 bytes (35 bits): bits 5..=6 must match sign bit 4.
+                let high = b & 0x60;
+                let sign = b & 0x10;
+                if (sign == 0 && high != 0) || (sign != 0 && high != 0x60) {
+                    return Err(WasmError::compile("integer too large"));
+                }
+            }
+            res |= i64::from(b & 0x7F) << shift;
+            shift += 7;
+            if b & 0x80 == 0 {
+                if shift < 64 && (b & 0x40) != 0 {
+                    res |= !0i64 << shift;
+                }
+                return Ok(res);
+            }
         }
-        ValType::from_byte(b)
-            .map(BlockType::Val)
-            .ok_or_else(|| WasmError::compile("invalid block type"))
+        Err(WasmError::compile("integer representation too long"))
+    }
+
+    fn block_type(&mut self) -> Result<BlockType, WasmError> {
+        let v = self.s33_leb()?;
+        match v {
+            -64 => Ok(BlockType::Empty),
+            -1 => Ok(BlockType::Val(ValType::I32)),
+            -2 => Ok(BlockType::Val(ValType::I64)),
+            -3 => Ok(BlockType::Val(ValType::F32)),
+            -4 => Ok(BlockType::Val(ValType::F64)),
+            0..=0xFFFF_FFFF => Ok(BlockType::TypeIdx(v as u32)),
+            _ => Err(WasmError::compile("invalid block type")),
+        }
     }
 
     fn limits(&mut self) -> Result<Limits, WasmError> {
@@ -217,6 +245,16 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn section_order(id: u8) -> Option<u8> {
+    match id {
+        1..=9 => Some(id),
+        12 => Some(10),
+        10 => Some(11),
+        11 => Some(12),
+        _ => None,
+    }
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Module, WasmError> {
     if bytes.len() > MAX_MODULE_BYTES {
         return Err(WasmError::compile("module exceeds size limit"));
@@ -230,7 +268,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module, WasmError> {
     }
 
     let mut module = Module::default();
-    let mut last_section = 0u8;
+    let mut last_order = 0u8;
     let mut seen_code = false;
     let mut num_func_decls = 0usize;
 
@@ -245,13 +283,13 @@ pub fn decode(bytes: &[u8]) -> Result<Module, WasmError> {
             let _name = s.name()?;
             continue;
         }
-        if id > 11 {
+        let Some(order) = section_order(id) else {
             return Err(WasmError::compile("invalid section id"));
-        }
-        if id <= last_section {
+        };
+        if order <= last_order {
             return Err(WasmError::compile("junk after last section"));
         }
-        last_section = id;
+        last_order = order;
 
         match id {
             1 => decode_types(&mut s, &mut module)?,
@@ -271,6 +309,10 @@ pub fn decode(bytes: &[u8]) -> Result<Module, WasmError> {
                 decode_code(&mut s, &mut module)?;
             }
             11 => decode_data(&mut s, &mut module)?,
+            12 => {
+                let dc = s.count(MAX_DATA_SEGS, "data count")? as u32;
+                module.data_count = Some(dc);
+            }
             _ => unreachable!(),
         }
 
@@ -289,6 +331,13 @@ pub fn decode(bytes: &[u8]) -> Result<Module, WasmError> {
             "function and code section have inconsistent lengths",
         ));
     }
+    if let Some(dc) = module.data_count {
+        if dc as usize != module.data.len() {
+            return Err(WasmError::compile(
+                "data count and data section have inconsistent lengths",
+            ));
+        }
+    }
     Ok(module)
 }
 
@@ -304,8 +353,8 @@ fn decode_types(s: &mut Reader, m: &mut Module) -> Result<(), WasmError> {
         for _ in 0..np {
             params.push(s.val_type()?);
         }
-        let nr = s.count(1, "result")?;
-        let mut results = Vec::with_capacity(nr);
+        let nr = s.count(MAX_LOCALS, "result")?;
+        let mut results = Vec::with_capacity(nr.min(64));
         for _ in 0..nr {
             results.push(s.val_type()?);
         }
@@ -416,18 +465,40 @@ fn decode_elems(s: &mut Reader, m: &mut Module) -> Result<(), WasmError> {
     let n = s.count(MAX_ELEMS, "element")?;
     m.elems.reserve(n.min(64));
     for _ in 0..n {
-        let table_idx = s.u32_leb()?;
-        let offset = s.const_expr()?;
+        let flags = s.u32_leb()?;
+        let mode = match flags {
+            0 => ElemMode::Active {
+                table_idx: 0,
+                offset: s.const_expr()?,
+            },
+            1 => {
+                if s.byte()? != 0x00 {
+                    return Err(WasmError::compile("invalid element kind"));
+                }
+                ElemMode::Passive
+            }
+            2 => {
+                let table_idx = s.u32_leb()?;
+                let offset = s.const_expr()?;
+                if s.byte()? != 0x00 {
+                    return Err(WasmError::compile("invalid element kind"));
+                }
+                ElemMode::Active { table_idx, offset }
+            }
+            3 => {
+                if s.byte()? != 0x00 {
+                    return Err(WasmError::compile("invalid element kind"));
+                }
+                ElemMode::Declarative
+            }
+            _ => return Err(WasmError::compile("invalid element segment flag")),
+        };
         let nf = s.count(MAX_FUNCS, "element function")?;
         let mut func_idxs = Vec::with_capacity(nf.min(64));
         for _ in 0..nf {
             func_idxs.push(s.u32_leb()?);
         }
-        m.elems.push(ElemSegment {
-            table_idx,
-            offset,
-            func_idxs,
-        });
+        m.elems.push(ElemSegment { mode, func_idxs });
     }
     Ok(())
 }
@@ -502,15 +573,23 @@ fn decode_data(s: &mut Reader, m: &mut Module) -> Result<(), WasmError> {
     let n = s.count(MAX_DATA_SEGS, "data")?;
     m.data.reserve(n.min(64));
     for _ in 0..n {
-        let mem_idx = s.u32_leb()?;
-        let offset = s.const_expr()?;
+        let flags = s.u32_leb()?;
+        let mode = match flags {
+            0 => DataMode::Active {
+                mem_idx: 0,
+                offset: s.const_expr()?,
+            },
+            1 => DataMode::Passive,
+            2 => {
+                let mem_idx = s.u32_leb()?;
+                let offset = s.const_expr()?;
+                DataMode::Active { mem_idx, offset }
+            }
+            _ => return Err(WasmError::compile("invalid data segment flag")),
+        };
         let len = s.u32_leb()? as usize;
         let data = s.slice(len)?.to_vec();
-        m.data.push(DataSegment {
-            mem_idx,
-            offset,
-            data,
-        });
+        m.data.push(DataSegment { mode, data });
     }
     Ok(())
 }
@@ -543,9 +622,11 @@ fn decode_instr(r: &mut Reader) -> Result<Instr, WasmError> {
         0x10 => Instr::Call(r.u32_leb()?),
         0x11 => {
             let ty = r.u32_leb()?;
-            let tbl = r.byte()?;
-            if tbl != 0x00 {
-                return Err(WasmError::compile("zero byte expected after call_indirect"));
+            let tbl = r.u32_leb()?;
+            if tbl != 0 {
+                return Err(WasmError::compile(
+                    "zero table index expected after call_indirect",
+                ));
             }
             Instr::CallIndirect(ty)
         }
@@ -730,6 +811,60 @@ fn decode_instr(r: &mut Reader) -> Result<Instr, WasmError> {
         0xBD => Instr::I64ReinterpretF64,
         0xBE => Instr::F32ReinterpretI32,
         0xBF => Instr::F64ReinterpretI64,
+        0xC0 => Instr::I32Extend8S,
+        0xC1 => Instr::I32Extend16S,
+        0xC2 => Instr::I64Extend8S,
+        0xC3 => Instr::I64Extend16S,
+        0xC4 => Instr::I64Extend32S,
+        0xFC => match r.u32_leb()? {
+            0 => Instr::I32TruncSatF32S,
+            1 => Instr::I32TruncSatF32U,
+            2 => Instr::I32TruncSatF64S,
+            3 => Instr::I32TruncSatF64U,
+            4 => Instr::I64TruncSatF32S,
+            5 => Instr::I64TruncSatF32U,
+            6 => Instr::I64TruncSatF64S,
+            7 => Instr::I64TruncSatF64U,
+            8 => {
+                let data_idx = r.u32_leb()?;
+                if r.byte()? != 0x00 {
+                    return Err(WasmError::compile("zero byte expected after memory.init"));
+                }
+                Instr::MemoryInit(data_idx)
+            }
+            9 => Instr::DataDrop(r.u32_leb()?),
+            10 => {
+                if r.byte()? != 0x00 || r.byte()? != 0x00 {
+                    return Err(WasmError::compile("zero bytes expected after memory.copy"));
+                }
+                Instr::MemoryCopy
+            }
+            11 => {
+                if r.byte()? != 0x00 {
+                    return Err(WasmError::compile("zero byte expected after memory.fill"));
+                }
+                Instr::MemoryFill
+            }
+            12 => {
+                let elem_idx = r.u32_leb()?;
+                if r.u32_leb()? != 0 {
+                    return Err(WasmError::compile(
+                        "zero table index expected after table.init",
+                    ));
+                }
+                Instr::TableInit(elem_idx)
+            }
+            13 => Instr::ElemDrop(r.u32_leb()?),
+            14 => {
+                if r.u32_leb()? != 0 || r.u32_leb()? != 0 {
+                    return Err(WasmError::compile(
+                        "zero table indices expected after table.copy",
+                    ));
+                }
+                Instr::TableCopy
+            }
+            sub => return Err(WasmError::compile(format!("illegal 0xfc sub-opcode {sub}"))),
+        },
 
         _ => return Err(WasmError::compile(format!("illegal opcode 0x{op:02x}"))),
     })

@@ -374,7 +374,7 @@ fn export_kind_name(desc: &ExportDesc) -> &'static str {
 struct TypedHostEnv<'a> {
     vm: &'a mut Vm,
     host_fns: Rc<RefCell<Vec<ObjRef>>>,
-    host_tys: Vec<Option<ValType>>,
+    host_tys: Vec<Box<[ValType]>>,
     sync_mems: Rc<RefCell<Vec<SyncMem>>>,
     err: Option<Value>,
 }
@@ -389,13 +389,13 @@ impl HostEnv for TypedHostEnv<'_> {
         Ok(())
     }
 
-    fn call_host(&mut self, id: u32, args: &[Val]) -> Result<Option<Val>, WasmError> {
+    fn call_host(&mut self, id: u32, args: &[Val]) -> Result<Vec<Val>, WasmError> {
         let fobj = *self
             .host_fns
             .borrow()
             .get(id as usize)
             .ok_or_else(|| WasmError::runtime("missing host function"))?;
-        let ret_ty = self.host_tys.get(id as usize).copied().flatten();
+        let ret_tys = self.host_tys.get(id as usize).map(|b| &**b).unwrap_or(&[]);
         let syncs = self.sync_mems.borrow().clone();
         for sm in &syncs {
             sm.sync_out(self.vm);
@@ -403,13 +403,36 @@ impl HostEnv for TypedHostEnv<'_> {
         let js_args: Vec<Value> = args.iter().map(|&v| wasm_to_js(v)).collect();
         let res = self.vm.call(&Value::Obj(fobj), Value::Undefined, &js_args);
         let out = match res {
-            Ok(v) => match ret_ty {
-                None => Ok(None),
-                Some(ty) => js_to_wasm(self.vm, &v, ty).map(Some).map_err(|e| {
-                    let msg = self.vm.error_text(&e);
-                    self.err = Some(e);
-                    WasmError::runtime(msg)
-                }),
+            Ok(v) => match ret_tys.len() {
+                0 => Ok(Vec::new()),
+                1 => js_to_wasm(self.vm, &v, ret_tys[0])
+                    .map(|w| vec![w])
+                    .map_err(|e| {
+                        let msg = self.vm.error_text(&e);
+                        self.err = Some(e);
+                        WasmError::runtime(msg)
+                    }),
+                n => {
+                    let convert = (|| -> Result<Vec<Val>, Value> {
+                        let items = self.vm.iterate_to_vec(&v)?;
+                        if items.len() != n {
+                            return self.vm.type_error(format!(
+                                "Expected {n} return values from host function, got {}",
+                                items.len()
+                            ));
+                        }
+                        let mut vals = Vec::with_capacity(n);
+                        for (item, &ty) in items.iter().zip(ret_tys) {
+                            vals.push(js_to_wasm(self.vm, item, ty)?);
+                        }
+                        Ok(vals)
+                    })();
+                    convert.map_err(|e| {
+                        let msg = self.vm.error_text(&e);
+                        self.err = Some(e);
+                        WasmError::runtime(msg)
+                    })
+                }
             },
             Err(e) => {
                 let msg = self.vm.error_text(&e);
@@ -461,7 +484,7 @@ fn exported_fn_call(vm: &mut Vm, c: &Call) -> JsResult {
                 .funcs
                 .iter()
                 .filter_map(|f| match f {
-                    FuncRef::Host { ty, .. } => Some(ty.results.first().copied()),
+                    FuncRef::Host { ty, .. } => Some(ty.results.clone()),
                     FuncRef::Wasm { .. } => None,
                 })
                 .collect()
@@ -482,8 +505,14 @@ fn exported_fn_call(vm: &mut Vm, c: &Call) -> JsResult {
         sm.sync_out(vm);
     }
     match res {
-        Ok(Some(v)) => Ok(wasm_to_js(v)),
-        Ok(None) => Ok(Value::Undefined),
+        Ok(vs) => match vs.len() {
+            0 => Ok(Value::Undefined),
+            1 => Ok(wasm_to_js(vs[0])),
+            _ => {
+                let items = vs.into_iter().map(wasm_to_js).collect();
+                Ok(Value::Obj(vm.new_array(items)))
+            }
+        },
         Err(e) => {
             if let Some(js_err) = saved_err {
                 Err(js_err)
@@ -631,7 +660,7 @@ fn instantiate_module(vm: &mut Vm, module: Rc<Module>, import_obj: Value) -> Res
                 } else {
                     let id = host_fns.borrow().len() as u32;
                     host_fns.borrow_mut().push(fo);
-                    host_tys.push(ty.results.first().copied());
+                    host_tys.push(ty.results.clone());
                     imports.funcs.push(FuncRef::Host { id, ty });
                 }
             }

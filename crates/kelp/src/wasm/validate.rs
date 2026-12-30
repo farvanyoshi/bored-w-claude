@@ -100,11 +100,13 @@ pub fn validate(m: &mut Module) -> Result<(), WasmError> {
 
     // Validate element segments.
     for el in &m.elems {
-        if el.table_idx != 0 || el.table_idx as usize >= total_tables {
-            return Err(WasmError::compile("unknown table in element segment"));
-        }
-        if validate_const_expr(el.offset, &imported_globals)? != ValType::I32 {
-            return Err(WasmError::compile("element offset must be i32"));
+        if let ElemMode::Active { table_idx, offset } = el.mode {
+            if table_idx != 0 || table_idx as usize >= total_tables {
+                return Err(WasmError::compile("unknown table in element segment"));
+            }
+            if validate_const_expr(offset, &imported_globals)? != ValType::I32 {
+                return Err(WasmError::compile("element offset must be i32"));
+            }
         }
         for &fi in &el.func_idxs {
             if fi as usize >= total_funcs {
@@ -115,11 +117,13 @@ pub fn validate(m: &mut Module) -> Result<(), WasmError> {
 
     // Validate data segments.
     for d in &m.data {
-        if d.mem_idx != 0 || d.mem_idx as usize >= total_memories {
-            return Err(WasmError::compile("unknown memory in data segment"));
-        }
-        if validate_const_expr(d.offset, &imported_globals)? != ValType::I32 {
-            return Err(WasmError::compile("data offset must be i32"));
+        if let DataMode::Active { mem_idx, offset } = d.mode {
+            if mem_idx != 0 || mem_idx as usize >= total_memories {
+                return Err(WasmError::compile("unknown memory in data segment"));
+            }
+            if validate_const_expr(offset, &imported_globals)? != ValType::I32 {
+                return Err(WasmError::compile("data offset must be i32"));
+            }
         }
     }
 
@@ -151,6 +155,8 @@ pub fn validate(m: &mut Module) -> Result<(), WasmError> {
         globals: &all_globals,
         has_mem,
         has_table,
+        data_count: m.data_count,
+        num_elems: m.elems.len(),
     };
 
     for (idx, body) in m.codes.iter_mut().enumerate() {
@@ -204,6 +210,8 @@ struct Ctx<'a> {
     globals: &'a [GlobalType],
     has_mem: bool,
     has_table: bool,
+    data_count: Option<u32>,
+    num_elems: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,7 +225,8 @@ enum FrameKind {
 
 struct CtrlFrame {
     kind: FrameKind,
-    result: Option<ValType>,
+    params: Box<[ValType]>,
+    results: Box<[ValType]>,
     height: usize,
     unreachable: bool,
     start_pc: usize,
@@ -225,10 +234,10 @@ struct CtrlFrame {
 }
 
 impl CtrlFrame {
-    fn label_type(&self) -> Option<ValType> {
+    fn label_types(&self) -> &[ValType] {
         match self.kind {
-            FrameKind::Loop => None,
-            _ => self.result,
+            FrameKind::Loop => &self.params,
+            _ => &self.results,
         }
     }
 }
@@ -269,23 +278,30 @@ impl Validator {
         }
     }
 
-    fn pop_opt(&mut self, expected: Option<ValType>) -> Result<(), WasmError> {
-        if let Some(ty) = expected {
+    fn pop_vals(&mut self, expected: &[ValType]) -> Result<(), WasmError> {
+        for &ty in expected.iter().rev() {
             self.pop_val(ty)?;
         }
         Ok(())
     }
 
-    fn push_opt(&mut self, ty: Option<ValType>) {
-        if let Some(t) = ty {
+    fn push_vals(&mut self, tys: &[ValType]) {
+        for &t in tys {
             self.push_val(t);
         }
     }
 
-    fn push_ctrl(&mut self, kind: FrameKind, result: Option<ValType>, start_pc: usize) {
+    fn push_ctrl(
+        &mut self,
+        kind: FrameKind,
+        params: Box<[ValType]>,
+        results: Box<[ValType]>,
+        start_pc: usize,
+    ) {
         self.ctrls.push(CtrlFrame {
             kind,
-            result,
+            params,
+            results,
             height: self.vals.len(),
             unreachable: false,
             start_pc,
@@ -294,14 +310,13 @@ impl Validator {
     }
 
     fn pop_ctrl(&mut self) -> Result<CtrlFrame, WasmError> {
-        let (result, height) = {
-            let top = self
-                .ctrls
-                .last()
-                .ok_or_else(|| WasmError::compile("empty control stack"))?;
-            (top.result, top.height)
-        };
-        self.pop_opt(result)?;
+        let frame = self
+            .ctrls
+            .last()
+            .ok_or_else(|| WasmError::compile("empty control stack"))?;
+        let results = frame.results.clone();
+        let height = frame.height;
+        self.pop_vals(&results)?;
         if self.vals.len() != height {
             return Err(WasmError::compile(
                 "type mismatch: values left on stack at block end",
@@ -320,13 +335,29 @@ impl Validator {
         Ok(())
     }
 
-    fn label_type(&self, depth: u32) -> Result<Option<ValType>, WasmError> {
+    fn label_types(&self, depth: u32) -> Result<&[ValType], WasmError> {
         let idx = self
             .ctrls
             .len()
             .checked_sub(1 + depth as usize)
             .ok_or_else(|| WasmError::compile("unknown label"))?;
-        Ok(self.ctrls[idx].label_type())
+        Ok(self.ctrls[idx].label_types())
+    }
+}
+
+fn block_sig(
+    bt: BlockType,
+    types: &[FuncType],
+) -> Result<(Box<[ValType]>, Box<[ValType]>), WasmError> {
+    match bt {
+        BlockType::Empty => Ok((Box::new([]), Box::new([]))),
+        BlockType::Val(t) => Ok((Box::new([]), Box::new([t]))),
+        BlockType::TypeIdx(ti) => {
+            let ft = types
+                .get(ti as usize)
+                .ok_or_else(|| WasmError::compile("unknown type in block"))?;
+            Ok((ft.params.clone(), ft.results.clone()))
+        }
     }
 }
 
@@ -335,12 +366,11 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
     locals.extend_from_slice(&fty.params);
     locals.extend_from_slice(&body.locals);
 
-    let func_res = fty.results.first().copied();
     let mut v = Validator {
         vals: Vec::new(),
         ctrls: Vec::new(),
     };
-    v.push_ctrl(FrameKind::Func, func_res, 0);
+    v.push_ctrl(FrameKind::Func, Box::new([]), fty.results.clone(), 0);
 
     let code_len = body.code.len();
     body.targets.clear();
@@ -353,26 +383,26 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
             Instr::Unreachable => v.unreachable()?,
             Instr::Nop => {}
             Instr::Block(bt) => {
-                let res = match bt {
-                    BlockType::Empty => None,
-                    BlockType::Val(t) => Some(*t),
-                };
-                v.push_ctrl(FrameKind::Block, res, pc);
+                let (params, results) = block_sig(*bt, ctx.types)?;
+                v.pop_vals(&params)?;
+                v.push_ctrl(FrameKind::Block, params, results, pc);
+                let pushed = v.ctrls.last().unwrap().params.clone();
+                v.push_vals(&pushed);
             }
             Instr::Loop(bt) => {
-                let res = match bt {
-                    BlockType::Empty => None,
-                    BlockType::Val(t) => Some(*t),
-                };
-                v.push_ctrl(FrameKind::Loop, res, pc);
+                let (params, results) = block_sig(*bt, ctx.types)?;
+                v.pop_vals(&params)?;
+                v.push_ctrl(FrameKind::Loop, params, results, pc);
+                let pushed = v.ctrls.last().unwrap().params.clone();
+                v.push_vals(&pushed);
             }
             Instr::If(bt) => {
                 v.pop_val(ValType::I32)?;
-                let res = match bt {
-                    BlockType::Empty => None,
-                    BlockType::Val(t) => Some(*t),
-                };
-                v.push_ctrl(FrameKind::If, res, pc);
+                let (params, results) = block_sig(*bt, ctx.types)?;
+                v.pop_vals(&params)?;
+                v.push_ctrl(FrameKind::If, params, results, pc);
+                let pushed = v.ctrls.last().unwrap().params.clone();
+                v.push_vals(&pushed);
             }
             Instr::Else => {
                 let frame = v.pop_ctrl()?;
@@ -380,10 +410,12 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
                     return Err(WasmError::compile("else without matching if"));
                 }
                 body.targets[frame.start_pc] = pc as u32;
-                v.push_ctrl(FrameKind::Else, frame.result, frame.start_pc);
+                let params = frame.params.clone();
+                v.push_ctrl(FrameKind::Else, frame.params, frame.results, frame.start_pc);
                 if let Some(top) = v.ctrls.last_mut() {
                     top.else_pc = Some(pc);
                 }
+                v.push_vals(&params);
             }
             Instr::End => {
                 let frame = v.pop_ctrl()?;
@@ -392,10 +424,10 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
                         body.targets[frame.start_pc] = pc as u32;
                     }
                     FrameKind::If => {
-                        // If without else must have empty result type.
-                        if frame.result.is_some() {
+                        // If without else must preserve its input stack type.
+                        if frame.params != frame.results {
                             return Err(WasmError::compile(
-                                "type mismatch: if without else cannot return a value",
+                                "type mismatch: if without else parameter/result mismatch",
                             ));
                         }
                         body.targets[frame.start_pc] = pc as u32;
@@ -413,32 +445,32 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
                         }
                     }
                 }
-                v.push_opt(frame.result);
+                v.push_vals(&frame.results);
             }
             Instr::Br(d) => {
-                let lty = v.label_type(*d)?;
-                v.pop_opt(lty)?;
+                let lt = v.label_types(*d)?.to_vec();
+                v.pop_vals(&lt)?;
                 v.unreachable()?;
             }
             Instr::BrIf(d) => {
                 v.pop_val(ValType::I32)?;
-                let lty = v.label_type(*d)?;
-                v.pop_opt(lty)?;
-                v.push_opt(lty);
+                let lt = v.label_types(*d)?.to_vec();
+                v.pop_vals(&lt)?;
+                v.push_vals(&lt);
             }
             Instr::BrTable(bt) => {
                 v.pop_val(ValType::I32)?;
-                let def_ty = v.label_type(bt.default)?;
+                let def_ty = v.label_types(bt.default)?.to_vec();
                 for &t in &bt.targets {
-                    if v.label_type(t)? != def_ty {
+                    if v.label_types(t)? != def_ty.as_slice() {
                         return Err(WasmError::compile("br_table target type mismatch"));
                     }
                 }
-                v.pop_opt(def_ty)?;
+                v.pop_vals(&def_ty)?;
                 v.unreachable()?;
             }
             Instr::Return => {
-                v.pop_opt(func_res)?;
+                v.pop_vals(&fty.results)?;
                 v.unreachable()?;
             }
             Instr::Call(fi) => {
@@ -686,6 +718,76 @@ fn validate_body(ctx: &Ctx, fty: &FuncType, body: &mut FuncBody) -> Result<(), W
             Instr::I64ReinterpretF64 => unop(&mut v, ValType::F64, ValType::I64)?,
             Instr::F32ReinterpretI32 => unop(&mut v, ValType::I32, ValType::F32)?,
             Instr::F64ReinterpretI64 => unop(&mut v, ValType::I64, ValType::F64)?,
+            Instr::I32Extend8S | Instr::I32Extend16S => unop(&mut v, ValType::I32, ValType::I32)?,
+            Instr::I64Extend8S | Instr::I64Extend16S | Instr::I64Extend32S => {
+                unop(&mut v, ValType::I64, ValType::I64)?
+            }
+            Instr::I32TruncSatF32S | Instr::I32TruncSatF32U => {
+                unop(&mut v, ValType::F32, ValType::I32)?
+            }
+            Instr::I32TruncSatF64S | Instr::I32TruncSatF64U => {
+                unop(&mut v, ValType::F64, ValType::I32)?
+            }
+            Instr::I64TruncSatF32S | Instr::I64TruncSatF32U => {
+                unop(&mut v, ValType::F32, ValType::I64)?
+            }
+            Instr::I64TruncSatF64S | Instr::I64TruncSatF64U => {
+                unop(&mut v, ValType::F64, ValType::I64)?
+            }
+            Instr::MemoryInit(di) => {
+                if !ctx.has_mem {
+                    return Err(WasmError::compile("unknown memory"));
+                }
+                let dc = ctx
+                    .data_count
+                    .ok_or_else(|| WasmError::compile("data count section required"))?;
+                if *di >= dc {
+                    return Err(WasmError::compile("unknown data segment"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
+            Instr::DataDrop(di) => {
+                let dc = ctx
+                    .data_count
+                    .ok_or_else(|| WasmError::compile("data count section required"))?;
+                if *di >= dc {
+                    return Err(WasmError::compile("unknown data segment"));
+                }
+            }
+            Instr::MemoryCopy | Instr::MemoryFill => {
+                if !ctx.has_mem {
+                    return Err(WasmError::compile("unknown memory"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
+            Instr::TableInit(ei) => {
+                if !ctx.has_table {
+                    return Err(WasmError::compile("unknown table"));
+                }
+                if (*ei as usize) >= ctx.num_elems {
+                    return Err(WasmError::compile("unknown elem segment"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
+            Instr::ElemDrop(ei) => {
+                if (*ei as usize) >= ctx.num_elems {
+                    return Err(WasmError::compile("unknown elem segment"));
+                }
+            }
+            Instr::TableCopy => {
+                if !ctx.has_table {
+                    return Err(WasmError::compile("unknown table"));
+                }
+                for _ in 0..3 {
+                    v.pop_val(ValType::I32)?;
+                }
+            }
         }
     }
 

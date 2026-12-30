@@ -13,5 +13,11 @@ path = "src/bin/kelp.rs"
 name = "test262"
 path = "src/bin/test262.rs"
 
+[dependencies]
+cs-codec.workspace = true
+
+[build-dependencies]
+cs-codec.workspace = true
+
 [lints]
 workspace = true

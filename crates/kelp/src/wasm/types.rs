@@ -33,6 +33,7 @@ impl ValType {
 pub enum BlockType {
     Empty,
     Val(ValType),
+    TypeIdx(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -107,17 +108,28 @@ pub struct GlobalDef {
     pub init: ConstExpr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ElemMode {
+    Active { table_idx: u32, offset: ConstExpr },
+    Passive,
+    Declarative,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElemSegment {
-    pub table_idx: u32,
-    pub offset: ConstExpr,
+    pub mode: ElemMode,
     pub func_idxs: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DataMode {
+    Active { mem_idx: u32, offset: ConstExpr },
+    Passive,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataSegment {
-    pub mem_idx: u32,
-    pub offset: ConstExpr,
+    pub mode: DataMode,
     pub data: Vec<u8>,
 }
 
@@ -400,6 +412,29 @@ pub enum Instr {
     I64ReinterpretF64,
     F32ReinterpretI32,
     F64ReinterpretI64,
+    // Sign-extension ops (0xC0..=0xC4)
+    I32Extend8S,
+    I32Extend16S,
+    I64Extend8S,
+    I64Extend16S,
+    I64Extend32S,
+    // Non-trapping (saturating) float-to-int conversions (0xFC 0x00..=0x07)
+    I32TruncSatF32S,
+    I32TruncSatF32U,
+    I32TruncSatF64S,
+    I32TruncSatF64U,
+    I64TruncSatF32S,
+    I64TruncSatF32U,
+    I64TruncSatF64S,
+    I64TruncSatF64U,
+    // Bulk memory & table ops (0xFC 0x08..=0x0E)
+    MemoryInit(u32),
+    DataDrop(u32),
+    MemoryCopy,
+    MemoryFill,
+    TableInit(u32),
+    ElemDrop(u32),
+    TableCopy,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -414,6 +449,7 @@ pub struct Module {
     pub exports: Vec<Export>,
     pub start: Option<u32>,
     pub elems: Vec<ElemSegment>,
+    pub data_count: Option<u32>,
     pub codes: Vec<FuncBody>,
     pub data: Vec<DataSegment>,
     /// Total imported counts cached for fast index lookup.
