@@ -268,6 +268,8 @@ pub(crate) struct AbsBox<'a> {
     /// Its containing block runs right to left.
     pub rtl: bool,
     pub at: AbsAt,
+    /// Its containing block is only this part of the grid `cb` is.
+    pub area: Option<grid::Area>,
 }
 
 /// Where an absolutely positioned box goes in the room of its static
@@ -372,7 +374,7 @@ impl<'a> Ctx<'a> {
         rtl: bool,
     ) -> Fragment {
         let start = if rtl { 1.0 } else { 0.0 };
-        self.defer_abs_at(b, cb, pos, rtl, [(start, false), (0.0, false)])
+        self.defer_abs_at(b, cb, pos, rtl, [(start, false), (0.0, false)], None)
     }
 
     fn defer_abs_at(
@@ -382,6 +384,7 @@ impl<'a> Ctx<'a> {
         (x, y): (f32, f32),
         rtl: bool,
         at: AbsAt,
+        area: Option<(Option<NodeId>, grid::Area)>,
     ) -> Fragment {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
@@ -392,7 +395,15 @@ impl<'a> Ctx<'a> {
         } else {
             cb
         };
-        self.abs.borrow_mut().push(AbsBox { b, id, cb, rtl, at });
+        let area = area.and_then(|(grid, area)| (cb.is_some() && cb == grid).then_some(area));
+        self.abs.borrow_mut().push(AbsBox {
+            b,
+            id,
+            cb,
+            rtl,
+            at,
+            area,
+        });
         Fragment::new(
             b.node,
             b.style.clone(),
@@ -424,8 +435,17 @@ impl AbsAmong {
         self.negative += usize::from(order < 0);
     }
 
-    pub(crate) fn positioned<'a>(&mut self, ctx: &Ctx<'a>, b: &'a LBox, at: AbsAt, rtl: bool) {
-        let f = ctx.defer_abs_at(b, ctx.nearest_positioned(), (0.0, 0.0), rtl, at);
+    /// `area`: what the grid with this node is as its containing block.
+    pub(crate) fn positioned<'a>(
+        &mut self,
+        ctx: &Ctx<'a>,
+        b: &'a LBox,
+        at: AbsAt,
+        rtl: bool,
+        area: Option<(Option<NodeId>, grid::Area)>,
+    ) {
+        let cb = ctx.nearest_positioned();
+        let f = ctx.defer_abs_at(b, cb, (0.0, 0.0), rtl, at, area);
         self.found.push((self.zero, f));
     }
 
@@ -648,8 +668,12 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
             // an inline box without a line has no fragment
             let cb = ab.cb.and_then(|n| cbs.get(&n)).copied();
             let loose = cb.is_none();
-            let cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
-            let mut f = block::layout_abs(ctx, ab.b, cb, stat, ab.at, ab.rtl);
+            let mut cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
+            let (whole, mut stat) = (cb, stat);
+            if let Some(area) = &ab.area {
+                area.apply(&mut cb, &mut stat);
+            }
+            let mut f = block::layout_abs(ctx, ab.b, (cb, whole), stat, ab.at, ab.rtl);
             f.fixed = fixed && !in_fixed;
             done.insert(ab.id, (f, loose));
         }

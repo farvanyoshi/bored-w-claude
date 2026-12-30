@@ -64,8 +64,9 @@ pub(crate) fn align_box(
     match al {
         Align::Center => (start + end) / 2.0,
         Align::FlexEnd => end,
+        // (a last baseline that nothing shares is at the end)
         Align::Start if rev => end,
-        Align::End if !rev => end,
+        Align::End | Align::LastBaseline if !rev => end,
         _ => start,
     }
 }
@@ -81,6 +82,41 @@ pub(crate) fn side(align: Align, own: bool, right: bool) -> Align {
         Align::Left => pick(right),
         Align::Right => pick(!right),
         a => a,
+    }
+}
+
+/// The baselines of a container: the one that items in its first or last
+/// line or row are aligned to, else that of the first or last item with one,
+/// else the bottom of the first or last item.
+#[derive(Default)]
+pub(crate) struct Baselines {
+    first: Option<(u8, f32)>,
+    last: Option<(u8, f32)>,
+}
+
+impl Baselines {
+    /// Note the next item, `h` tall at `y`, with its first and last baseline;
+    /// `ends`: whether it is in the first line, and in the last.
+    pub(crate) fn item(
+        &mut self,
+        al: Align,
+        (y, h): (f32, f32),
+        (first, last): (Option<f32>, Option<f32>),
+        ends: (bool, bool),
+    ) {
+        let rank = |shared: bool, own: bool| if shared { 2 } else { own.into() };
+        let r = rank(al == Align::Baseline && ends.0, first.is_some());
+        if self.first.is_none_or(|(s, _)| r > s) {
+            self.first = Some((r, y + first.unwrap_or(h)));
+        }
+        let r = rank(al == Align::LastBaseline && ends.1, last.is_some());
+        if self.last.is_none_or(|(s, _)| r >= s) {
+            self.last = Some((r, y + last.unwrap_or(h)));
+        }
+    }
+
+    pub(crate) fn of_container(self) -> (Option<f32>, Option<f32>) {
+        (self.first.map(|v| v.1), self.last.map(|v| v.1))
     }
 }
 

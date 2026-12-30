@@ -378,7 +378,6 @@ pub enum Align {
     SafeEnd,
     SafeFlexEnd,
     Baseline,
-    /// Only from `justify-self`.
     LastBaseline,
 }
 
@@ -1199,20 +1198,25 @@ fn align(s: &str) -> Option<Align> {
         "safe center" => Align::SafeCenter,
         "safe end" => Align::SafeEnd,
         "safe flex-end" => Align::SafeFlexEnd,
-        "baseline" | "first" | "last" => Align::Baseline,
+        "baseline" | "first" => Align::Baseline,
+        "last" | "last baseline" => Align::LastBaseline,
         _ => return None,
     })
 }
 
-/// The keyword of an alignment property. `safe` is kept where it matters.
+/// The keyword of an alignment property. `safe` is kept where it matters,
+/// and `last`.
 fn align_kw(items: &[&Cv]) -> Option<String> {
     let k = items
         .iter()
         .rev()
         .find_map(|c| kw(c).filter(|k| k != "legacy"))?;
-    let safe = matches!(k.as_str(), "center" | "end" | "flex-end")
-        && items.first().and_then(|c| kw(c)).as_deref() == Some("safe");
-    Some(if safe { format!("safe {k}") } else { k })
+    let first = items.first().and_then(|c| kw(c));
+    Some(match (first.as_deref(), k.as_str()) {
+        (Some("safe"), "center" | "end" | "flex-end") => format!("safe {k}"),
+        (Some("last"), "baseline") => "last baseline".into(),
+        _ => k,
+    })
 }
 
 /// The same for `justify-items` and `justify-self`.
@@ -3370,10 +3374,8 @@ impl ComputedStyle {
                 set!(k.and_then(|k| align_x(&k)).map(|a| self.justify_items = a))
             }
             "justify-self" => {
-                let last = k0 == Some("last");
                 let k = align_kw(&items);
-                let a = k.and_then(|k| align_x(&k));
-                set!(a.map(|a| self.justify_self = if last { Align::LastBaseline } else { a }))
+                set!(k.and_then(|k| align_x(&k)).map(|a| self.justify_self = a))
             }
             "place-items" | "place-self" => {
                 let ks: Vec<String> = items

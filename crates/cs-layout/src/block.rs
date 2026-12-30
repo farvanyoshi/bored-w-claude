@@ -3,10 +3,11 @@
 //! positioning (§9.3, §10.3.7, §10.6.4), replaced elements and list markers.
 
 use cs_css::style::{
-    Clear, ContainerType, Display, Float, LineHeight, Overflow, Position, SizeKw, TextAlign,
+    Align, Clear, ContainerType, Display, Float, LineHeight, Overflow, Position, SizeKw, TextAlign,
 };
 use cs_css::ComputedStyle;
 
+use crate::align::{align_box, side};
 use crate::boxes::{drawn_marker, marker_size, BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, GridTracks, Line, Rect};
 use crate::{
@@ -1696,12 +1697,13 @@ pub(crate) fn layout_root<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Fragment {
 }
 
 /// Lay out an absolutely positioned box against its containing block
-/// (padding box `cb`, document coordinates); `at` is where in `stat` its
+/// (`cb`, document coordinates: the padding box `whole` or a grid area in
+/// it); `at` is where in `stat` its
 /// static position is. Returns the fragment in document coordinates.
 pub(crate) fn layout_abs<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
-    cb: Rect,
+    (cb, whole): (Rect, Rect),
     stat: Rect,
     at: AbsAt,
     rtl: bool,
@@ -1717,6 +1719,19 @@ pub(crate) fn layout_abs<'a>(
     let top = s.inset[0].resolve(cb.h);
     let bottom = s.inset[2].resolve(cb.h);
     let replaced = b.is_replaced();
+
+    // `justify-self` and `align-self` between insets that are both set
+    let between = |own: Align, a: Option<f32>, b: Option<f32>| {
+        let own = match own {
+            Align::Auto | Align::Normal | Align::Stretch => return None,
+            Align::Baseline => Align::Start,
+            Align::LastBaseline => Align::End,
+            own => own,
+        };
+        (a.is_some() && b.is_some()).then_some(own)
+    };
+    let across = between(s.justify_self, left, right).map(|a| side(a, s.rtl != rtl, rtl));
+    let down = between(s.align_self, top, bottom).map(|a| side(a, false, false));
 
     // width
     let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
@@ -1762,7 +1777,7 @@ pub(crate) fn layout_abs<'a>(
     let keeps_ratio = box_ratio(b).is_some() && !(from_stretch && stretched_h.is_some());
     let cw = match (spec_w, left, right) {
         (Some(w), _, _) => w,
-        (None, Some(_), Some(_)) => room.max(0.0),
+        (None, Some(_), Some(_)) if across.is_none() => room.max(0.0),
         _ => keyword_width(ctx, b, SizeKw::FitContent, room),
     };
     let cw = if replaced {
@@ -1796,7 +1811,7 @@ pub(crate) fn layout_abs<'a>(
     let (mt0, mb0) = (m[0].unwrap_or(0.0), m[2].unwrap_or(0.0));
     let forced = match (spec_h, top, bottom) {
         (Some(h), _, _) => Some(clamp_height(s, h, Some(cb.h), pbv) + pbv),
-        (None, Some(t), Some(bo)) if !replaced && !keeps_ratio => Some(
+        (None, Some(t), Some(bo)) if !replaced && !keeps_ratio && down.is_none() => Some(
             clamp_height(
                 s,
                 (cb.h - t - bo - mt0 - mb0 - pbv).max(0.0),
@@ -1834,18 +1849,40 @@ pub(crate) fn layout_abs<'a>(
             false => p,
         }
     };
+    // the same between insets, where one that is too large for the containing
+    // block starts at its start
+    let aligned = |al: Align, (lo, len): (f32, f32), (a, b): (f32, f32), size: f32, rev: bool| {
+        let at = align_box(al, len - a - b, size, (Some(0.0), Some(0.0)), rev);
+        match rev {
+            true => {
+                lo + (len - b - at - size)
+                    .min(len - size)
+                    .max((len - size).min(0.0))
+            }
+            false => lo + (a + at).min(len - size).max(0.0),
+        }
+    };
+    let auto = |a: usize, b: usize| m[a].is_none() || m[b].is_none();
     let x = match (left, right) {
+        (Some(l), Some(r)) if across.is_some() && !auto(1, 3) => {
+            let al = across.unwrap_or(Align::Start);
+            aligned(al, (cb.x, cb.w), (l, r), ml + bw + mr, rtl) + ml
+        }
         (Some(l), r) if r.is_none() || !rtl => cb.x + l + ml,
         (_, Some(r)) => cb.x + cb.w - r - mr - bw,
         _ => {
             let start = if rtl { 1.0 } else { 0.0 };
-            place(0, (stat.x, stat.w), ml + bw + mr, (cb.x, cb.w), start) + ml
+            place(0, (stat.x, stat.w), ml + bw + mr, (whole.x, whole.w), start) + ml
         }
     };
     let y = match (top, bottom) {
+        (Some(t), Some(bo)) if down.is_some() && !auto(0, 2) => {
+            let al = down.unwrap_or(Align::Start);
+            aligned(al, (cb.y, cb.h), (t, bo), mt + bh + mb, false) + mt
+        }
         (Some(t), _) => cb.y + t + mt,
         (None, Some(bo)) => cb.y + cb.h - bo - mb - bh,
-        (None, None) => place(1, (stat.y, stat.h), mt + bh + mb, (cb.y, cb.h), 0.0) + mt,
+        (None, None) => place(1, (stat.y, stat.h), mt + bh + mb, (whole.y, whole.h), 0.0) + mt,
     };
     f.positioned = true;
     absolutize(&mut f, x, y);

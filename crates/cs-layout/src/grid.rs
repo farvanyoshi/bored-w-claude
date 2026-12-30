@@ -13,9 +13,8 @@
 //! columns, and for the rows the subgrid is laid out once to measure them
 //! (`Sub::measured`), then again when the parent's rows are known.
 //!
-//! Not done: baseline alignment (treated as start), grid areas as
-//! containing blocks of absolutely positioned children, and orthogonal
-//! writing modes.
+//! Not done: baselines shared between a subgrid and its parent, and
+//! orthogonal writing modes.
 
 use cs_mem::LeanSort;
 use std::collections::HashMap;
@@ -26,7 +25,7 @@ use cs_css::grid::{Breadth, GridLine, GridStyle, TrackSize, MAX_TRACKS};
 use cs_css::style::{Align, ContainerType, Justify, Overflow};
 use cs_css::{ComputedStyle, LpAuto};
 
-use crate::align::{align_box, is_safe, never_stretches, side, space_content};
+use crate::align::{align_box, is_safe, never_stretches, side, space_content, Baselines};
 use crate::block::{
     self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, vsum,
     Constraints, ContentOut, Laid, WidthMode,
@@ -183,6 +182,31 @@ fn stamp(places: &Places) -> u64 {
         (a.to_bits(), b.to_bits()).hash(&mut h);
     }
     h.finish()
+}
+
+/// The grid area that an absolutely positioned child of a grid has as its
+/// containing block (Grid 1, section 9): where it starts and ends across and
+/// down in the grid's content box, `None` at the grid's padding edge.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Area([[Option<f32>; 2]; 2]);
+
+impl Area {
+    /// Make `cb`, the padding box of the grid, the area, and `stat`, its
+    /// content box, the room of the static position.
+    pub(crate) fn apply(&self, cb: &mut Rect, stat: &mut Rect) {
+        let cut = |[start, end]: [Option<f32>; 2], cb: (f32, f32), stat: (f32, f32)| {
+            let s = start.map_or(cb.0, |v| stat.0 + v);
+            let e = end.map_or(cb.0 + cb.1, |v| stat.0 + v);
+            let area = (s, (e - s).max(0.0));
+            let auto = start.is_none() && end.is_none();
+            (area, if auto { stat } else { area })
+        };
+        let [across, down] = self.0;
+        let (c, s) = cut(across, (cb.x, cb.w), (stat.x, stat.w));
+        ((cb.x, cb.w), (stat.x, stat.w)) = (c, s);
+        let (c, s) = cut(down, (cb.y, cb.h), (stat.y, stat.h));
+        ((cb.y, cb.h), (stat.y, stat.h)) = (c, s);
+    }
 }
 
 /// The names of each line that has any.
@@ -458,6 +482,28 @@ fn resolve(start: &GridLine, end: &GridLine, ax: &Axis) -> Pos {
     };
     let s = clamp(s);
     Pos::Def(s, clamp(e).max(s + 1).min(HI + 1))
+}
+
+/// The lines of an absolutely positioned child, counted from the first of
+/// `n` tracks, whose first line is `lo`; `None` for the grid's own edge.
+/// `sub`: the axis is a subgrid.
+fn abs_lines(
+    start: &GridLine,
+    end: &GridLine,
+    ax: &Axis,
+    (lo, n, sub): (i32, usize, bool),
+) -> [Option<usize>; 2] {
+    let auto = |l: &GridLine| matches!(l, GridLine::Auto);
+    let Pos::Def(s, e) = resolve(start, end, ax) else {
+        return [None, None];
+    };
+    let at = |l: i32| match usize::try_from(l - lo).ok() {
+        Some(l) if l <= n => Some(l),
+        // a subgrid has no lines past its own
+        l if sub => Some(l.map_or(0, |_| n)),
+        _ => None,
+    };
+    [at(s).filter(|_| !auto(start)), at(e).filter(|_| !auto(end))]
 }
 
 /// Cells taken so far: per major line, a bit set over minor lines.
@@ -1118,6 +1164,8 @@ struct Grid<'a> {
     cols: Vec<Track>,
     /// How many rows and columns come before the explicit grid.
     before: (usize, usize),
+    /// The lines (columns, rows) of the absolutely positioned children.
+    abs: Vec<[[Option<usize>; 2]; 2]>,
     /// Set when this grid is itself a subgrid.
     sub: Sub,
 }
@@ -1277,8 +1325,26 @@ fn build<'a>(ctx: &Ctx, b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a>
             c: ((c0 - c_lo) as usize, (c1 - c_lo) as usize),
         })
         .collect();
+    let abs = b.children.iter().filter(|c| c.is_abs()).map(|c| {
+        let g = c.style.grid_style();
+        [
+            abs_lines(
+                &g.column_start,
+                &g.column_end,
+                &cax,
+                (c_lo, cols.len(), sub.cols.is_some()),
+            ),
+            abs_lines(
+                &g.row_start,
+                &g.row_end,
+                &rax,
+                (r_lo, rows.len(), sub.rows.is_some()),
+            ),
+        ]
+    });
     Grid {
         before: (-r_lo as usize, -c_lo as usize),
+        abs: abs.collect(),
         items,
         rows,
         cols,
@@ -1331,10 +1397,17 @@ impl Ctx<'_> {
 fn col_contrib<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Contrib {
     let (mn, mx) = intrinsic::outer_sizes(ctx, b);
     let s = &b.style;
-    let minimum = if s.width_is_auto() && s.overflow_x != Overflow::Visible && !b.is_replaced() {
+    let least = |v: f32| {
         let pb = hsum(&padding(s, 0.0)) + hsum(&s.border_width);
         let m = margins(s, 0.0);
-        pb + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0)
+        let border_box = if s.border_box { v.max(pb) } else { v + pb };
+        border_box + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0)
+    };
+    let set = s.min_width.resolve_opt(None).filter(|_| s.width_kw.min.is_none());
+    let minimum = if let Some(v) = set.filter(|_| s.width_is_auto()) {
+        least(v)
+    } else if s.width_is_auto() && s.overflow_x != Overflow::Visible && !b.is_replaced() {
+        least(0.0)
     } else {
         mn
     };
@@ -1473,7 +1546,6 @@ fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
     let used = |container: Align, own: Align, keeps: bool| match self_align(container, own) {
         Align::Normal | Align::Auto if replaced || keeps => Align::Start,
         Align::Normal | Align::Auto => Align::Stretch,
-        Align::LastBaseline => Align::Baseline,
         Align::Stretch if never_stretches(b) => Align::Start,
         a => a,
     };
@@ -1482,6 +1554,12 @@ fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
         cs.justify_self,
         ratio && !cs.height.is_auto(),
     );
+    // (nothing shares a baseline across the columns)
+    let across = match across {
+        Align::Baseline => Align::Start,
+        Align::LastBaseline => Align::End,
+        a => a,
+    };
     (
         side(across, cs.rtl != s.rtl, s.rtl),
         side(used(s.align_items, cs.align_self, ratio), false, false),
@@ -1514,11 +1592,56 @@ fn place_across(
     }
 }
 
+/// How far each item is moved to share a baseline with others in its first
+/// row, or its last one: down from the row's start or up from its end.
+fn baseline_shifts(g: &Grid, laid: &[Laid], placed: &[Placed]) -> Vec<f32> {
+    // the group of an item, and its baseline from the side it is aligned to
+    let of = |(it, l, p): (&Item, &Laid, &Placed)| {
+        let (Some(top), Some(bottom), false) = (p.m[0], p.m[2], p.sub_rows) else {
+            return None;
+        };
+        // its height may not depend on rows that depend on its baseline
+        let cs = &it.b.style;
+        let pct = |l: &LpAuto| matches!(l, LpAuto::Lp(l) if l.is_pct());
+        let sized = |t: &Track| t.intrinsic_min() || t.intrinsic_max() || t.flex().is_some();
+        if (pct(&cs.height) || pct(&cs.min_height)) && g.rows[it.r.0..it.r.1].iter().any(sized) {
+            return None;
+        }
+        let h = l.frag.rect.h;
+        match p.al {
+            Align::Baseline => Some(((it.r.0, false), top + l.first_baseline.unwrap_or(h))),
+            Align::LastBaseline => {
+                let up = h - l.last_baseline.unwrap_or(h);
+                Some(((it.r.1, true), bottom + up))
+            }
+            _ => None,
+        }
+    };
+    let items = || {
+        g.items
+            .iter()
+            .zip(laid)
+            .zip(placed)
+            .map(|((i, l), p)| (i, l, p))
+    };
+    let mut far: HashMap<(usize, bool), f32> = HashMap::new();
+    for (group, v) in items().filter_map(of) {
+        far.entry(group).and_modify(|f| *f = f.max(v)).or_insert(v);
+    }
+    if far.is_empty() {
+        return Vec::new();
+    }
+    items()
+        .map(|i| of(i).map_or(0.0, |(group, v)| far[&group] - v))
+        .collect()
+}
+
 /// What the items ask of the rows.
 #[inline(never)]
 fn row_spans(ctx: &Ctx, g: &Grid, laid: &[Laid], placed: &[Placed], rgap: f32) -> Vec<Span> {
     let mut rspans: Vec<Span> = Vec::with_capacity(g.items.len());
-    for ((it, l), p) in g.items.iter().zip(laid).zip(placed) {
+    let shifts = baseline_shifts(g, laid, placed);
+    for (i, ((it, l), p)) in g.items.iter().zip(laid).zip(placed).enumerate() {
         if p.sub_rows {
             let inner = ctx.sub(it.b).map(|s| s.measured).unwrap_or_default();
             let cs = &it.b.style;
@@ -1528,10 +1651,17 @@ fn row_spans(ctx: &Ctx, g: &Grid, laid: &[Laid], placed: &[Placed], rgap: f32) -
         }
         rspans.push({
             let cs = &it.b.style;
-            let h = l.frag.rect.h + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0);
-            let minimum = if cs.height.is_auto() && cs.overflow_y != Overflow::Visible {
+            let shift = shifts.get(i).copied().unwrap_or(0.0);
+            let h = l.frag.rect.h + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0) + shift;
+            // what a scroller or `min-height` lets it shrink to
+            let least = match cs.min_height.resolve_opt(None) {
+                None if cs.overflow_y != Overflow::Visible => Some(0.0),
+                v => v,
+            };
+            let minimum = if let Some(v) = least.filter(|_| cs.height.is_auto()) {
                 let pbv = vsum(&padding(cs, p.aw)) + vsum(&cs.border_width);
-                pbv + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0)
+                let border_box = if cs.border_box { v.max(pbv) } else { v + pbv };
+                border_box + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0) + shift
             } else {
                 h
             };
@@ -1634,7 +1764,7 @@ pub(crate) fn layout<'a>(
         return ContentOut::default();
     };
     finish_items(ctx, &b.style, &g, (&xs, &ys), &mut placed, &mut laid);
-    place_down(ctx, b, &g, &ys, laid, &placed, (cw, ch), limits)
+    place_down(ctx, b, &g, (&xs, &ys), laid, &placed, (cw, ch), limits)
 }
 
 /// The tracks a subgrid was given: sets their sizes, returns their starts.
@@ -1729,7 +1859,7 @@ fn place_down<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
     g: &Grid<'a>,
-    ys: &[f32],
+    (xs, ys): (&[f32], &[f32]),
     laid: Vec<Laid>,
     placed: &[Placed],
     (cw, ch): (f32, Option<f32>),
@@ -1739,6 +1869,25 @@ fn place_down<'a>(
         empty: true,
         ..Default::default()
     };
+    let line = |tracks: &[Track], pos: &[f32], i: usize, end: bool| match i {
+        _ if tracks.is_empty() => 0.0,
+        0 => pos[0],
+        i if end || i == tracks.len() => pos[i - 1] + tracks[i - 1].base,
+        i => pos[i],
+    };
+    let mut areas = g.abs.iter().map(|[across, down]| {
+        let part = |tracks: &[Track], pos: &[f32], [s, e]: [Option<usize>; 2]| {
+            [
+                s.map(|i| line(tracks, pos, i, false)),
+                e.map(|i| line(tracks, pos, i, true)),
+            ]
+        };
+        let mut across = part(&g.cols, xs, *across);
+        if b.style.rtl {
+            across = [across[1].map(|v| cw - v), across[0].map(|v| cw - v)];
+        }
+        (b.node, Area([across, part(&g.rows, ys, *down)]))
+    });
     let mut abs = AbsAmong::default();
     for c in &b.children {
         if !c.is_abs() {
@@ -1747,28 +1896,32 @@ fn place_down<'a>(
             }
         } else {
             let (js, al) = item_align(&b.style, c);
-            // a last baseline that nothing shares is at the end
-            let last = self_align(b.style.justify_items, c.style.justify_self);
-            let js = match last {
-                Align::LastBaseline => Align::End,
-                _ => js,
-            };
             let at = |al| align_box(al, 1.0, 0.0, (Some(0.0), Some(0.0)), false);
             let x = if b.style.rtl { 1.0 - at(js) } else { at(js) };
             let at = [(x, is_safe(js)), (at(al), is_safe(al))];
-            abs.positioned(ctx, c, at, b.style.rtl);
+            abs.positioned(ctx, c, at, b.style.rtl, areas.next());
         }
     }
     let gap = b.style.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
     let live_rows = g.rows.iter().filter(|t| !t.collapsed).count();
     let rows_total =
         g.rows.iter().map(|t| t.base).sum::<f32>() + gap * live_rows.saturating_sub(1) as f32;
-    let mut first_baseline: Option<(usize, usize, f32)> = None;
-    for ((it, laid), p) in g.items.iter().zip(laid).zip(placed) {
+    let shifts = baseline_shifts(g, &laid, placed);
+    let first_row = g.items.iter().map(|it| it.r.0).min();
+    let last_row = g.items.iter().map(|it| it.r.1).max();
+    // where the items end up, by row and column
+    let mut found: Vec<_> = Vec::with_capacity(placed.len());
+    for (i, ((it, laid), p)) in g.items.iter().zip(laid).zip(placed).enumerate() {
         let cs = &it.b.style;
         let (y, ah) = extent(&g.rows, ys, it.r.0, it.r.1);
         let h = laid.frag.rect.h;
-        let y_in = align_box(p.al, ah, h, (p.m[0], p.m[2]), false);
+        let shift = shifts.get(i).copied().unwrap_or(0.0);
+        let y_in = align_box(p.al, ah, h, (p.m[0], p.m[2]), false)
+            + if p.al == Align::LastBaseline {
+                -shift
+            } else {
+                shift
+            };
         let mut f = laid.frag;
         let (dx, dy) = rel_offset(cs, p.aw, Some(ah));
         let x = if b.style.rtl {
@@ -1778,12 +1931,9 @@ fn place_down<'a>(
         };
         f.rect.x = x + dx;
         f.rect.y = y + y_in + dy;
-        if let Some(bl) = laid.first_baseline {
-            let key = (it.r.0, it.c.0);
-            if first_baseline.is_none_or(|(r, c, _)| key < (r, c)) {
-                first_baseline = Some((key.0, key.1, bl + y + y_in));
-            }
-        }
+        let own = (laid.first_baseline, laid.last_baseline);
+        let ends = (Some(it.r.0) == first_row, Some(it.r.1) == last_row);
+        found.push(((it.r.0, it.c.0), p.al, (y + y_in, h), own, ends));
         out.children.push(f);
         out.empty = false;
     }
@@ -1798,8 +1948,12 @@ fn place_down<'a>(
     ]));
     abs.merge_into(&mut out.children, (cw, h));
     out.height = rows_total;
-    out.first_baseline = first_baseline.map(|v| v.2);
-    out.last_baseline = out.first_baseline;
+    let mut baselines = Baselines::default();
+    found.lean_sort_by_key(|v| v.0);
+    for (_, al, at, own, ends) in found {
+        baselines.item(al, at, own, ends);
+    }
+    (out.first_baseline, out.last_baseline) = baselines.of_container();
     out
 }
 
