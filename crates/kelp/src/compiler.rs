@@ -127,32 +127,29 @@ pub struct CompileError {
 /// One shared ancestor scope node in a [`LazyFn`]'s outer scope chain.
 #[derive(Debug)]
 struct LazyScope {
-    orig_id: usize,
+    /// Distance in `parent` steps from this node to its enclosing function scope.
+    func_hops: u32,
     scope: Scope,
     parent: Option<Rc<LazyScope>>,
 }
 
 impl LazyScope {
-    fn flatten(&self) -> Vec<Scope> {
+    fn flatten_rc(head: &Rc<LazyScope>) -> (Vec<Scope>, Vec<Rc<LazyScope>>) {
         let mut chain = Vec::new();
-        let mut cur = Some(self);
+        let mut cur = Some(head.clone());
         while let Some(node) = cur {
+            cur = node.parent.clone();
             chain.push(node);
-            cur = node.parent.as_deref();
         }
         chain.reverse();
-        let mut remap = crate::fxhash::map();
+        let mut scopes = Vec::with_capacity(chain.len());
         for (new_i, node) in chain.iter().enumerate() {
-            remap.insert(node.orig_id, new_i);
-        }
-        let mut out = Vec::with_capacity(chain.len());
-        for (new_i, node) in chain.into_iter().enumerate() {
             let mut sc = node.scope.clone();
             sc.parent = (new_i > 0).then_some(new_i - 1);
-            sc.func = remap.get(&sc.func).copied().unwrap_or(0);
-            out.push(sc);
+            sc.func = new_i.saturating_sub(node.func_hops as usize);
+            scopes.push(sc);
         }
-        out
+        (scopes, chain)
     }
 }
 
@@ -167,7 +164,7 @@ pub struct LazyFn {
     named_expr: bool,
     name_hint: Option<JsStr>,
     file: Rc<str>,
-    outer: Rc<LazyScope>,
+    outer: std::cell::RefCell<Option<Rc<LazyScope>>>,
     compiled: std::cell::OnceCell<Rc<Code>>,
 }
 
@@ -189,8 +186,18 @@ impl LazyFn {
                 msg: e.msg,
                 line: e.line,
             })?;
-        let scopes = self.outer.flatten();
+        let outer = self.outer.borrow().clone().ok_or_else(|| CompileError {
+            msg: "Missing lazy function outer scope".into(),
+            line: self.line,
+        })?;
+        let (scopes, nodes) = LazyScope::flatten_rc(&outer);
         let frozen = scopes.len();
+        // Pre-seed outer_cache so nested deferred functions reuse the exact
+        // same Rc<LazyScope> chain instead of re-cloning outer bundle scopes.
+        let mut seed = crate::fxhash::map();
+        for (i, node) in nodes.into_iter().enumerate() {
+            seed.insert(i, Some(node));
+        }
         let mut r = Resolver {
             scopes,
             refs: Vec::new(),
@@ -204,7 +211,7 @@ impl LazyFn {
             evals: Vec::new(),
             frozen,
             eval_vars: Vec::new(),
-            outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
+            outer_cache: std::cell::RefCell::new(seed),
         };
         r.function(&f, frozen - 1);
         if r.too_deep {
@@ -221,6 +228,8 @@ impl LazyFn {
             inner.source = Some((self.source.clone(), self.start, self.end));
         }
         let _ = self.compiled.set(code.clone());
+        // Release the outer scope chain once compiled.
+        let _ = self.outer.borrow_mut().take();
         Ok(code)
     }
 }
@@ -1873,11 +1882,20 @@ impl<'a> Gen<'a> {
         let mut acc = base;
         for id in missing.into_iter().rev() {
             let mut sc = self.r.scopes[id].clone();
+            let mut hops = 0u32;
+            let mut cur_f = id;
+            while cur_f != sc.func {
+                let Some(p) = self.r.scopes[cur_f].parent else {
+                    break;
+                };
+                cur_f = p;
+                hops += 1;
+            }
             for v in &mut sc.vars {
                 v.inited.set(false);
             }
             let node = Rc::new(LazyScope {
-                orig_id: id,
+                func_hops: hops,
                 scope: sc,
                 parent: acc,
             });
@@ -1928,7 +1946,7 @@ impl<'a> Gen<'a> {
                 named_expr: f.named_expr,
                 name_hint: name_hint.map(JsStr::new),
                 file: self.file.clone(),
-                outer,
+                outer: std::cell::RefCell::new(Some(outer)),
                 compiled: std::cell::OnceCell::new(),
             });
             Rc::new(Code {
