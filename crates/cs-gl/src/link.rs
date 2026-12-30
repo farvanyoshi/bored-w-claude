@@ -57,6 +57,16 @@ pub struct Block {
     pub copies: Vec<Copy>,
 }
 
+/// A varying that is written to a buffer.
+#[derive(Debug, Clone)]
+pub struct Captured {
+    pub name: String,
+    pub ty: Ty,
+    pub count: u32,
+    /// Numbers it has.
+    pub size: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Program {
     pub vs: Code,
@@ -64,7 +74,8 @@ pub struct Program {
     pub attribs: Vec<Attrib>,
     pub vertex_id: Option<u16>,
     pub instance_id: Option<u16>,
-    /// Position, size, then the varyings (registers).
+    /// Position, size, then the varyings, then what is captured
+    /// (registers).
     pub outs: Vec<u16>,
     /// Register of the pixel's program, and if it isn't interpolated.
     pub varyings: Vec<(Option<u16>, bool)>,
@@ -73,6 +84,11 @@ pub struct Program {
     pub point: [Option<u16>; 2],
     /// Which output, and its registers.
     pub colors: Vec<(u32, Vec<u16>)>,
+    /// The kind of numbers of each output.
+    pub kinds: Vec<(u32, Base)>,
+    /// The outputs' names.
+    pub results: Vec<(String, u32)>,
+    pub taken: Vec<Captured>,
     pub kept: Option<u16>,
     pub depth: Option<u16>,
     pub uniforms: Vec<Uniform>,
@@ -171,7 +187,14 @@ fn copies(ty: &Ty, row: bool, at: u32, slot: &mut u32, out: &mut Vec<(u32, u32)>
 }
 
 /// Link. `wanted` are the locations a script asked for.
-pub fn link(vs: &Shader, fs: &Shader, wanted: &HashMap<String, u32>) -> Result<Program, String> {
+///
+/// `capture` are the varyings that go to buffers.
+pub fn link(
+    vs: &Shader,
+    fs: &Shader,
+    wanted: &HashMap<String, u32>,
+    capture: &[String],
+) -> Result<Program, String> {
     if vs.version != fs.version {
         return Err("the shaders have different versions".into());
     }
@@ -202,8 +225,11 @@ pub fn link(vs: &Shader, fs: &Shader, wanted: &HashMap<String, u32>) -> Result<P
             t => t.size(),
         };
         let r: Vec<u16> = regs.by_ref().take(o.values.len()).collect();
+        p.results.push((o.name.clone(), o.location.unwrap_or(auto)));
         for (i, r) in r.chunks(width.max(1)).enumerate() {
             let r = r.to_vec();
+            p.kinds
+                .push((o.location.unwrap_or(auto) + i as u32, o.ty.base()));
             p.colors.push((o.location.unwrap_or(auto) + i as u32, r));
         }
     }
@@ -246,6 +272,47 @@ pub fn link(vs: &Shader, fs: &Shader, wanted: &HashMap<String, u32>) -> Result<P
     }
     let mut outs = vs.position.clone();
     outs.extend(from);
+    let mut numbers = 0;
+    for name in capture {
+        // (one of an array may be meant)
+        let (stem, at) = match name.strip_suffix(']').and_then(|n| n.rsplit_once('[')) {
+            Some((s, n)) => (s, n.parse::<usize>().ok()),
+            None => (&name[..], None),
+        };
+        if p.taken.iter().any(|t| t.name == *name) {
+            return Err(format!("'{name}' is captured twice"));
+        }
+        let (ty, values) = match (name.as_str(), vs.outputs.iter().find(|o| o.name == stem)) {
+            ("gl_Position", _) => (Ty::Num(Base::Float, 1, 4), &vs.position[..4]),
+            ("gl_PointSize", _) => (Ty::Num(Base::Float, 1, 1), &vs.position[4..5]),
+            (_, Some(o)) => (o.ty.clone(), &o.values[..]),
+            _ => return Err(format!("the vertex shader has no varying '{name}'")),
+        };
+        let (ty, count, values) = match (ty, at) {
+            (Ty::Array(t, _), Some(i)) => {
+                let n = t.size();
+                let part = values.get(i.saturating_mul(n)..i.saturating_mul(n).saturating_add(n));
+                let Some(part) = part else {
+                    return Err(format!("'{name}' is beyond the array"));
+                };
+                ((*t).clone(), 1, part)
+            }
+            (Ty::Array(t, n), None) => ((*t).clone(), n, values),
+            (t, None) => (t, 1, values),
+            _ => return Err(format!("'{stem}' is no array")),
+        };
+        numbers += values.len();
+        outs.extend(values);
+        p.taken.push(Captured {
+            name: name.clone(),
+            ty,
+            count,
+            size: values.len(),
+        });
+    }
+    if numbers > MAX_VARYINGS {
+        return Err("too many varyings to capture".into());
+    }
     let (code, at, regs) = vs.ir.finish(&ins, &outs).map_err(|e| e.to_string())?;
     p.vs = code;
     p.outs = regs;
@@ -273,7 +340,7 @@ pub fn link(vs: &Shader, fs: &Shader, wanted: &HashMap<String, u32>) -> Result<P
         let mask = |l: u32| ((1u32 << n) - 1) << l;
         let free = |l: u32| l + n <= MAX_ATTRIBS as u32 && taken & mask(l) == 0;
         let l = match ask(s) {
-            Some(l) if l + n <= MAX_ATTRIBS as u32 => l,
+            Some(l) if free(l) => l,
             Some(_) => return Err(format!("attribute '{}' has a bad location", s.name)),
             None => match (0..MAX_ATTRIBS as u32).find(|l| free(*l)) {
                 Some(l) => l,

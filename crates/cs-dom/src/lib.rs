@@ -406,6 +406,11 @@ impl Document {
         }
     }
 
+    /// The mutations since the last [`take_changes`](Self::take_changes).
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
     /// The mutations since the last call.
     pub fn take_changes(&mut self) -> Changes {
         std::mem::take(&mut self.changes)

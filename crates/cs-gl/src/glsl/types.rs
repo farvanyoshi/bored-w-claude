@@ -111,6 +111,15 @@ impl Ty {
         })
     }
 
+    /// The kind of its numbers.
+    pub fn base(&self) -> Base {
+        match self {
+            Ty::Num(b, ..) => *b,
+            Ty::Array(t, _) => t.base(),
+            _ => Base::Float,
+        }
+    }
+
     /// Single numbers in a value of this type.
     pub fn size(&self) -> usize {
         match self {

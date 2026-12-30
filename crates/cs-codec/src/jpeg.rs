@@ -224,9 +224,64 @@ fn be16(d: &[u8], o: usize) -> Result<usize> {
     ]) as usize)
 }
 
-/// Image dimensions from the frame header.
+/// How a camera was held, from the Exif data in `seg` (an APP1 segment):
+/// 1 to 8, 1 for upright.
+fn orientation(seg: &[u8]) -> u8 {
+    let find = || {
+        let t = seg.strip_prefix(b"Exif\0\0")?;
+        let big = t.starts_with(b"MM");
+        let num = |at: usize, n: usize| {
+            let b = t.get(at..at.checked_add(n)?)?;
+            let add = |v: usize, b: &u8| v << 8 | *b as usize;
+            Some(match big {
+                true => b.iter().fold(0, add),
+                false => b.iter().rev().fold(0, add),
+            })
+        };
+        let list = num(4, 4)?;
+        let one = (0..num(list, 2)?)
+            .map(|i| list + 2 + i * 12)
+            .find(|at| num(*at, 2).is_none_or(|tag| tag == 0x112))?;
+        num(one + 8, 2).filter(|v| (1..=8).contains(v))
+    };
+    find().unwrap_or(1) as u8
+}
+
+/// Turn a picture upright.
+fn upright(img: RgbaImage, orientation: u8) -> RgbaImage {
+    if orientation < 2 {
+        return img;
+    }
+    let (w, h) = (img.width as usize, img.height as usize);
+    let sideways = orientation > 4;
+    let (nw, nh) = if sideways { (h, w) } else { (w, h) };
+    let mut data = Vec::with_capacity(img.data.len());
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let at = (sy * w + sx) * 4;
+            data.extend_from_slice(&img.data[at..at + 4]);
+        }
+    }
+    RgbaImage {
+        width: nw as u32,
+        height: nh as u32,
+        data,
+    }
+}
+
+/// Image dimensions from the frame header, upright.
 pub fn dimensions(data: &[u8]) -> Result<(u32, u32)> {
     let mut pos = 2;
+    let mut held = 1;
     while pos + 4 <= data.len() {
         if data[pos] != 0xFF {
             pos += 1;
@@ -239,7 +294,11 @@ pub fn dimensions(data: &[u8]) -> Result<(u32, u32)> {
         }
         let len = be16(data, pos + 2)?;
         if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            return Ok((be16(data, pos + 7)? as u32, be16(data, pos + 5)? as u32));
+            let (w, h) = (be16(data, pos + 7)? as u32, be16(data, pos + 5)? as u32);
+            return Ok(if held > 4 { (h, w) } else { (w, h) });
+        }
+        if m == 0xE1 && held == 1 {
+            held = orientation(data.get(pos + 4..pos + 2 + len).unwrap_or_default());
         }
         pos += 2 + len;
     }
@@ -261,6 +320,7 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
     let mut restart_interval = 0usize;
     let mut adobe_transform: Option<u8> = None;
     let mut jfif = false;
+    let mut held = 1;
     let mut pos = 2;
     loop {
         // find next marker
@@ -322,6 +382,7 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                 }
             }
             0xDD => restart_interval = be16(seg, 0)?,
+            0xE1 if held == 1 => held = orientation(seg),
             0xE0 => jfif = seg.starts_with(b"JFIF"),
             0xEE => {
                 if seg.starts_with(b"Adobe") && seg.len() >= 12 {
@@ -433,7 +494,8 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
     }
     let f = frame.ok_or(CodecError::Invalid("no JPEG frame"))?;
     let planes: Vec<Vec<u8>> = f.comps.iter().map(|c| idct_plane(c, &qt[c.tq])).collect();
-    Ok(color_convert(&f, &planes, adobe_transform, jfif))
+    let img = color_convert(&f, &planes, adobe_transform, jfif);
+    Ok(upright(img, held))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -786,4 +848,64 @@ fn ycc_to_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
         g.round().clamp(0.0, 255.0) as u8,
         b.round().clamp(0.0, 255.0) as u8,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_turned_upright() {
+        // 2 by 3 pixels, numbered along the rows
+        let img = |w, h, list: [u8; 6]| RgbaImage {
+            width: w,
+            height: h,
+            data: list.iter().flat_map(|v| [*v; 4]).collect(),
+        };
+        let numbers = |i: RgbaImage| {
+            let list: Vec<u8> = i.data.chunks(4).map(|p| p[0]).collect();
+            (i.width, list)
+        };
+        let from = [1, 2, 3, 4, 5, 6];
+        for (o, w, to) in [
+            (1, 2, from),
+            (2, 2, [2, 1, 4, 3, 6, 5]),
+            (3, 2, [6, 5, 4, 3, 2, 1]),
+            (4, 2, [5, 6, 3, 4, 1, 2]),
+            (5, 3, [1, 3, 5, 2, 4, 6]),
+            (6, 3, [5, 3, 1, 6, 4, 2]),
+            (7, 3, [6, 4, 2, 5, 3, 1]),
+            (8, 3, [2, 4, 6, 1, 3, 5]),
+        ] {
+            let got = numbers(upright(img(2, 3, from), o));
+            assert_eq!(got, (w, to.to_vec()), "{o}");
+        }
+        let exif = |big: bool, tag: u16, v: u16| {
+            let two = |v: u16| {
+                if big {
+                    v.to_be_bytes()
+                } else {
+                    v.to_le_bytes()
+                }
+            };
+            let mut b = b"Exif\0\0".to_vec();
+            b.extend(if big {
+                b"MM\0*\0\0\0\x08"
+            } else {
+                b"II*\0\x08\0\0\0"
+            });
+            b.extend(two(1));
+            b.extend(two(tag));
+            b.extend(two(3));
+            b.extend([0; 4]);
+            b.extend(two(v));
+            b
+        };
+        assert_eq!(orientation(&exif(true, 0x112, 6)), 6);
+        assert_eq!(orientation(&exif(false, 0x112, 8)), 8);
+        assert_eq!(orientation(&exif(false, 0x112, 9)), 1);
+        assert_eq!(orientation(&exif(false, 0x110, 3)), 1);
+        assert_eq!(orientation(&exif(false, 0x112, 8)[..20]), 1);
+        assert_eq!(orientation(b"http"), 1);
+    }
 }

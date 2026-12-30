@@ -87,6 +87,9 @@ pub(crate) struct Store {
     used: Rc<Cell<usize>>,
     /// Colours parsed lately (scripts set the same few again and again).
     colors: HashMap<String, Color>,
+    /// When the running task ends because of WebGL drawings, and how much
+    /// later that is.
+    excused: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 impl Store {
@@ -146,6 +149,11 @@ fn fits(w: u32, h: u32) -> bool {
 struct Bitmap {
     held: Held,
     tainted: bool,
+    /// Made with `premultiplyAlpha: "none"`.
+    plain: bool,
+    /// The pixels before alpha was multiplied in, if that loses anything
+    /// a plain one has to keep.
+    straight: Option<Vec<u8>>,
 }
 
 /// An image that repeats (`createPattern`).
@@ -262,6 +270,10 @@ impl Canvas {
     /// Setting the width or height, even to the same value: everything
     /// starts over.
     fn resize(&mut self, w: u32, h: u32) {
+        // (only a 2D picture starts over at the same size)
+        if self.gl.is_some() && (self.width, self.height) == (w, h) {
+            return;
+        }
         match &mut self.held {
             Some(held) if (held.pix.width, held.pix.height) == (w, h) => {
                 held.pix.data.fill(0);

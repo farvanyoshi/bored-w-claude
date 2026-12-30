@@ -95,6 +95,47 @@ impl Calc {
             }
         }
     }
+    /// The pixels and percent that this is the sum of, unless a function
+    /// like `min()` looks at the basis.
+    pub(crate) fn linear(&self) -> Option<(f32, f32)> {
+        let both = |a: &Calc, b: &Calc| Some((a.linear()?, b.linear()?));
+        let v = match self {
+            Calc::Pct(p) => (0.0, *p),
+            Calc::Add(a, b) => {
+                let (a, b) = both(a, b)?;
+                (a.0 + b.0, a.1 + b.1)
+            }
+            Calc::Sub(a, b) => {
+                let (a, b) = both(a, b)?;
+                (a.0 - b.0, a.1 - b.1)
+            }
+            Calc::Mul(a, b) => match both(a, b)? {
+                ((x, 0.0), b) => (b.0 * x, b.1 * x),
+                (a, (x, 0.0)) => (a.0 * x, a.1 * x),
+                _ => return None,
+            },
+            Calc::Div(a, b) if !b.has_pct() => {
+                let (a, x) = (a.linear()?, b.eval(0.0));
+                (a.0 / x, a.1 / x)
+            }
+            _ if !self.has_pct() => (self.eval(0.0), 0.0),
+            _ => return None,
+        };
+        (v.0.is_finite() && v.1.is_finite()).then_some(v)
+    }
+
+    /// How many values and operations this has.
+    pub(crate) fn size(&self) -> usize {
+        1 + match self {
+            Calc::Px(_) | Calc::Pct(_) | Calc::Num(_) => 0,
+            Calc::Add(a, b) | Calc::Sub(a, b) | Calc::Mul(a, b) | Calc::Div(a, b) => {
+                a.size() + b.size()
+            }
+            Calc::Min(v) | Calc::Max(v) | Calc::Fn(_, v) => v.iter().map(Calc::size).sum(),
+            Calc::Clamp(a, b, c) => a.size() + b.size() + c.size(),
+        }
+    }
+
     pub(crate) fn has_pct(&self) -> bool {
         match self {
             Calc::Pct(_) => true,

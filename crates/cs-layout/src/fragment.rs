@@ -237,6 +237,9 @@ pub struct Fragment {
     pub scroll: (f32, f32),
     /// `position: sticky`: how the box is moved now.
     pub sticky: Option<Box<crate::sticky::Sticky>>,
+    /// The used sizes of a grid's columns and rows, and how many of them
+    /// come before the explicit grid.
+    pub grid: Option<Box<GridTracks>>,
     /// This box or one inside it is sticky.
     pub(crate) has_sticky: bool,
     /// The lines of a block container relative to its top left corner; only
@@ -253,6 +256,9 @@ pub struct Fragment {
     /// [`Fragment::overflow_rect`], once [`Fragment::finish`] ran.
     overflow: Option<Rect>,
 }
+
+/// See [`Fragment::grid`].
+pub type GridTracks = [(Vec<f32>, usize); 2];
 
 /// Whether a fragment comes from the layout before.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,6 +297,7 @@ impl Fragment {
             positioned: false,
             scroll: (0.0, 0.0),
             sticky: None,
+            grid: None,
             has_sticky: false,
             lines: Vec::new(),
             memo: 0,
