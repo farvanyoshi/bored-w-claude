@@ -124,6 +124,38 @@ pub struct CompileError {
     pub line: u32,
 }
 
+/// One shared ancestor scope node in a [`LazyFn`]'s outer scope chain.
+#[derive(Debug)]
+struct LazyScope {
+    orig_id: usize,
+    scope: Scope,
+    parent: Option<Rc<LazyScope>>,
+}
+
+impl LazyScope {
+    fn flatten(&self) -> Vec<Scope> {
+        let mut chain = Vec::new();
+        let mut cur = Some(self);
+        while let Some(node) = cur {
+            chain.push(node);
+            cur = node.parent.as_deref();
+        }
+        chain.reverse();
+        let mut remap = crate::fxhash::map();
+        for (new_i, node) in chain.iter().enumerate() {
+            remap.insert(node.orig_id, new_i);
+        }
+        let mut out = Vec::with_capacity(chain.len());
+        for (new_i, node) in chain.into_iter().enumerate() {
+            let mut sc = node.scope.clone();
+            sc.parent = (new_i > 0).then_some(new_i - 1);
+            sc.func = remap.get(&sc.func).copied().unwrap_or(0);
+            out.push(sc);
+        }
+        out
+    }
+}
+
 /// Deferred ordinary `function`, compiled on its first call from `source`.
 #[derive(Debug)]
 pub struct LazyFn {
@@ -135,7 +167,7 @@ pub struct LazyFn {
     named_expr: bool,
     name_hint: Option<JsStr>,
     file: Rc<str>,
-    outer: Rc<Vec<Scope>>,
+    outer: Rc<LazyScope>,
     compiled: std::cell::OnceCell<Rc<Code>>,
 }
 
@@ -157,9 +189,10 @@ impl LazyFn {
                 msg: e.msg,
                 line: e.line,
             })?;
-        let frozen = self.outer.len();
+        let scopes = self.outer.flatten();
+        let frozen = scopes.len();
         let mut r = Resolver {
-            scopes: (*self.outer).clone(),
+            scopes,
             refs: Vec::new(),
             param_ctx: Vec::new(),
             seq: 0,
@@ -171,6 +204,7 @@ impl LazyFn {
             evals: Vec::new(),
             frozen,
             eval_vars: Vec::new(),
+            outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
         };
         r.function(&f, frozen - 1);
         if r.too_deep {
@@ -219,6 +253,8 @@ struct Resolver {
     /// Sloppy eval code: the `var` and function names it declares in the
     /// caller's variable environment.
     eval_vars: Vec<(Name, EvalVar)>,
+    /// Shared outer scope snapshots keyed by scope index (`None` if ineligible).
+    outer_cache: std::cell::RefCell<crate::fxhash::FxHashMap<usize, Option<Rc<LazyScope>>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1284,8 +1320,6 @@ struct Gen<'a> {
     evals: Vec<Rc<EvalSite>>,
     /// Compiling direct eval code.
     is_eval: bool,
-    /// Cached outer scope snapshots keyed by parent scope index (`None` if ineligible).
-    outer_cache: crate::fxhash::FxHashMap<usize, Option<Rc<Vec<Scope>>>>,
     /// Cached `self.source.is_ascii()` so `can_defer` is O(1).
     source_ascii: bool,
     /// Compile immediately-invoked function expressions eagerly.
@@ -1328,7 +1362,6 @@ impl<'a> Gen<'a> {
             errors: Vec::new(),
             evals: Vec::new(),
             is_eval: false,
-            outer_cache: crate::fxhash::map(),
             source_ascii,
             eager_fn: false,
         }
@@ -1796,14 +1829,28 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn outer_for(&mut self, parent: usize) -> Option<Rc<Vec<Scope>>> {
-        if let Some(cached) = self.outer_cache.get(&parent) {
+    fn outer_for(&mut self, parent: usize) -> Option<Rc<LazyScope>> {
+        let mut cache = self.r.outer_cache.borrow_mut();
+        if let Some(cached) = cache.get(&parent) {
             return cached.clone();
         }
-        let mut ids = Vec::new();
+        let mut missing = Vec::new();
         let mut cur = Some(parent);
+        let mut base = None;
         let mut ok = true;
         while let Some(id) = cur {
+            if let Some(cached) = cache.get(&id) {
+                match cached {
+                    Some(node) => {
+                        base = Some(node.clone());
+                        break;
+                    }
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
             let sc = &self.r.scopes[id];
             if sc.dyn_obj.is_some()
                 || sc.eval_sloppy
@@ -1811,36 +1858,36 @@ impl<'a> Gen<'a> {
                 || sc.vars.iter().any(|v| v.kind == DeclKind::Private)
             {
                 ok = false;
+                cache.insert(id, None);
                 break;
             }
-            ids.push(id);
+            missing.push(id);
             cur = sc.parent;
         }
         if !ok {
-            self.outer_cache.insert(parent, None);
+            for id in missing {
+                cache.insert(id, None);
+            }
             return None;
         }
-        ids.reverse();
-        let mut remap = crate::fxhash::map();
-        for (new_i, &old_i) in ids.iter().enumerate() {
-            remap.insert(old_i, new_i);
-        }
-        let mut out = Vec::with_capacity(ids.len());
-        for &old_i in &ids {
-            let mut sc = self.r.scopes[old_i].clone();
-            sc.parent = sc.parent.map(|p| remap[&p]);
-            sc.func = remap.get(&sc.func).copied().unwrap_or(0);
+        let mut acc = base;
+        for id in missing.into_iter().rev() {
+            let mut sc = self.r.scopes[id].clone();
             for v in &mut sc.vars {
                 v.inited.set(false);
             }
-            out.push(sc);
+            let node = Rc::new(LazyScope {
+                orig_id: id,
+                scope: sc,
+                parent: acc,
+            });
+            cache.insert(id, Some(node.clone()));
+            acc = Some(node);
         }
-        let rc = Rc::new(out);
-        self.outer_cache.insert(parent, Some(rc.clone()));
-        Some(rc)
+        acc
     }
 
-    fn try_defer(&mut self, f: &Function) -> Option<Rc<Vec<Scope>>> {
+    fn try_defer(&mut self, f: &Function) -> Option<Rc<LazyScope>> {
         if self.eager_fn || self.is_eval || self.r.module.is_some() {
             return None;
         }
@@ -4653,6 +4700,7 @@ pub fn compile_program(
         evals: Vec::new(),
         frozen: 0,
         eval_vars: Vec::new(),
+        outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
     };
     r.program(p);
     if r.too_deep {
@@ -4748,6 +4796,7 @@ impl EvalSite {
             evals: Vec::new(),
             frozen: 0,
             eval_vars: Vec::new(),
+            outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
         };
         r.new_scope(ScopeKind::Script, None, false);
         EvalSite {
@@ -4778,6 +4827,7 @@ pub fn compile_eval(p: &Program, site: &EvalSite, file: &str) -> Result<Rc<Code>
         evals: Vec::new(),
         frozen: n,
         eval_vars: Vec::new(),
+        outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
     };
     // The eval code's own scope: a function scope for its locals, but
     // transparent for `this` and `arguments` (like an arrow function).
@@ -4976,6 +5026,7 @@ pub fn compile_module(m: &Module, file: &str, id: u32) -> Result<ModuleCode, Com
         evals: Vec::new(),
         frozen: 0,
         eval_vars: Vec::new(),
+        outer_cache: std::cell::RefCell::new(crate::fxhash::map()),
     };
     r.module(m);
     if r.too_deep {
