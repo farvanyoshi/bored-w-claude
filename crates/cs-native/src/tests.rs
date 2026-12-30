@@ -890,6 +890,21 @@ fn form_named_properties() {
     );
     h.js("f.r.value = 'x'");
     assert_eq!(h.js("f.r.value"), "x");
+    // a rename, and a control that joins from outside with form=
+    assert_eq!(h.js("f.length + ' ' + String(f.elements.b)"), "6 undefined");
+    h.js("f.a.name = 'b'");
+    assert_eq!(h.js("f.b.value + String(f.elements.a)"), "1undefined");
+    h.js("var o = document.createElement('input'); o.name = 'out'; document.body.appendChild(o)");
+    assert_eq!(h.js("String(f.out)"), "undefined");
+    h.js("o.setAttribute('form', 'myform')");
+    assert_eq!(h.js("f.out === o && f.length"), "7");
+    // a custom element that becomes a form's control once it is defined
+    h.js("var c = document.createElement('x-c'); c.setAttribute('name', 'cc'); f.appendChild(c)");
+    assert_eq!(h.js("f.length"), "7");
+    h.js(
+        "customElements.define('x-c', class extends HTMLElement { static formAssociated = true; })",
+    );
+    assert_eq!(h.js("f.length + ' ' + (f.cc === c)"), "8 true");
 }
 
 #[test]

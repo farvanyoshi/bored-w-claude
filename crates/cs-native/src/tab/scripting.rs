@@ -586,7 +586,6 @@ impl TabCore {
     /// allows) and fire `storage` events for changes other tabs made to
     /// this page's site.
     pub(super) fn pump_storage(&mut self) {
-        let origin = self.page.as_ref().and_then(|p| p.origin.storage_key());
         let (changes, errors) = {
             let mut store = self
                 .shared
@@ -598,11 +597,15 @@ impl TabCore {
                 _ => Vec::new(),
             };
             let seq = store.seq();
+            // (the page's key is worked out only when there is news: it takes
+            // a search of the list of domains, and every frame of the page
+            // comes by here over and over)
+            let origin = (seq != self.storage_seen)
+                .then(|| self.page.as_ref().and_then(|p| p.origin.storage_key()))
+                .flatten();
             let changes = match &origin {
-                Some(o) if seq != self.storage_seen => {
-                    store.changes_for(self.storage_seen, o, self.tab_id)
-                }
-                _ => Vec::new(),
+                Some(o) => store.changes_for(self.storage_seen, o, self.tab_id),
+                None => Vec::new(),
             };
             self.storage_seen = seq;
             (changes, errors)

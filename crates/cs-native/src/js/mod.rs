@@ -269,6 +269,7 @@ pub(crate) struct HostState {
     pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
+    pub form_controls: natives::FormControls,
     /// This page's open IndexedDB transactions.
     pub idb_txns: Vec<u64>,
 }
@@ -532,6 +533,7 @@ impl Js {
             custom: Default::default(),
             geometry: Default::default(),
             window_names: Default::default(),
+            form_controls: Default::default(),
         }));
         let n = natives::install(&mut vm);
         // only a Rust local holds the primitives while dom.js runs: root them

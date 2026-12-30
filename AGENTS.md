@@ -47,6 +47,7 @@ Use one when it helps; none is required, and CI needs none of them.
 | Faster local tests (about half the time) | `cargo nextest run`; it skips doc tests |
 | Every use of a common name | rust-analyzer ([setup](HANDOFF.md#13-rust)) |
 | Timing a command | `hyperfine` |
+| Timing page loads, the same pages every time | [`tools/replay.py`](tools/README.md) |
 | Where the CPU time goes | `perf`, built with `-C force-frame-pointers=yes` |
 | Coverage-guided fuzzing | [`fuzz/`](fuzz/README.md) |
 | What other browsers pass and we don't | `crates/cs-wpt/compare.py` |

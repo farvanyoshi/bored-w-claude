@@ -19,4 +19,5 @@
 | `test-install.sh` | tests `install.sh` against the archive in a directory, without the network: install, upgrade, private-repository fallback, the Chromium choice, tampered and missing checksums |
 | `on-tty.py` | runs a command with a terminal (or none) and types one line, for `test-install.sh` |
 | `sites.py` | loads the 25 popular sites of `sites.tsv` headlessly in either engine and reports which are usable, with screenshots and page text in `target/sites/`. Live network, so it is not part of the gate or CI |
+| `replay.py` | saves real pages and times loading the copies, so that two builds can be compared without ads, the network or changed content in the way: `record PAGES --bin CELLSURF NAME=URL…`, then `time PAGES --bin OLD --bin NEW`. Needs `openssl`; keep `PAGES` out of the repository |
 | `js-bench/` | harness and timing/RSS helpers (`measure_rss.c`, `run_kelp_skipped.py`, `run_t262_d8_fast.py`, `gen_qjs_shards.py`) for reproducing `docs/quickjs-comparison.md` |
