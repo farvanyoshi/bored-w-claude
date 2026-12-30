@@ -2020,37 +2020,6 @@ fn run_term(d: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_gc_oracle_sees_output_and_values() {
-        let src = "var a = 1, b = 'b', c, o, s, n, arr = [], m, x; \
-                   for (let i = 0; i < 2000; i++) arr.push({ i }); console.log('hi', arr.length);";
-        let (plain, _) = observe(src, None);
-        assert!(plain.contains("log hi 2000"), "{plain}");
-        assert!(
-            plain.contains("number:1|string:b|undefined:undefined"),
-            "{plain}"
-        );
-        assert_eq!(plain, observe(src, Some(7)).0);
-        assert!(run_js_gc(src.as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn a_layout_input_leaves_no_file_behind() {
-        let path = std::env::temp_dir().join(format!("cs-fuzz-{}.html", std::process::id()));
-        assert!(run_page(b"<p>hello</p>").is_ok());
-        assert!(
-            !path.exists(),
-            "{} was left in the temp dir",
-            path.display()
-        );
-    }
-}
-
-/// A valid module that exports `f` (returns 42), the seed for `wasm` inputs.
 const WASM_SEED: &[u8] = b"\0asm\x01\0\0\0\x01\x05\x01\x60\x00\x01\x7f\x03\x02\x01\x00\x07\x05\x01\x01\x66\x00\x00\x0a\x06\x01\x04\x00\x41\x2a\x0b";
 
 fn gen_wasm(rng: &mut Rng) -> Vec<u8> {
@@ -2113,4 +2082,34 @@ fn run_wasm(d: &[u8]) -> Result<(), String> {
         let _ = exec::call_func_ref_with_limit(&f, &args, &mut NoHost, 100_000);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gc_oracle_sees_output_and_values() {
+        let src = "var a = 1, b = 'b', c, o, s, n, arr = [], m, x; \
+                   for (let i = 0; i < 2000; i++) arr.push({ i }); console.log('hi', arr.length);";
+        let (plain, _) = observe(src, None);
+        assert!(plain.contains("log hi 2000"), "{plain}");
+        assert!(
+            plain.contains("number:1|string:b|undefined:undefined"),
+            "{plain}"
+        );
+        assert_eq!(plain, observe(src, Some(7)).0);
+        assert!(run_js_gc(src.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_layout_input_leaves_no_file_behind() {
+        let path = std::env::temp_dir().join(format!("cs-fuzz-{}.html", std::process::id()));
+        assert!(run_page(b"<p>hello</p>").is_ok());
+        assert!(
+            !path.exists(),
+            "{} was left in the temp dir",
+            path.display()
+        );
+    }
 }
