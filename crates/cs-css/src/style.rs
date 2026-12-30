@@ -3390,15 +3390,25 @@ impl ComputedStyle {
                 set!(k.and_then(|k| align_x(&k)).map(|a| self.justify_self = a))
             }
             "place-items" | "place-self" => {
-                let ks: Vec<String> = items
-                    .iter()
-                    .filter_map(|c| kw(c))
-                    .filter(|k| !matches!(k.as_str(), "safe" | "unsafe" | "legacy"))
-                    .collect();
-                if ks.is_empty() || ks.len() > 2 || ks.len() != items.len() {
+                // one value or two, each of which can have a word in front
+                let front = |c: &Cv| {
+                    let k = kw(c);
+                    let front = ["safe", "unsafe", "first", "last", "legacy"];
+                    k.is_some_and(|k| front.contains(&k.as_str()))
+                };
+                let Some(n) = items.iter().position(|c| !front(c)) else {
+                    return false;
+                };
+                let (a, j) = items.split_at(n + 1);
+                let j = if j.is_empty() { a } else { j };
+                if j.iter().filter(|c| !front(c)).count() != 1 {
                     return false;
                 }
-                let (Some(a), Some(j)) = (align(&ks[0]), align_x(ks.last().unwrap())) else {
+                let of = |v: &[&Cv]| align_kw(v);
+                let (Some(a), Some(j)) = (
+                    of(a).and_then(|k| align(&k)),
+                    of(j).and_then(|k| align_x(&k)),
+                ) else {
                     return false;
                 };
                 if name == "place-items" {

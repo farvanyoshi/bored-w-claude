@@ -13,7 +13,7 @@ const CSS: &str = "
 .grid{display:grid;grid-template-columns:1fr auto 80px} .sub{display:grid;grid-template-columns:subgrid;grid-column:span 2}
 .ib{display:inline-block} .none{display:none} .contents{display:contents} .block{display:block} .inline{display:inline}
 .fl{float:left;width:60px} .fr{float:right} .clear{clear:both} .bfc{overflow:hidden} .scroll{overflow:auto;height:50px}
-.rel{position:relative;top:3px} .abs{position:absolute;left:5px;bottom:2px} .stat{position:absolute}
+.rel{position:relative;top:3px} .abs{position:absolute;left:5px;bottom:2px} .stat{position:absolute;grid-area:1/2}
 .fix{position:fixed;right:0} .sticky{position:sticky;top:4px} .tf{transform:translate(3px,4px)}
 .m{margin:7px 3px 11px} .neg{margin-top:-6px} .p{padding:2px 5px} .b{border:1px solid red}
 .w{width:120px} .pc{width:50%} .h{height:70px} .ph{height:40%} .mh{min-height:33px} .grow{flex:1}
@@ -24,7 +24,7 @@ const CSS: &str = "
 .min{width:min-content} .max{max-width:max-content} .fit{width:fit-content;min-width:min-content} .str{width:stretch}
 .in{display:list-item;list-style:inside} .num{display:list-item;list-style:inside decimal} .full{height:100%}
 .mid{text-align:-webkit-center} .end{text-align:-webkit-right}
-.wrev{flex-wrap:wrap-reverse} .ctr{max-height:25px;align-content:center;place-items:center;justify-content:flex-end}
+.wrev{flex-wrap:wrap-reverse;align-items:last baseline} .base{align-items:baseline} .ctr{max-height:25px;align-content:center;place-items:center;justify-content:flex-end}
 .q::before{content:'<<'} .qb::after{content:'end';display:block} .qa::before{content:'';position:absolute;top:0}
 ";
 
@@ -36,6 +36,7 @@ const CLASSES: &[&str] = &[
     "flex wrev",
     "ctr",
     "grid",
+    "grid rel base",
     "sub",
     "ib",
     "none",
