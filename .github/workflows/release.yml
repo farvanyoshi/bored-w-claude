@@ -105,7 +105,7 @@ jobs:
             * **For scripts and pipes:** `cellsurf --print md URL` writes a page to stdout as text, Markdown or JSON.
             * **Layout:** YouTube pages draw below the header, flexbox and grid follow `min-height`, alignment and text baselines more closely, XHTML pages are read as XML, and scripts can read every computed style.
             * **Passkeys** still don't work, but in Chromium a site is now told at once, so it can offer a password instead of hanging.
-            * **Faster** pages with large forms, such as Amazon search results.
+            * **Lighter on heavy pages:** on saved copies of NPR, CNN and an Amazon search, the native engine used 29%, 16% and 10% less processor time than 0.3.0, and about a quarter less memory on CNN. Load times are about the same.
 
             ## Chromium
 

@@ -4,14 +4,13 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-29 (main 288617e, for 0.4.0)
+## Run of 2026-12-30 (main 8769e6d, for 0.4.0)
 
-Both engines, three pages at a time, from a cloud datacenter with 4 cores. The
-native sites were also run with 0.3.0 at the same time of day, to compare.
+Both engines, three pages at a time, from a cloud datacenter with 4 cores.
 
 | Site | Native | Chromium |
 |---|---|---|
-| google | **bot check** | **bot check** |
+| google | **bot check** | pass |
 | bing | pass | pass |
 | duckduckgo | **bot check** | pass |
 | bbc | pass | pass |
@@ -34,9 +33,9 @@ native sites were also run with 0.3.0 at the same time of day, to compare.
 | hackernews | pass | pass |
 | lobsters | pass | pass |
 | reddit | pass | pass |
-| bluesky | **fail**: nothing is drawn (worked in 0.3.0) | pass |
+| bluesky | pass | pass |
 | mastodon | pass | pass |
-| **Total pass** | **16** | **18** |
+| **Total pass** | **17** | **19** |
 
 ## Exceptions
 
@@ -66,19 +65,18 @@ Seconds until the screenshot is taken, with three pages loading at once and
 
 | Site | Time | Note |
 |---|---|---|
-| bbc, apnews | 30 | the screenshot's time limit |
-| npr | 25 | |
-| cnn, twitch | 20 | |
-| bing, reddit, amazon | 15 to 16 | |
+| npr, apnews, bbc | 30 to 35 | the screenshot's time limit |
+| cnn, twitch | 22 | |
+| amazon | 16 | |
+| youtube, bluesky | 14 | |
+| bing, reddit, mastodon | 12 | |
 
 ## What we can fix (native engine)
 
 | Site | Problem |
 |---|---|
-| bluesky | the page stays blank: its script runs past the 3 s limit ([issue 136](https://github.com/farvanyoshi/bored-w-claude/issues/136)) |
-| npr | scripts can run out of page memory (same issue) |
-| bluesky | when it does load, the small pictures beside posts can be blank |
 | cnn, bbc, apnews, npr, twitch | load time |
+| youtube | the screenshot is sometimes taken while the page is still grey boxes (0.3.0 does it too) |
 
 Chromium refuses to run as root; run `tools/sites.py --engine cef` as an
 ordinary user.
