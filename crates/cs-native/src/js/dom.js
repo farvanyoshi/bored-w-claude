@@ -1965,6 +1965,7 @@
       Object.setPrototypeOf(el, proto);
       hidden(el, CE, { def, state: "custom" });
       N.ceMark(el, def.name);
+      if (def.formAssociated) N.formAssociate(el);
       return el;
     }
     const el = def.stack[n - 1];

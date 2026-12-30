@@ -301,6 +301,20 @@ pub fn instantiate(
     imports: Imports,
     host: &mut dyn HostEnv,
 ) -> Result<Rc<RefCell<Instance>>, WasmError> {
+    let mut created = None;
+    instantiate_keeping(module, imports, host, &mut created)
+}
+
+/// Like [`instantiate`], but writes the constructed instance into `created`
+/// after element/data initialization and before running `start`, so callers
+/// with a GC can keep it alive when an imported table holds its functions and
+/// `start` traps.
+pub fn instantiate_keeping(
+    module: Rc<Module>,
+    imports: Imports,
+    host: &mut dyn HostEnv,
+    created: &mut Option<Rc<RefCell<Instance>>>,
+) -> Result<Rc<RefCell<Instance>>, WasmError> {
     let mut fi = 0usize;
     let mut ti = 0usize;
     let mut mi = 0usize;
@@ -436,6 +450,7 @@ pub fn instantiate(
         mem.bytes[off..off + d.data.len()].copy_from_slice(&d.data);
     }
     inst.borrow_mut().funcs = funcs;
+    *created = Some(inst.clone());
 
     if let Some(start_idx) = module.start {
         let f = inst.borrow().funcs[start_idx as usize].clone();

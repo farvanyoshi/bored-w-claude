@@ -20,7 +20,7 @@ use crate::selector::{
     matches, matches_any, parse_scoped_list, parse_selector_list, Combinator, Compound,
     ElementState, PseudoClass, PseudoElement, Selector,
 };
-use crate::style::{ComputedStyle, ContainerType, Customs, Display};
+use crate::style::{ComputedStyle, ContainerType, CustomMap, Customs, Display};
 use crate::tokenizer::Token;
 use crate::values::{parse_legacy_color, x_height_ratio, UnitCtx, DEFAULT_X_HEIGHT, EX_USED};
 
@@ -184,7 +184,7 @@ impl Layers {
 #[derive(PartialEq)]
 struct Registered {
     inherits: bool,
-    initial: Option<Vec<Cv>>,
+    initial: Option<Arc<[Cv]>>,
 }
 
 #[derive(Default)]
@@ -675,17 +675,12 @@ fn accepts(name: &str, value: &[Cv]) -> bool {
 const MAX_SUBSTITUTED: usize = 65_536;
 
 /// Replace `var()` and `env()`. `None` when a reference has no value.
-fn substitute(value: &[Cv], custom: &HashMap<String, Vec<Cv>>) -> Option<Vec<Cv>> {
+fn substitute(value: &[Cv], custom: &CustomMap) -> Option<Vec<Cv>> {
     let mut left = MAX_SUBSTITUTED;
     expand(value, custom, 0, &mut left)
 }
 
-fn expand(
-    value: &[Cv],
-    custom: &HashMap<String, Vec<Cv>>,
-    depth: u32,
-    left: &mut usize,
-) -> Option<Vec<Cv>> {
+fn expand(value: &[Cv], custom: &CustomMap, depth: u32, left: &mut usize) -> Option<Vec<Cv>> {
     if depth > 16 {
         return None;
     }
@@ -2739,7 +2734,7 @@ impl<'a> Walk<'a> {
                 } => {
                     let r = Registered {
                         inherits: *inherits,
-                        initial: initial.clone(),
+                        initial: initial.as_deref().map(Into::into),
                     };
                     self.out.registered.insert(name.clone(), r);
                 }
@@ -2915,27 +2910,31 @@ impl Compiled {
 
     /// The custom properties of an element.
     fn custom_properties(&self, parent: &ComputedStyle, hits: &[Hit]) -> Customs {
-        let from_parent = |n: &str| -> Option<&Vec<Cv>> {
+        let from_parent = |n: &str| -> Option<&Arc<[Cv]>> {
             match self.registered.get(n) {
                 Some(r) if !r.inherits => r.initial.as_ref(),
                 Some(r) => parent.custom.get(n).or(r.initial.as_ref()),
                 None => parent.custom.get(n),
             }
         };
-        let resets: Vec<&String> = self
+        let resets: Vec<&str> = self
             .registered
             .keys()
+            .map(String::as_str)
             .filter(|n| from_parent(n) != parent.custom.get(*n))
             .collect();
         let customs = || hits.iter().filter(|h| h.decl.name.starts_with("--"));
         if resets.is_empty() && customs().next().is_none() {
             return parent.custom.clone();
         }
-        let mut map = HashMap::clone(&parent.custom);
-        let set = |map: &mut HashMap<String, Vec<Cv>>, n: &String, v: Option<Vec<Cv>>| match v {
-            Some(v) => {
-                map.insert(n.clone(), v);
-            }
+        let mut map = CustomMap::clone(&parent.custom);
+        let set = |map: &mut CustomMap, n: &str, v: Option<Arc<[Cv]>>| match v {
+            Some(v) => match map.get_mut(n) {
+                Some(old) => *old = v,
+                None => {
+                    map.insert(n.into(), v);
+                }
+            },
             None => {
                 map.remove(n);
             }
@@ -2943,7 +2942,7 @@ impl Compiled {
         for n in resets {
             set(&mut map, n, from_parent(n).cloned());
         }
-        let mut names: Vec<&String> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
         for (i, h) in hits.iter().enumerate() {
             let n = &h.decl.name;
             if !n.starts_with("--") {
@@ -2952,7 +2951,7 @@ impl Compiled {
             names.push(n);
             let v = match single_keyword(&h.decl.value) {
                 Some("initial") => self.registered.get(n).and_then(|r| r.initial.clone()),
-                Some("inherit") => parent.custom.get(n).cloned(),
+                Some("inherit") => parent.custom.get(n.as_str()).cloned(),
                 Some("unset" | "revert") => from_parent(n).cloned(),
                 Some("revert-layer") => {
                     let level = h.rolls_back_to().unwrap_or(h.level());
@@ -2960,11 +2959,10 @@ impl Compiled {
                         .iter()
                         .rev()
                         .find(|o| o.decl.name == *n && o.level() < level)
-                        .map(|o| &o.decl.value)
-                        .or(from_parent(n))
-                        .cloned()
+                        .map(|o| o.decl.value.as_slice().into())
+                        .or_else(|| from_parent(n).cloned())
                 }
-                _ => Some(h.decl.value.clone()),
+                _ => Some(h.decl.value.as_slice().into()),
             };
             set(&mut map, n, v);
         }
@@ -2978,7 +2976,9 @@ impl Compiled {
             let snapshot = map.clone();
             for n in names {
                 if let Some(v) = snapshot.get(n).filter(|v| has_var(v)) {
-                    let v = substitute(v, &snapshot).or_else(|| from_parent(n).cloned());
+                    let v = substitute(v, &snapshot)
+                        .map(Arc::from)
+                        .or_else(|| from_parent(n).cloned());
                     set(&mut map, n, v);
                 }
             }

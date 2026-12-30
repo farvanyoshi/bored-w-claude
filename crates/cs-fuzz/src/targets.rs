@@ -55,6 +55,13 @@ pub const TARGETS: &[Target] = &[
         run: run_regex,
     },
     Target {
+        name: "wasm",
+        about: "kelp: WebAssembly decoder and validator; small modules instantiated and run with a step limit",
+        weight: 10,
+        generate: gen_wasm,
+        run: run_wasm,
+    },
+    Target {
         name: "json",
         about: "JSON.parse; stringify(parse(x)) is stable",
         weight: 10,
@@ -2009,6 +2016,70 @@ fn run_term(d: &[u8]) -> Result<(), String> {
                 "term split changes keys: in {step}s: {b:.300} / whole: {a:.300}"
             ));
         }
+    }
+    Ok(())
+}
+
+const WASM_SEED: &[u8] = b"\0asm\x01\0\0\0\x01\x05\x01\x60\x00\x01\x7f\x03\x02\x01\x00\x07\x05\x01\x01\x66\x00\x00\x0a\x06\x01\x04\x00\x41\x2a\x0b";
+
+fn gen_wasm(rng: &mut Rng) -> Vec<u8> {
+    let mut d = if rng.chance(1, 4) {
+        let n = rng.below(120);
+        (0..n).map(|_| rng.next() as u8).collect()
+    } else {
+        WASM_SEED.to_vec()
+    };
+    if rng.chance(3, 4) {
+        mutate(
+            &mut d,
+            rng,
+            &[
+                b"\x00", b"\x01", b"\x03", b"\x05", b"\x07", b"\x0a", b"\x0b", b"\x41", b"\x60",
+                b"\x7f",
+            ],
+            &[],
+        );
+    }
+    d
+}
+
+fn run_wasm(d: &[u8]) -> Result<(), String> {
+    use kelp::wasm::exec::{self, Imports, NoHost};
+    use kelp::wasm::types::ExportDesc;
+    use std::rc::Rc;
+    // Decoding and validation must never panic. Modules that validate are
+    // instantiated (without imports, and not with big memories or tables,
+    // which the memory budget is for) and their exported functions run with
+    // a step limit. A trap or the limit is a normal result; a panic is a finding.
+    let Ok(module) = kelp::wasm::parse_and_validate(d) else {
+        return Ok(());
+    };
+    if !module.imports.is_empty()
+        || module.memories.iter().any(|m| m.limits.min > 16)
+        || module.tables.iter().any(|t| t.limits.min > 1024)
+    {
+        return Ok(());
+    }
+    let module = Rc::new(module);
+    let Ok(inst) = exec::instantiate(module.clone(), Imports::default(), &mut NoHost) else {
+        return Ok(());
+    };
+    let funcs: Vec<_> = module
+        .exports
+        .iter()
+        .filter_map(|e| match e.desc {
+            ExportDesc::Func(i) => inst.borrow().funcs.get(i as usize).cloned(),
+            _ => None,
+        })
+        .collect();
+    for f in funcs {
+        let args: Vec<exec::Val> = f
+            .ty()
+            .params
+            .iter()
+            .map(|t| exec::Val::default_for(*t))
+            .collect();
+        let _ = exec::call_func_ref_with_limit(&f, &args, &mut NoHost, 100_000);
     }
     Ok(())
 }
