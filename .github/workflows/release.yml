@@ -99,7 +99,7 @@ jobs:
           NOTES: |
             ## Since v0.3.0
 
-            * **WebGL** 1 and 2 work in the native engine, drawn in software, so many 3D pages, such as most three.js demos, now draw. (They stay off in the Chromium engine.)
+            * **WebGL** 1 and 2 work in the native engine, drawn in software, so many 3D pages, such as most three.js demos, now draw. In the Chromium engine they are off unless you start with `--webgl` (Linux only).
             * **WebAssembly** runs in the native engine for the first time, in its original 1.0 form. Many modules built with today's compilers use later additions and don't load yet; press `E` to use Chromium for those.
             * **Watch a page:** `:watch` tells you when it changes, `gw` shows what did, and `cellsurf --watch URL` waits for it in a script.
             * **For scripts and pipes:** `cellsurf --print md URL` writes a page to stdout as text, Markdown or JSON.
