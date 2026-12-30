@@ -259,7 +259,10 @@ Following a link, submitting a form or editing text happens only if no
 listener cancelled it. The `c` console evaluates in the page and shows its
 `console.log` output.
 
-**Not yet:** Service Workers, the Cache API and WebAssembly.
+**WebAssembly** 1.0 runs, interpreted. Later additions (sign extension,
+bulk memory, multiple results and the rest) don't yet.
+
+**Not yet:** Service Workers and the Cache API.
 
 `alert()`, `confirm()` and `prompt()` wait for your answer; in a background
 tab `confirm()` and `prompt()` are cancelled at once.
