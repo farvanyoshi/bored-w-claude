@@ -160,6 +160,63 @@ struct Parser<'a> {
     depth: usize,
     /// Numbers for structures without a name.
     unnamed: u32,
+    /// 100 or 300.
+    version: u32,
+}
+
+/// Words that version 100 keeps for later (a shader can't use them).
+const RESERVED: &[&str] = &[
+    "asm",
+    "class",
+    "union",
+    "enum",
+    "typedef",
+    "template",
+    "this",
+    "packed",
+    "goto",
+    "switch",
+    "default",
+    "inline",
+    "noinline",
+    "volatile",
+    "public",
+    "static",
+    "extern",
+    "external",
+    "interface",
+    "flat",
+    "long",
+    "short",
+    "double",
+    "half",
+    "fixed",
+    "unsigned",
+    "superp",
+    "input",
+    "output",
+    "sizeof",
+    "cast",
+    "namespace",
+    "using",
+];
+
+/// Names that belong to the language and to WebGL.
+fn taken(n: &str) -> bool {
+    n.starts_with("gl_") || n.starts_with("webgl_") || n.starts_with("_webgl_")
+}
+
+/// The type of a name. Version 100 has fewer of them.
+fn named(version: u32, n: &str) -> Option<Ty> {
+    let new = || {
+        n.starts_with('u')
+            || n.starts_with("isampler")
+            || n.contains("Shadow")
+            || n.contains("3D")
+            || n.contains("Array")
+            || (n.starts_with("mat") && n.contains('x'))
+    };
+    Ty::named(n).filter(|_| version != 100 || !new())
 }
 
 type Res<T> = Result<T, Error>;
@@ -171,6 +228,7 @@ pub fn parse(src: &Source) -> Res<Vec<Item>> {
         structs: HashSet::new(),
         depth: 0,
         unnamed: 0,
+        version: src.version,
     };
     let mut items = Vec::new();
     while *p.peek() != Tok::End {
@@ -232,6 +290,17 @@ impl Parser<'_> {
         }
     }
 
+    /// The name of something new.
+    fn new_name(&mut self) -> Res<Name> {
+        let n = self.name()?;
+        let long = if self.version == 100 { 256 } else { 1024 };
+        if taken(&n) || (self.version == 100 && RESERVED.contains(&&*n)) || n.len() > long {
+            self.i -= 1;
+            return self.fail();
+        }
+        Ok(n)
+    }
+
     fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         if self.depth >= MAX_DEPTH {
             return err(self.line(), "nested too deep");
@@ -258,7 +327,9 @@ impl Parser<'_> {
     /// Is the next token the name of a type?
     fn is_type(&self) -> bool {
         match self.peek() {
-            Tok::Id(n) => Ty::named(n).is_some() || self.structs.contains(n) || &**n == "struct",
+            Tok::Id(n) => {
+                named(self.version, n).is_some() || self.structs.contains(n) || &**n == "struct"
+            }
             _ => false,
         }
     }
@@ -279,7 +350,7 @@ impl Parser<'_> {
 
     fn type_name(&mut self) -> Res<TyName> {
         let n = self.name()?;
-        if let Some(t) = Ty::named(&n) {
+        if let Some(t) = named(self.version, &n) {
             return Ok(TyName::Plain(t));
         }
         if self.structs.contains(&n) {
@@ -298,7 +369,7 @@ impl Parser<'_> {
                     self.unnamed += 1;
                     format!("struct {}", self.unnamed).into()
                 }
-                _ => self.name()?,
+                _ => self.new_name()?,
             };
             self.need("{")?;
             let fields = self.deeper(|p| {
@@ -333,7 +404,11 @@ impl Parser<'_> {
         let mut vars = Vec::new();
         loop {
             let line = self.line();
-            let name = self.name()?;
+            if vars.is_empty() && self.eat(",") {
+                // `int, a;`
+                continue;
+            }
+            let name = self.new_name()?;
             let mut t = ty.clone();
             let mut dims = self.dims()?;
             dims.append(&mut t.dims);
@@ -360,6 +435,10 @@ impl Parser<'_> {
             let Tok::Id(n) = self.peek().clone() else {
                 return Ok(q);
             };
+            let new = matches!(&*n, "flat" | "centroid" | "smooth" | "layout");
+            if new && self.version == 100 {
+                return Ok(q);
+            }
             match &*n {
                 "const" => q.storage = "const",
                 "uniform" => q.storage = "uniform",
@@ -438,8 +517,13 @@ impl Parser<'_> {
         if self.eat(";") {
             return Ok(());
         }
+        let old = matches!(quals.storage, "attribute" | "varying");
+        let new = matches!(quals.storage, "in" | "out" | "inout");
+        if (new && self.version == 100) || (old && self.version != 100) {
+            return err(line, format!("'{}' is not of this version", quals.storage));
+        }
         if matches!(self.at(1), Tok::P("(")) {
-            let name = self.name()?;
+            let name = self.new_name()?;
             let f = self.function(name, ty, line)?;
             items.push(Item::Func(Rc::new(f)));
             return Ok(());
@@ -453,6 +537,9 @@ impl Parser<'_> {
     fn block(&mut self, quals: Quals, line: u32) -> Res<Block> {
         let name = self.name()?;
         self.need("{")?;
+        if taken(&name) {
+            return err(line, format!("the name '{name}' is reserved"));
+        }
         let mut fields = Vec::new();
         while !self.eat("}") {
             let q = self.quals()?;
@@ -490,7 +577,7 @@ impl Parser<'_> {
             let q = self.quals()?;
             let mut ty = self.type_spec(&mut None)?;
             let name = match self.peek() {
-                Tok::Id(_) => self.name()?,
+                Tok::Id(_) => self.new_name()?,
                 _ => "".into(),
             };
             let mut dims = self.dims()?;
@@ -589,6 +676,9 @@ impl Parser<'_> {
                     st(St::Struct(s)),
                     st(St::Vars(q.storage == "const", vars)),
                 ]));
+            }
+            if self.eat(";") {
+                return Ok(St::Empty);
             }
             let vars = self.declarators(ty, true)?;
             self.need(";")?;

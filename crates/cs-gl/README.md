@@ -18,6 +18,10 @@ come from strangers. No `unsafe` and no dependencies.
 | `src/link.rs` | two shaders to a program: attributes, varyings, uniforms, blocks |
 | `src/raster.rs` | vertices to pixels: clipping, exact edges, depth, stencil, blending, threads by bands of rows |
 | `src/gl.rs` | the state and the methods of a context, by number |
+| `src/check.rs` | which formats, types and buffers the standard allows |
+| `src/gl/pixels.rs` | pixels in and out: uploads, reads, copies and blits |
+| `src/gl/state.rs` | storage of textures and renderbuffers, `getParameter` |
+| `src/gl/feedback.rs` | transform feedback |
 
 ## Limits
 
@@ -32,7 +36,8 @@ come from strangers. No `unsafe` and no dependencies.
 
 ## Still to do
 
-- Transform feedback, a stencil in a texture, uniforms inside blocks in
-  `getActiveUniforms`, uploads from and reads into pixel buffers, and more of
-  the errors the standard asks for.
-- The Khronos conformance tests have not been run.
+- Uniforms inside blocks in `getActiveUniforms`, `gl_VertexID` with offsets,
+  the bias of texture lookups, compressed textures and antialiasing.
+- Refusing more of the shaders that the standard forbids.
+
+Of the Khronos conformance tests of WebGL 2 about 1,000 of 1,184 pass.

@@ -351,7 +351,7 @@ function installCanvas(N, G, D) {
     let args = [image, 0, 0, 0];
     if (image instanceof ImageData) args = [image.data, 1, image.width, image.height];
     else if (image instanceof Blob) args = [N.binaryToBytes(image[I].bin), 2, 0, 0];
-    const b = N.bitmapOf(ImageBitmap.prototype, ...args, rect, o.resizeWidth >>> 0, o.resizeHeight >>> 0, o.imageOrientation === "flipY");
+    const b = N.bitmapOf(ImageBitmap.prototype, ...args, rect, o.resizeWidth >>> 0, o.resizeHeight >>> 0, o.imageOrientation === "flipY", o.premultiplyAlpha === "none");
     if (!b) throw domError("InvalidStateError", "Failed to execute 'createImageBitmap' on 'Window': The image source has no pixels yet.");
     return b;
   }

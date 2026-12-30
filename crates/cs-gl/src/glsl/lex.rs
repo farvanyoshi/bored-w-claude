@@ -56,6 +56,12 @@ fn strip(src: &str) -> String {
         match b[i] {
             b'/' if b.get(i + 1) == Some(&b'/') => {
                 while i < b.len() && b[i] != b'\n' {
+                    // (a joined line is still the comment)
+                    let joined = b[i..].starts_with(b"\\\n") || b[i..].starts_with(b"\\\r\n");
+                    if joined {
+                        owed += 1;
+                        i += if b[i + 1] == b'\r' { 2 } else { 1 };
+                    }
                     i += 1;
                 }
             }
@@ -223,6 +229,7 @@ pub fn preprocess(src: &str, extensions: &[&str]) -> Result<Source, Error> {
     let mut ifs: Vec<(bool, bool, bool)> = Vec::new();
     // tokens between directives, so that a macro's arguments can span lines
     let mut run: Vec<Token> = Vec::new();
+    let mut on: Vec<String> = Vec::new();
     for (n, line) in text.split('\n').enumerate() {
         let n = n as u32 + 1;
         let live = ifs.iter().all(|i| i.0);
@@ -279,6 +286,10 @@ pub fn preprocess(src: &str, extensions: &[&str]) -> Result<Source, Error> {
                 if how.trim() == "require" && !extensions.contains(&e) {
                     return err(n, format!("extension '{e}' is not supported"));
                 }
+                match how.trim() {
+                    "disable" => on.retain(|o| o != e && e != "all"),
+                    _ => on.push(e.into()),
+                }
             }
             "" | "version" | "pragma" | "line" => {}
             _ => return err(n, format!("unknown directive #{name}")),
@@ -288,6 +299,26 @@ pub fn preprocess(src: &str, extensions: &[&str]) -> Result<Source, Error> {
         return err(0, "#if without #endif");
     }
     p.flush(&mut run)?;
+    // what an extension has must be turned on first
+    if version == 100 {
+        for (i, t) in p.out.iter().enumerate() {
+            let Tok::Id(name) = &t.tok else { continue };
+            let from = match &**name {
+                "dFdx" | "dFdy" | "fwidth" => "GL_OES_standard_derivatives",
+                "gl_FragDepthEXT" => "GL_EXT_frag_depth",
+                n if n.starts_with("texture") && n.ends_with("EXT") => "GL_EXT_shader_texture_lod",
+                _ => continue,
+            };
+            // (a function of its own by this name is fine)
+            let own = i > 0 && matches!(&p.out[i - 1].tok, Tok::Id(n) if &**n != "return");
+            if own {
+                break;
+            }
+            if !on.iter().any(|o| o == from) || !extensions.contains(&from) {
+                return err(t.line, format!("'{name}' needs #extension {from}"));
+            }
+        }
+    }
     let line = p.out.last().map_or(1, |t| t.line);
     p.out.push(Token {
         tok: Tok::End,

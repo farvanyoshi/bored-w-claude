@@ -143,6 +143,9 @@ pub(super) struct Comp {
     ret: (u32, u32),
     ret_ty: Ty,
     loops: Vec<Scope>,
+    /// Slots of variables that are declared under a `case`: the next ones
+    /// see them too.
+    early: HashMap<*const Var, u32>,
     /// Slot: this statement runs.
     alive: u32,
     kept: u32,
@@ -154,6 +157,8 @@ pub(super) struct Comp {
     uniform_slots: u32,
     pub used: HashSet<u32>,
     writes_depth: bool,
+    /// Pictures it can draw on.
+    buffers: u32,
 }
 
 /// Compile a shader. `extensions` are the macros to define.
@@ -172,6 +177,7 @@ pub fn compile(stage: Stage, src: &str, extensions: &[&str]) -> Res<Shader> {
         ret: (0, 0),
         ret_ty: Ty::Void,
         loops: Vec::new(),
+        early: HashMap::new(),
         alive: 0,
         kept: 0,
         discards: false,
@@ -182,6 +188,10 @@ pub fn compile(stage: Stage, src: &str, extensions: &[&str]) -> Res<Shader> {
         uniform_slots: 0,
         used: HashSet::new(),
         writes_depth: false,
+        buffers: match src.version {
+            100 if !extensions.contains(&"GL_EXT_draw_buffers") => 1,
+            _ => 4,
+        },
     };
     c.shader(&items).map_err(|mut e| {
         if e.line == 0 {
@@ -229,7 +239,7 @@ impl Comp {
             self.blank(name, ty.clone(), true)?;
         }
         if !vertex && self.version == 100 {
-            let ty = Ty::Array(Rc::new(Ty::vec(Base::Float, 4)), 4);
+            let ty = Ty::Array(Rc::new(Ty::vec(Base::Float, 4)), self.buffers);
             self.blank("gl_FragData", ty, true)?;
         }
         for (name, v) in [
@@ -242,7 +252,7 @@ impl Comp {
             ("gl_MaxVertexTextureImageUnits", 16),
             ("gl_MaxCombinedTextureImageUnits", 32),
             ("gl_MaxTextureImageUnits", 16),
-            ("gl_MaxDrawBuffers", 4),
+            ("gl_MaxDrawBuffers", self.buffers),
         ] {
             let v = self.ir.constant(v);
             let at = self.slots(&[v])?;
@@ -299,7 +309,7 @@ impl Comp {
                 // whichever was written; `gl_FragColor` goes everywhere
                 let zero = self.ir.constant(0);
                 let uses_data = data.iter().any(|v| *v != zero);
-                for i in 0..4 {
+                for i in 0..self.buffers as usize {
                     let values = match uses_data {
                         true => data[i * 4..][..4].to_vec(),
                         false => color.clone(),
@@ -582,6 +592,15 @@ impl Comp {
                 self.slots(&vec![zero; ty.size()])?
             }
         };
+        let at = match self.early.get(&(v as *const Var)).copied() {
+            Some(early) => {
+                for i in 0..ty.size() as u32 {
+                    self.set(early + i, self.env[(at + i) as usize]);
+                }
+                early
+            }
+            None => at,
+        };
         self.name(v.name.clone(), Symbol::Var(ty, at, !constant));
         Ok(())
     }
@@ -725,6 +744,9 @@ impl Comp {
             }
         }
         self.drop_slots(top);
+        // what was declared here isn't there any more
+        let names = self.scopes.last_mut().expect("a scope");
+        names.retain(|_, s| !matches!(s, Symbol::Var(_, at, _) if *at as usize >= top));
         changed.sort_unstable();
         Ok(changed)
     }
@@ -955,6 +977,16 @@ impl Comp {
             });
         }
         let other = self.ir.not(any);
+        for s in cases.iter().flat_map(|c| &c.1) {
+            let St::Vars(_, vars) = &s.st else { continue };
+            for v in vars {
+                if let Ok(ty) = self.ty(&v.ty, None) {
+                    let zero = self.ir.constant(0);
+                    let at = self.slots(&vec![zero; ty.size()])?;
+                    self.early.insert(v, at);
+                }
+            }
+        }
         let stay = self.slots(&[yes])?;
         let call = self.calls.len();
         self.loops.push(Scope {
@@ -974,6 +1006,18 @@ impl Comp {
                 },
                 None,
             )?;
+            // the next case knows them, even if this one never got there
+            for s in body {
+                let St::Vars(constant, vars) = &s.st else {
+                    continue;
+                };
+                for v in vars {
+                    if let Some(at) = self.early.get(&(v as *const Var)).copied() {
+                        let ty = self.ty(&v.ty, None)?;
+                        self.name(v.name.clone(), Symbol::Var(ty, at, !constant));
+                    }
+                }
+            }
         }
         self.loops.pop();
         self.revive();

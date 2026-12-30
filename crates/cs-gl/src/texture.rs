@@ -70,7 +70,8 @@ impl Format {
     /// Bytes a pixel takes here.
     pub fn bytes(&self) -> usize {
         match self.kind {
-            Kind::U8 | Kind::Depth => 4,
+            Kind::U8 => 4,
+            Kind::Depth => 4 + self.stencil as usize,
             _ => 16,
         }
     }
@@ -132,6 +133,11 @@ pub fn format(internal: u32, ty: u32) -> Option<Format> {
         0x84f9 | 0x88f0 | 0x8cad => Format {
             stencil: true,
             ..f(Kind::Depth, 1)
+        },
+        // (stencil alone)
+        0x8d48 => Format {
+            stencil: true,
+            ..f(Kind::Depth, 0)
         },
         _ => return None,
     })
@@ -374,11 +380,14 @@ pub struct Level {
     pub d: u32,
     pub format: Format,
     pub internal: u32,
+    /// The type of the data it was made with.
+    pub ty: u32,
     pub store: Store,
+    pub stencil: Vec<u8>,
 }
 
 impl Level {
-    pub fn new(w: u32, h: u32, d: u32, format: Format, internal: u32) -> Level {
+    pub fn new(w: u32, h: u32, d: u32, format: Format, internal: u32, ty: u32) -> Level {
         let n = w as usize * h as usize * d as usize;
         Level {
             w,
@@ -386,7 +395,9 @@ impl Level {
             d,
             format,
             internal,
+            ty,
             store: Store::blank(&format, n),
+            stencil: vec![0; if format.stencil { n } else { 0 }],
         }
     }
 
@@ -394,7 +405,7 @@ impl Level {
         self.store.len() * self.format.bytes()
     }
 
-    fn texel(&self, x: i32, y: i32, z: i32) -> [f32; 4] {
+    pub fn texel(&self, x: i32, y: i32, z: i32) -> [f32; 4] {
         let i = (z as usize * self.h as usize + y as usize) * self.w as usize + x as usize;
         match &self.store {
             Store::U8(v) => {
@@ -457,6 +468,13 @@ pub struct View<'a> {
     faces: Vec<Vec<&'a Level>>,
     params: Params,
     linear: (bool, bool, bool),
+}
+
+impl View<'_> {
+    /// Is there nothing to read?
+    pub fn is_black(&self) -> bool {
+        self.faces.is_empty()
+    }
 }
 
 impl Texture {
@@ -671,7 +689,7 @@ fn cube(d: [f32; 3]) -> (usize, [f32; 3], f32) {
     } else {
         (4 + (z < 0.0) as usize, if z < 0.0 { -x } else { x }, -y, az)
     };
-    let k = 0.5 / m;
+    let k = if m > 0.0 { 0.5 / m } else { 0.0 };
     (f, [s * k + 0.5, t * k + 0.5, 0.0], m)
 }
 
@@ -779,7 +797,9 @@ pub fn call(t: &TexCall, r: &mut Regs, env: &Env) {
                         Pick::Near => lod + more[i],
                         _ => lod,
                     };
-                    let at = [p[0][i], p[1][i], p[2][i]];
+                    // (what isn't a number is nowhere)
+                    let at =
+                        [p[0][i], p[1][i], p[2][i]].map(|v| if v.abs() < 1e30 { v } else { 0.0 });
                     let (face, at) = match t.kind.shape {
                         Shape::Cube => {
                             let (f, at, _) = cube(at);
@@ -808,7 +828,14 @@ pub fn mipmaps(face: &mut Vec<Option<Level>>, base: usize, deep: bool) {
         if l.w <= 1 && l.h <= 1 && d1 == l.d {
             break;
         }
-        let mut m = Level::new((l.w / 2).max(1), (l.h / 2).max(1), d1, l.format, l.internal);
+        let mut m = Level::new(
+            (l.w / 2).max(1),
+            (l.h / 2).max(1),
+            d1,
+            l.format,
+            l.internal,
+            l.ty,
+        );
         let two = |v: u32, n: u32| [(2 * v).min(n - 1), (2 * v + 1).min(n - 1)];
         let mut at = 0;
         for z in 0..m.d {
