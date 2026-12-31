@@ -681,7 +681,7 @@ M10 (polish).
 - Preflight results aren't cached.
 - `sendBeacon` sends no cookies to other sites.
 - A user name and password given to `XMLHttpRequest.open` are not sent.
-- XML responses are parsed with the HTML parser (as `DOMParser` does).
+- XML that is not well-formed gives a `responseXML` of null.
 
 ### 4.E Animated GIF and WebP (done)
 

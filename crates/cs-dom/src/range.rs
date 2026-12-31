@@ -241,7 +241,7 @@ impl Document {
     /// The most a point's offset in `n` can be.
     pub fn length(&self, n: NodeId) -> usize {
         match &self.node(n).data {
-            NodeData::Text(t) | NodeData::Comment(t) => utf16_len(t),
+            NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } => utf16_len(t),
             NodeData::Doctype { .. } => 0,
             _ => self.children(n).count(),
         }
@@ -352,7 +352,9 @@ impl Document {
 
     /// Replace `count` UTF-16 units of the text or comment `n` from `at`.
     pub fn replace_data(&mut self, n: NodeId, at: usize, count: usize, with: &str) {
-        let (NodeData::Text(t) | NodeData::Comment(t)) = &mut self.nodes[n.index()].data else {
+        let (NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. }) =
+            &mut self.nodes[n.index()].data
+        else {
             return;
         };
         let a = byte_at(t, at);

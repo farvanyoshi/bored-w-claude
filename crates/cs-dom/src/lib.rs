@@ -5,6 +5,7 @@
 //! are detached. Every mutation bumps [`Document::version`] so the engine
 //! knows when to restyle and relayout.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub mod forms;
@@ -28,6 +29,36 @@ pub enum Namespace {
     Html,
     Svg,
     MathMl,
+    /// Another, or none (see [`ElementData::uri`]).
+    Other,
+}
+
+impl Namespace {
+    pub fn of(uri: Option<&str>) -> Namespace {
+        match uri {
+            Some(XHTML) => Namespace::Html,
+            Some(SVG) => Namespace::Svg,
+            Some(MATHML) => Namespace::MathMl,
+            _ => Namespace::Other,
+        }
+    }
+}
+
+pub const XHTML: &str = "http://www.w3.org/1999/xhtml";
+pub const SVG: &str = "http://www.w3.org/2000/svg";
+pub const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
+pub const XLINK: &str = "http://www.w3.org/1999/xlink";
+pub const XML: &str = "http://www.w3.org/XML/1998/namespace";
+pub const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
+/// The parts of an element's names that few elements have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Names {
+    pub prefix: Option<String>,
+    /// The namespace, where it is [`Namespace::Other`].
+    pub uri: Option<String>,
+    /// Attributes in a namespace: their name as written, and which.
+    pub attrs: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,13 +67,14 @@ pub struct Attr {
     pub value: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ElementData {
     /// Lower-case local name for HTML; case-preserved for SVG.
     pub name: String,
     pub ns: Namespace,
     pub attrs: Vec<Attr>,
     pub classes: Vec<String>,
+    pub names: Option<Box<Names>>,
 }
 
 impl ElementData {
@@ -61,15 +93,72 @@ impl ElementData {
     pub fn is(&self, name: &str) -> bool {
         self.ns == Namespace::Html && self.name == name
     }
+    /// The namespace.
+    pub fn uri(&self) -> Option<&str> {
+        match self.ns {
+            Namespace::Html => Some(XHTML),
+            Namespace::Svg => Some(SVG),
+            Namespace::MathMl => Some(MATHML),
+            Namespace::Other => self.names.as_ref()?.uri.as_deref(),
+        }
+    }
+    pub fn prefix(&self) -> Option<&str> {
+        self.names.as_ref()?.prefix.as_deref()
+    }
+    /// The name with its prefix.
+    pub fn qualified(&self) -> Cow<'_, str> {
+        match self.prefix() {
+            Some(p) => format!("{p}:{}", self.name).into(),
+            None => self.name.as_str().into(),
+        }
+    }
+    /// The namespace of the attribute written `name`.
+    pub fn attr_uri(&self, name: &str) -> Option<&str> {
+        let given = self.names.iter().flat_map(|n| &n.attrs);
+        if let Some((_, uri)) = given.into_iter().find(|(n, _)| n == name) {
+            return Some(uri);
+        }
+        // those the HTML parser puts in one
+        match self.ns {
+            Namespace::Svg | Namespace::MathMl => match name.split_once(':') {
+                Some(("xlink", _)) => Some(XLINK),
+                Some(("xml", _)) => Some(XML),
+                Some(("xmlns", _)) => Some(XMLNS),
+                None if name == "xmlns" => Some(XMLNS),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    /// The attribute `local` in the namespace `uri`.
+    pub fn attr_ns(&self, uri: Option<&str>, local: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|a| {
+            let at = self.attr_uri(&a.name);
+            let name = match at {
+                Some(_) => a.name.split_once(':').map_or(a.name.as_str(), |n| n.1),
+                None => &a.name,
+            };
+            name == local && at == uri
+        })
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeData {
     Document,
-    Doctype { name: String },
+    Doctype {
+        name: String,
+        public: String,
+        system: String,
+    },
     Element(ElementData),
     Text(String),
     Comment(String),
+    /// A processing instruction.
+    Pi {
+        target: String,
+        data: String,
+    },
     Fragment,
 }
 
@@ -150,6 +239,11 @@ pub struct Document {
     shadows: shadow::Shadows,
     /// Custom elements that have been upgraded (see [`Document::is_defined`]).
     defined: HashSet<NodeId>,
+    /// The content types of documents that scripts made, and of this one
+    /// if it isn't HTML.
+    kinds: HashMap<NodeId, String>,
+    /// The documents of trees outside of one, if it isn't this one.
+    owners: HashMap<NodeId, NodeId>,
     ranges: range::Ranges,
     /// What is selected, by the user or a script.
     pub selection: Option<Selection>,
@@ -208,6 +302,8 @@ impl Document {
             template_contents: HashMap::new(),
             shadows: Default::default(),
             defined: HashSet::new(),
+            kinds: HashMap::new(),
+            owners: HashMap::new(),
             ranges: Default::default(),
             selection: None,
             design_mode: false,
@@ -295,7 +391,40 @@ impl Document {
             ns,
             attrs,
             classes,
+            names: None,
         }))
+    }
+
+    /// An element by its whole name. `uris`: the namespaces of its
+    /// attributes (see [`Names::attrs`]).
+    pub fn create_element_ns(
+        &mut self,
+        uri: Option<&str>,
+        prefix: Option<&str>,
+        name: &str,
+        attrs: Vec<Attr>,
+        uris: Vec<(String, String)>,
+    ) -> NodeId {
+        let ns = Namespace::of(uri);
+        let id = self.create_element(name, ns, attrs);
+        let names = Names {
+            prefix: prefix.map(str::to_string),
+            uri: uri.filter(|_| ns == Namespace::Other).map(str::to_string),
+            attrs: uris,
+        };
+        if names != Names::default() {
+            if let Some(e) = self.element_mut(id) {
+                e.names = Some(Box::new(names));
+            }
+        }
+        id
+    }
+
+    pub fn create_pi(&mut self, target: &str, data: &str) -> NodeId {
+        self.alloc(NodeData::Pi {
+            target: target.to_string(),
+            data: data.to_string(),
+        })
     }
 
     pub fn create_text(&mut self, text: &str) -> NodeId {
@@ -310,9 +439,11 @@ impl Document {
         self.alloc(NodeData::Fragment)
     }
 
-    pub fn create_doctype(&mut self, name: &str) -> NodeId {
+    pub fn create_doctype(&mut self, name: &str, public: &str, system: &str) -> NodeId {
         self.alloc(NodeData::Doctype {
             name: name.to_string(),
+            public: public.to_string(),
+            system: system.to_string(),
         })
     }
 
@@ -381,6 +512,9 @@ impl Document {
                 return;
             }
             e.attrs.retain(|a| a.name != name);
+            if let Some(names) = &mut e.names {
+                names.attrs.retain(|a| a.0 != name);
+            }
             if name == "class" {
                 e.classes.clear();
             }
@@ -396,7 +530,9 @@ impl Document {
     }
 
     pub fn set_text(&mut self, id: NodeId, text: &str) {
-        if let NodeData::Text(t) | NodeData::Comment(t) = &mut self.nodes[id.index()].data {
+        if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } =
+            &mut self.nodes[id.index()].data
+        {
             let empties = t.is_empty() != text.is_empty();
             let old = std::mem::replace(t, text.to_string());
             self.text_changed(self.parent(id), empties);
@@ -465,7 +601,7 @@ impl Document {
         }
         // is there anything else to make it non-empty?
         let others = |k: &NodeId| match &self.node(*k).data {
-            NodeData::Comment(_) => false,
+            NodeData::Comment(_) | NodeData::Pi { .. } => false,
             NodeData::Text(t) => *k != child && !t.is_empty(),
             _ => true,
         };
@@ -476,7 +612,7 @@ impl Document {
     /// Does `:empty` match the element?
     pub fn is_empty(&self, id: NodeId) -> bool {
         self.children(id).all(|k| match &self.node(k).data {
-            NodeData::Comment(_) => true,
+            NodeData::Comment(_) | NodeData::Pi { .. } => true,
             NodeData::Text(t) => t.is_empty(),
             _ => false,
         })
@@ -501,6 +637,9 @@ impl Document {
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         let Some(p) = parent else { return };
+        if !self.kinds.is_empty() {
+            self.set_owner(id, self.owner_document(id));
+        }
         self.tree_changing(p, id);
         self.ranges_removing(p, id);
         self.iters_removing(id);
@@ -696,6 +835,42 @@ impl Document {
         (idx, n)
     }
 
+    /// `isEqualNode`: are the trees of `a` and `b` the same?
+    pub fn equal(&self, a: NodeId, b: NodeId) -> bool {
+        let mut left = vec![(a, b)];
+        while let Some((a, b)) = left.pop() {
+            let same = match (&self.node(a).data, &self.node(b).data) {
+                (NodeData::Element(x), NodeData::Element(y)) => {
+                    let has = |a: &Attr| {
+                        let uri = x.attr_uri(&a.name);
+                        let name = match uri {
+                            Some(_) => a.name.split_once(':').map_or(a.name.as_str(), |n| n.1),
+                            None => &a.name,
+                        };
+                        y.attr_ns(uri, name).is_some_and(|b| b.value == a.value)
+                    };
+                    x.name == y.name
+                        && x.uri() == y.uri()
+                        && x.prefix() == y.prefix()
+                        && x.attrs.len() == y.attrs.len()
+                        && x.attrs.iter().all(has)
+                }
+                (x, y) => x == y,
+            };
+            let (x, y) = (self.children(a), self.children(b));
+            if !same || self.children(a).count() != self.children(b).count() {
+                return false;
+            }
+            left.extend(x.zip(y));
+        }
+        true
+    }
+
+    /// Copy `id` alone.
+    pub fn clone_node(&mut self, id: NodeId) -> NodeId {
+        self.alloc(self.node(id).data.clone())
+    }
+
     /// Copy `id` and its subtree (iteratively: trees can be deep).
     pub fn deep_clone(&mut self, id: NodeId) -> NodeId {
         let root = self.alloc(self.node(id).data.clone());
@@ -719,8 +894,46 @@ impl Document {
 
     /// A detached document node (`document.implementation.createHTMLDocument`,
     /// `DOMParser`): its subtree lives in this arena but is never rendered.
-    pub fn create_document_node(&mut self) -> NodeId {
-        self.alloc(NodeData::Document)
+    pub fn create_document_node(&mut self, kind: &str) -> NodeId {
+        let id = self.alloc(NodeData::Document);
+        self.set_kind(id, kind);
+        id
+    }
+
+    /// Give the document `id` its content type.
+    pub fn set_kind(&mut self, id: NodeId, kind: &str) {
+        self.kinds.insert(id, kind.to_string());
+    }
+
+    /// The content type of the document `id`.
+    pub fn kind(&self, id: NodeId) -> &str {
+        self.kinds.get(&id).map_or("text/html", |k| k)
+    }
+
+    /// The document `id` belongs to.
+    pub fn owner_document(&self, id: NodeId) -> NodeId {
+        let mut root = self.tree_root(id);
+        while let Some(host) = self.shadow_host(root) {
+            root = self.tree_root(host);
+        }
+        match self.node(root).data {
+            NodeData::Document => root,
+            _ => self.owners.get(&root).copied().unwrap_or(ROOT),
+        }
+    }
+
+    /// The tree of `root` belongs to `doc`.
+    pub fn set_owner(&mut self, root: NodeId, doc: NodeId) {
+        if doc == ROOT {
+            self.owners.remove(&root);
+        } else {
+            self.owners.insert(root, doc);
+        }
+    }
+
+    /// Is `id` in an XML document? Names keep their case there.
+    pub fn in_xml(&self, id: NodeId) -> bool {
+        !self.kinds.is_empty() && self.kind(self.owner_document(id)) != "text/html"
     }
 
     /// Is `id` in a document of [`create_document_node`](Self::create_document_node)?

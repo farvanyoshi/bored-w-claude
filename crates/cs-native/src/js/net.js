@@ -13,7 +13,7 @@
 
 function installNet(N, G, D) {
   "use strict";
-  const { I, hidden, define, domError, illegal, fire, Event, FormDataEvent, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams } = D;
+  const { I, hidden, define, domError, illegal, fire, Event, FormDataEvent, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, streams } = D;
 
   // ---------------------------------------------------------- Headers
 
@@ -1076,7 +1076,11 @@ function installNet(N, G, D) {
       const essence = xhrContentType(s).split(";")[0].trim().toLowerCase();
       const markup = essence === "text/html" || essence.endsWith("/xml") || essence.endsWith("+xml");
       if (!markup || (essence === "text/html" && s.responseType !== "document")) return null;
-      if (s.doc === undefined) s.doc = new DOMParser().parseFromString(N.decodeText(s.bin, xhrContentType(s)), "text/html");
+      if (s.doc === undefined) {
+        s.doc = N.parseDocument(N.decodeText(s.bin, xhrContentType(s)), essence);
+        // XML with a mistake in it is no document
+        if (essence !== "text/html" && s.doc.querySelector("parsererror")) s.doc = null;
+      }
       return s.doc;
     }
     get response() {

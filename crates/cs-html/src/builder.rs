@@ -317,6 +317,7 @@ impl Parser {
         self.write_point = None;
         doc.scripting = self.scripting;
         if let Some(xml) = &mut self.xml {
+            doc.set_kind(ROOT, "application/xhtml+xml");
             if let Some(s) = xml.run(doc) {
                 return Step::Script(s);
             }
@@ -945,8 +946,8 @@ impl Parser {
         }
         match self.mode {
             Mode::Initial => match tok {
-                Token::Doctype { name, mode } => {
-                    let d = doc.create_doctype(&name);
+                Token::Doctype { name, ids, mode } => {
+                    let d = doc.create_doctype(&name, &ids[0], &ids[1]);
                     doc.append_child(ROOT, d);
                     doc.quirks = mode == doctype::Mode::Quirks && !self.standards;
                     doc.limited_quirks = mode == doctype::Mode::Limited && !self.standards;
@@ -1945,7 +1946,7 @@ fn is_integration_point(doc: &Document, n: NodeId) -> bool {
         return false;
     };
     match e.ns {
-        Namespace::Html => false,
+        Namespace::Html | Namespace::Other => false,
         Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
         Namespace::MathMl => match e.name.as_str() {
             "mi" | "mo" | "mn" | "ms" | "mtext" => true,
@@ -1981,5 +1982,6 @@ fn is_scope_boundary(doc: &Document, n: NodeId) -> bool {
             e.name.as_str(),
             "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
         ),
+        Namespace::Other => false,
     }
 }

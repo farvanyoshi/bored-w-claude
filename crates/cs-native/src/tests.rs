@@ -20,6 +20,7 @@ mod asking;
 mod canvas;
 mod components;
 mod computed;
+mod events;
 mod forms;
 mod frames;
 mod idb;
@@ -37,6 +38,7 @@ mod sockets;
 mod streaming;
 mod webgl;
 mod workers;
+mod xml;
 
 struct H {
     engine: NativeEngine,
@@ -1464,7 +1466,7 @@ fn detached_documents_and_deep_trees() {
     assert_eq!(h.js("(() => { const d = new DOMParser().parseFromString('<title>T</title><p id=x>hi<script>window.ran = 1</script>', 'text/html'); return d.title === undefined ? 'n/a' : [d.getElementById('x').textContent, d.body.children.length, typeof window.ran, d.getElementById('main')].join(); })()"), "hiwindow.ran = 1,1,undefined,");
     assert_eq!(
         h.js("new XMLSerializer().serializeToString(document.getElementById('main'))"),
-        "<p id=\"main\">main</p>"
+        "<p xmlns=\"http://www.w3.org/1999/xhtml\" id=\"main\">main</p>"
     );
     // nodes of another document are connected, to that document
     assert_eq!(

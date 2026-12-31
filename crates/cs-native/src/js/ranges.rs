@@ -184,7 +184,9 @@ fn n_replace_data(vm: &mut Vm, c: &Call) -> JsResult {
     let d = doc(vm);
     let count = count.min(d.length(p.node) - p.offset);
     let old = match &d.node(p.node).data {
-        NodeData::Text(t) | NodeData::Comment(t) if watch => Some(t.clone()),
+        NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } if watch => {
+            Some(t.clone())
+        }
         _ => None,
     };
     d.replace_data(p.node, p.offset, count, &with);
