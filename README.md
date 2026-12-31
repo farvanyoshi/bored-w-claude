@@ -259,8 +259,9 @@ Following a link, submitting a form or editing text happens only if no
 listener cancelled it. The `c` console evaluates in the page and shows its
 `console.log` output.
 
-**WebAssembly** 1.0 runs, interpreted. Later additions (sign extension,
-bulk memory, multiple results and the rest) don't yet.
+**WebAssembly** 1.0 runs, interpreted, with sign extension, saturating
+conversions, bulk memory and multiple results. SIMD, reference types and the
+other later additions don't yet.
 
 **Not yet:** Service Workers and the Cache API.
 

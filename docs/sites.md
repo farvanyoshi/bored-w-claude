@@ -4,7 +4,7 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-30 (main 8769e6d, for 0.4.0)
+## Run of 2026-12-31 (main e329303, for 0.4.0)
 
 Both engines, three pages at a time, from a cloud datacenter with 4 cores.
 
@@ -65,17 +65,17 @@ Seconds until the screenshot is taken, with three pages loading at once and
 
 | Site | Time | Note |
 |---|---|---|
-| npr, apnews, bbc | 30 to 35 | the screenshot's time limit |
-| cnn, twitch | 22 | |
-| amazon | 16 | |
-| youtube, bluesky | 14 | |
-| bing, reddit, mastodon | 12 | |
+| npr, apnews, bbc, amazon | 30 to 31 | the screenshot's time limit; 0.3.0 reaches it on amazon too |
+| twitch, cnn | 20 to 23 | |
+| reddit, bing | 15 | |
+| bluesky | 14 | |
+| youtube, mastodon | 10 to 11 | |
 
 ## What we can fix (native engine)
 
 | Site | Problem |
 |---|---|
-| cnn, bbc, apnews, npr, twitch | load time |
+| cnn, bbc, apnews, npr, twitch, amazon | load time |
 | youtube | the screenshot is sometimes taken while the page is still grey boxes (0.3.0 does it too) |
 
 Chromium refuses to run as root; run `tools/sites.py --engine cef` as an
