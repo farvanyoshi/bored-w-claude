@@ -161,7 +161,8 @@ pub(crate) fn lock_up(files: &[(PathBuf, u64)]) -> (bool, bool) {
 
 /// Make this the process that draws WebGL for the Chromium engine, or the one
 /// it is forked from: from now on it reads Chromium in `chromium`, this
-/// program, the system's libraries and `/proc`, writes no file, and makes only
+/// program, the system's libraries, what the system says about its processors
+/// and PCI devices, and `/proc`, writes no file, and makes only
 /// the system calls that drawing takes. Returns whether all of it holds;
 /// if not, the process must not go on. To be called before there are other
 /// threads.
@@ -190,6 +191,13 @@ pub fn lock_up_drawing(chromium: &Path) -> bool {
     .into();
     files.push((chromium.into(), READ));
     files.extend(std::env::current_exe().map(|exe| (exe, READ)));
+    // Chromium asks libpci, where there is one, which graphics cards the
+    // machine has, and libpci ends the process if it can't list them
+    const PCI: &str = "/sys/bus/pci/devices";
+    files.push((PCI.into(), READ));
+    let cards = std::fs::read_dir(PCI).into_iter().flatten().flatten();
+    // (each a link to the device's own directory)
+    files.extend(cards.filter_map(|card| Some((card.path().canonicalize().ok()?, READ))));
     can_lock_up_drawing()
         && restrict(every, &files, true)
         && no_new_rights()
@@ -406,7 +414,7 @@ fn drawing_judged() -> Vec<(libc::c_long, u32, Test)> {
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWNET
         | 0x80; // CLONE_NEWTIME
-    vec![
+    let mut judged = vec![
         (libc::SYS_mmap, 2, changeable()),
         (libc::SYS_mprotect, 2, changeable()),
         (libc::SYS_pkey_mprotect, 2, changeable()),
@@ -460,7 +468,14 @@ fn drawing_judged() -> Vec<(libc::c_long, u32, Test)> {
         ),
         // its own limits
         (libc::SYS_prlimit64, 0, Test::OneOf(&[0])),
-    ]
+    ];
+    // The zygote ends a process of its own that hangs. Since version 6,
+    // Landlock keeps signals from reaching anything else; before that, none
+    // are sent.
+    if landlock_version() >= 6 {
+        judged.push((libc::SYS_kill, 1, Test::OneOf(&[libc::SIGKILL as u32])));
+    }
+    judged
 }
 
 fn program() -> Vec<libc::sock_filter> {
@@ -695,6 +710,13 @@ mod tests {
         fs::create_dir_all(&chromium).unwrap();
         fs::write(chromium.join("x"), "theirs").unwrap();
         let (h, c) = (home.clone(), chromium.clone());
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let outsider = other.id() as i32;
+        // (asked here: a locked up thread can't)
+        let signals_scoped = landlock_version() >= 6;
         let locked = std::thread::spawn(move || {
             assert!(can_lock_up_drawing(), "this kernel has Landlock");
             assert!(lock_up_drawing(&c));
@@ -702,6 +724,10 @@ mod tests {
             assert_eq!(fs::read(c.join("x")).unwrap(), b"theirs");
             assert!(fs::read("/proc/self/status").is_ok());
             assert_eq!(std::thread::spawn(|| 5).join().unwrap(), 5);
+            // (libpci ends the process if it can't)
+            for card in fs::read_dir("/sys/bus/pci/devices").into_iter().flatten() {
+                assert!(fs::read(card.unwrap().path().join("vendor")).is_ok());
+            }
             // files
             for f in [h.join("x"), "/etc/passwd".into()] {
                 let e = File::open(&f).unwrap_err();
@@ -744,9 +770,24 @@ mod tests {
                 let mut status = 1;
                 assert_eq!(libc::waitpid(child, &mut status, 0), child);
                 assert_eq!(status, 0);
+                // and ends one that hangs, where that reaches no further
+                assert_eq!(libc::kill(outsider, libc::SIGKILL), -1);
+                if signals_scoped {
+                    let child = libc::fork();
+                    if child == 0 {
+                        libc::sleep(60);
+                        libc::_exit(0);
+                    }
+                    assert_eq!(libc::kill(child, libc::SIGKILL), 0);
+                    assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                }
             }
         });
         let done = locked.join();
+        let running = other.try_wait().unwrap().is_none();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(running, "a process outside was ended");
         fs::remove_dir_all(&home).unwrap();
         done.unwrap();
     }

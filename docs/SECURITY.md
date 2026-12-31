@@ -61,9 +61,10 @@ terminal emulator, and a hostile certificate authority.
   page's shaders into machine code in the process that draws, and Chromium's
   own sandbox can't hold that process. cellsurf confines it instead
   (`lock_up_drawing` in `cs-remote/src/jail.rs`), or it doesn't run: it reads
-  Chromium, the system's libraries and `/proc`, writes no file, and can't
-  connect (not to an X or Wayland display either), start programs, signal or
-  trace others. This is weaker than leaving
+  Chromium, the system's libraries, what Linux says about the processors and
+  PCI devices, and `/proc`, writes no file, and can't
+  connect (not to an X or Wayland display either), start programs, or signal
+  or trace others. This is weaker than leaving
   WebGL off. A page that took that process over would still be in the process
   that puts every tab's picture together, so it could likely see what other
   tabs show; it could read other programs' command lines in `/proc`; and it
