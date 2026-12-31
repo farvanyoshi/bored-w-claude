@@ -44,6 +44,20 @@ pub use sandbox::check as check_sandbox;
 #[cfg(target_os = "linux")]
 pub use sandbox::needs_helper;
 
+/// Tells the processes that Chromium starts that WebGL is on and that they
+/// are to be confined (see [`draws_webgl`]).
+const CONFINE_WEBGL: &str = "CELLSURF_CONFINE_WEBGL";
+
+/// Is this the Chromium process that draws WebGL pages, or the one it is
+/// forked from (the "zygote" that Chromium itself doesn't confine)? Then the
+/// caller has to lock it up before [`run_subprocess_if_needed`], and exit if
+/// it can't: Chromium's sandbox does not hold it.
+pub fn draws_webgl() -> bool {
+    let has = |word: &str| std::env::args_os().any(|a| a == word);
+    std::env::var_os(CONFINE_WEBGL).is_some()
+        && (has("--type=gpu-process") || has("--type=zygote") && has("--no-zygote-sandbox"))
+}
+
 /// If this process is a Chromium subprocess (renderer, GPU, utility...),
 /// run it to completion and return its exit code. Returns `None` in the
 /// main (browser) process. `root` is where Chromium is installed.

@@ -31,6 +31,9 @@ pub struct CefOptions {
     pub headless: bool,
     /// Confine Chromium's processes. Off only when the user says so.
     pub sandbox: bool,
+    /// Draw WebGL, in software. With `sandbox`, the caller confines the
+    /// process that does it ([`crate::draws_webgl`]).
+    pub webgl: bool,
     pub extra_switches: Vec<(String, Option<String>)>,
     pub download_dir: PathBuf,
     pub user_agent: Option<String>,
@@ -60,6 +63,11 @@ impl CefEngine {
         if opts.sandbox {
             crate::sandbox::check()?;
         }
+        // for `draws_webgl` in the processes to come
+        match opts.webgl && opts.sandbox {
+            true => std::env::set_var(crate::CONFINE_WEBGL, "1"),
+            false => std::env::remove_var(crate::CONFINE_WEBGL),
+        }
         crate::load(&opts.chromium_dir)?;
         #[cfg(target_os = "macos")]
         {
@@ -82,6 +90,7 @@ impl CefEngine {
         let mut app = make_app(
             AppConfig {
                 headless: opts.headless,
+                webgl: opts.webgl,
                 extra_switches: opts.extra_switches.clone(),
             },
             Some(pump.clone()),

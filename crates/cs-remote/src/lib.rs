@@ -28,7 +28,7 @@ mod wire;
 
 pub use engine::{dump_layout, hear, RemoteEngine};
 #[cfg(target_os = "linux")]
-pub use jail::write_only_below;
+pub use jail::{can_lock_up_drawing, lock_up_drawing, write_only_below};
 pub use page::page_process;
 
 /// The only argument of a page process.

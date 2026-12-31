@@ -41,6 +41,14 @@ fn main() {
         return;
     }
 
+    // Chromium's sandbox does not hold the process that draws WebGL, so it
+    // gets one of ours, before any of Chromium runs in it.
+    #[cfg(all(feature = "cef", target_os = "linux"))]
+    if cs_cef::draws_webgl() && !cs_remote::lock_up_drawing(&paths::chromium_dir()) {
+        eprintln!("cellsurf: can't confine the process that draws WebGL");
+        std::process::exit(1);
+    }
+
     // Chromium re-executes this binary for its renderer/GPU/utility
     // processes; those must not run any of our code.
     #[cfg(feature = "cef")]
@@ -279,6 +287,8 @@ fn main() {
             }
             args.engine = Some("native".into());
             notice = Some("no Chromium: using the native engine (quit to read why)".to_string());
+        } else if webgl_refused(&args) {
+            notice = Some("WebGL stays off: it can't be confined here".to_string());
         }
     }
     let session = start_session(&args);
@@ -380,9 +390,11 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
     match which.as_str() {
         #[cfg(feature = "cef")]
         "cef" => {
+            // (the confined process that draws WebGL can't talk to a display)
             let headless = args.headless.unwrap_or_else(|| {
-                std::env::var_os("DISPLAY").is_none()
-                    && std::env::var_os("WAYLAND_DISPLAY").is_none()
+                args.webgl && !args.no_sandbox
+                    || std::env::var_os("DISPLAY").is_none()
+                        && std::env::var_os("WAYLAND_DISPLAY").is_none()
             });
             let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile)?;
             // (it names addresses)
@@ -398,6 +410,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 fps: args.fps,
                 headless,
                 sandbox: !args.no_sandbox,
+                webgl: args.webgl && !webgl_refused(args),
                 extra_switches: Vec::new(),
                 download_dir: paths::download_dir(),
                 user_agent: None,
@@ -413,6 +426,18 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             "engine '{other}' is not available in this build (try 'native')"
         )),
     }
+}
+
+/// Was `--webgl` asked for where the Chromium engine can't have it? The
+/// process that draws it has to be confined, which cellsurf can do on Linux
+/// without a display; only `--no-sandbox` does without that.
+#[cfg(feature = "cef")]
+fn webgl_refused(args: &args::Args) -> bool {
+    #[cfg(target_os = "linux")]
+    let confined = args.headless != Some(false) && cs_remote::can_lock_up_drawing();
+    #[cfg(not(target_os = "linux"))]
+    let confined = false;
+    args.webgl && !args.no_sandbox && !confined
 }
 
 fn native_options(args: &args::Args) -> cs_native::NativeOptions {
