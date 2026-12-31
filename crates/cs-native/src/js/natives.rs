@@ -410,16 +410,21 @@ fn n_document(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(wrap(vm, ROOT))
 }
 
+/// `nodeType`
+pub(super) fn node_type(data: &NodeData) -> u8 {
+    match data {
+        NodeData::Element(_) => 1,
+        NodeData::Text(_) => 3,
+        NodeData::Comment(_) => 8,
+        NodeData::Document => 9,
+        NodeData::Doctype { .. } => 10,
+        NodeData::Fragment => 11,
+    }
+}
+
 fn n_type(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    Ok(Value::Num(match &doc(vm).node(n).data {
-        NodeData::Element(_) => 1.0,
-        NodeData::Text(_) => 3.0,
-        NodeData::Comment(_) => 8.0,
-        NodeData::Document => 9.0,
-        NodeData::Doctype { .. } => 10.0,
-        NodeData::Fragment => 11.0,
-    }))
+    Ok(Value::Num(node_type(&doc(vm).node(n).data).into()))
 }
 
 fn n_name(vm: &mut Vm, c: &Call) -> JsResult {

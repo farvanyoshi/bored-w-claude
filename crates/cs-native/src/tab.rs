@@ -3018,15 +3018,11 @@ impl Tab for NativeTab {
     }
 
     fn take_damage(&mut self) -> Vec<Rect> {
-        let mut c = self.core.borrow_mut();
-        c.contained(|c| c.process());
-        std::mem::take(&mut c.damage)
+        std::mem::take(&mut self.core.borrow_mut().damage)
     }
 
     fn poll_events(&mut self) -> Vec<TabEvent> {
-        let mut c = self.core.borrow_mut();
-        c.contained(|c| c.process());
-        std::mem::take(&mut c.events)
+        std::mem::take(&mut self.core.borrow_mut().events)
     }
 
     fn set_text_cells(&mut self, cells: Option<TextCells>) {

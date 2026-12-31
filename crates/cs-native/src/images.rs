@@ -125,6 +125,9 @@ impl Page {
             loads.waiting.retain(|w| *w != n);
             return;
         }
+        if self.doc.is_inert(n) {
+            return;
+        }
         loads.wait(n);
         if !self.doc.is_ancestor(ROOT, n) && loads.loose.len() < MAX_LOOSE {
             loads.loose.push(n);

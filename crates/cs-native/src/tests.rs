@@ -28,6 +28,7 @@ mod login;
 mod media;
 mod messaging;
 mod motion;
+mod nodes;
 mod policy;
 mod repaint;
 mod selection;
@@ -842,6 +843,19 @@ fn storage_named_properties_are_live() {
     );
 }
 
+/// Only [`Engine::pump`] runs the page. Asking a tab what is new ran it
+/// too, so its scripts got three turns for every one of the browser's.
+#[test]
+fn only_pump_runs_the_page() {
+    let mut h = H::open(&[("index.html", "<title>before</title>")]);
+    h.js("setTimeout(() => document.title = 'after', 200); 0");
+    std::thread::sleep(Duration::from_millis(300));
+    h.tab.poll_events();
+    h.tab.take_damage();
+    assert_eq!(h.tab.title(), "before");
+    h.wait("the timer", |h| h.tab.title() == "after");
+}
+
 #[test]
 fn form_named_properties() {
     let mut h = H::open(&[(
@@ -1456,6 +1470,11 @@ fn detached_documents_and_deep_trees() {
     assert_eq!(
         h.js("document.implementation.createHTMLDocument('x').body.isConnected"),
         "true"
+    );
+    // and that one is in no window
+    assert_eq!(
+        h.js("[document.defaultView === window, document.implementation.createHTMLDocument('x').defaultView].join()"),
+        "true,"
     );
     // a script-built tree deeper than the render limit doesn't crash anything
     let r = h.js("(() => { let root = document.createElement('div'), cur = root; for (let i = 0; i < 5000; i++) { const d = document.createElement('div'); cur.appendChild(d); cur = d; } cur.textContent = 'leaf'; document.body.appendChild(root); return [root.innerHTML.length, root.cloneNode(true).textContent, cur.getBoundingClientRect().width, root.getBoundingClientRect().width > 0].join(); })()");

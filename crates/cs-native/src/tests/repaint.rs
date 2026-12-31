@@ -44,7 +44,8 @@ fn a_change_paints_only_its_part() {
             c.painted = None;
             c.mark_paint();
         }
-        h.tab.take_damage();
+        h.engine.pump();
+        assert!(!h.tab.take_damage().is_empty(), "{script}: not repainted");
         let whole = h.tab.frame();
         let wrong = |i: &usize| shown.pixels[*i] != whole.pixels[*i];
         let at = (0..shown.pixels.len()).find(wrong).map(|i| i / 4);
